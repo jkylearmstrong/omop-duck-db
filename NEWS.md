@@ -1,3 +1,7 @@
+# omopduckdb (development version)
+
+- **`upgrade_manuscript_workbook.py --suffix` labels the whole deliverable**: every file it writes (workbook, PDF, Word file, figures, the run's CSV and JSON files) gets a `_<suffix>` copy, plus `<prefix>_Provenance_<suffix>.txt` naming the release that fitted the models and the one that rendered (Kyle, after C361: a C361 folder should not show C22 files).
+
 # omopduckdb 0.36.1
 
 Manuscript fixes from the review of run C22 before Dr. Rubin's review (2026-12-01). Version bump 0.36.0 to 0.36.1; manuscript template v0.36.1. No model, cohort or feature change: Kyle's items 16 to 18 (duplicate `prior_ip_count` / prior-readmissions feature, raw concept ids in the ML matrix, eGFR age method) are left for a later run.

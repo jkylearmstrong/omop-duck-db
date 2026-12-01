@@ -184,3 +184,26 @@ def test_kyle_standards_checks_ported(workbook, tmp_path):
     res = {c["check"]: c for c in docx_checks(d, title="A title")}
     assert not res["DOCX review-board statement is not the generic fallback"]["ok"]
     assert not res["DOCX has no raw Typst markup"]["ok"]
+
+
+def test_suffix_labels_every_delivered_file(workbook, tmp_path):
+    """Kyle (2026-12-01): a C361 deliverable shows no file under the earlier run's label; --suffix copies every file and adds a
+    provenance note naming the release that fitted the models."""
+    import importlib.util
+    import json
+    import shutil
+
+    spec = importlib.util.spec_from_file_location("umw", Path(__file__).resolve().parents[1] / "scripts" / "upgrade_manuscript_workbook.py")
+    umw = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(umw)
+    run = tmp_path / "run"
+    run.mkdir()
+    shutil.copy2(workbook["path"], run / "Study_Manuscript_Tables.xlsx")
+    (run / "Study_run.json").write_text(json.dumps({"environment": {"omop-duck-db": "0.35.3"}}), encoding="utf-8")
+    (run / "Study_BMI_by_Age.csv").write_text("BMI,N\n", encoding="utf-8")
+    out = tmp_path / "out"
+    assert umw.main(["--src", str(run / "Study_Manuscript_Tables.xlsx"), "--out", str(out), "--no-render", "--suffix", "C361"]) == 0
+    names = {f.name for f in out.iterdir()}
+    for base in ("Study_Manuscript_Tables_C361.xlsx", "Study_run_C361.json", "Study_BMI_by_Age_C361.csv", "Study_Provenance_C361.txt"):
+        assert base in names, names
+    assert "0.35.3" in (out / "Study_Provenance_C361.txt").read_text(encoding="utf-8")
