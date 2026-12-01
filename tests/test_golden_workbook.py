@@ -102,8 +102,8 @@ def test_sheet_site_labels_relabel_only_the_named_sheets(tmp_path):
     p = mt.manuscript_workbook(df, {"LOS_Distribution_By_Site": los}, tmp_path / "s.xlsx", attrition=att, site_labels={"a": "Site A", "b": "Site B"},
                                sheet_site_labels={"Table S1": {"Site A": "Site B", "Site B": "Site A"}, "Table S3": {"Site A": "Site B", "Site B": "Site A"}})["path"]
     wb = openpyxl.load_workbook(p)
-    assert [r[0].value for r in wb["Table S1 - LOS Distribution"].iter_rows(min_row=4, max_row=5)] == ["Site B", "Site A"]
-    s3 = wb["Table S3 - CONSORT Attrition"]
+    assert [r[0].value for r in wb[mt.printed_sheet(wb, "Table S1 - LOS Distribution")].iter_rows(min_row=4, max_row=5)] == ["Site B", "Site A"]
+    s3 = wb[mt.printed_sheet(wb, "Table S3 - CONSORT Attrition")]
     assert {c.value for c in s3["A"]} >= {"Site A", "Site B"} and wb["Table 1 - Descriptive"]["A1"].value.startswith("Table 1")
 
 

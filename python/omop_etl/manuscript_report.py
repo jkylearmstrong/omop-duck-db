@@ -24,7 +24,10 @@ __all__ = ["read_workbook_tables", "manuscript_facts", "render_results_report"]
 def read_workbook_tables(path: str | Path) -> dict[str, tuple[str, pd.DataFrame]]:
     """``{sheet name: (title, table)}`` for every sheet of a manuscript workbook (title in row 1, header in row 3)."""
     out: dict[str, tuple[str, pd.DataFrame]] = {}
-    for name, raw in pd.read_excel(path, sheet_name=None, header=None).items():
+    from omop_etl.manuscript_tables import read_internal_sheets
+
+    # sheets under their internal names whatever layout wrote the workbook (0.36.1 numbers them as the manuscript prints them)
+    for name, raw in read_internal_sheets(path).items():
         if raw.shape[0] < 4:
             out[name] = (str(raw.iat[0, 0]) if raw.shape[0] else name, pd.DataFrame())
             continue

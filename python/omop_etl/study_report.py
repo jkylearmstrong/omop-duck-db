@@ -93,7 +93,8 @@ def prepare_model_matrix(df: pd.DataFrame, *, label_col: str = "readmitted_30d",
 
 # ------------------------------------------------------------------ metrics
 def classification_metrics(y_true: Any, y_prob: Any, threshold: float = 0.5) -> dict[str, float]:
-    """AUC, F1, sensitivity, specificity, accuracy and Brier score (rounded to 3 places) plus unrounded ``auc_raw`` / ``f1_raw``."""
+    """AUC, F1, sensitivity, specificity, accuracy and Brier score (rounded to 3 places) plus the unrounded ``auc_raw`` / ``f1_raw``
+    and (0.36.1) ``sensitivity_raw`` / ``specificity_raw`` / ``brier_raw``, from which the printed 2-decimal tables are rounded once."""
     _sk()
     from sklearn.metrics import (accuracy_score, brier_score_loss, confusion_matrix, f1_score, recall_score, roc_auc_score)
 
@@ -101,10 +102,12 @@ def classification_metrics(y_true: Any, y_prob: Any, threshold: float = 0.5) -> 
     pred = (p >= threshold).astype(int)
     auc, f1 = float(roc_auc_score(y, p)), float(f1_score(y, pred, zero_division=0))
     tn, fp, _fn, _tp = confusion_matrix(y, pred, labels=[0, 1]).ravel()
+    sens, spec = float(recall_score(y, pred, zero_division=0)), float(tn / (tn + fp)) if (tn + fp) else 0.0
+    brier = float(brier_score_loss(y, p))
     return {
-        "AUC": round(auc, 3), "F1": round(f1, 3), "Sensitivity": round(float(recall_score(y, pred, zero_division=0)), 3),
-        "Specificity": round(float(tn / (tn + fp)) if (tn + fp) else 0.0, 3), "Accuracy": round(float(accuracy_score(y, pred)), 3),
-        "Brier": round(float(brier_score_loss(y, p)), 3), "auc_raw": auc, "f1_raw": f1,
+        "AUC": round(auc, 3), "F1": round(f1, 3), "Sensitivity": round(sens, 3),
+        "Specificity": round(spec, 3), "Accuracy": round(float(accuracy_score(y, pred)), 3),
+        "Brier": round(brier, 3), "auc_raw": auc, "f1_raw": f1, "sensitivity_raw": sens, "specificity_raw": spec, "brier_raw": brier,
     }
 
 
@@ -265,6 +268,11 @@ def _fmt(v: float) -> str:
     return f"{v:.3f}"
 
 
+def _fmt_raw(v: float) -> str:
+    """An estimate with 6 places, so the 2-decimal printed table rounds it once (0.36.1)."""
+    return f"{v:.6f}"
+
+
 def tune_models(X: pd.DataFrame, y: pd.Series | np.ndarray, *, grid: Mapping[str, Any] | None = None, n_splits: int = 5,
                 balanced: bool = True, groups: Any = None, n_bootstraps: int = 100, random_state: int = 42,
                 keep_oof: bool = False) -> dict[str, Any]:
@@ -307,9 +315,11 @@ def tune_models(X: pd.DataFrame, y: pd.Series | np.ndarray, *, grid: Mapping[str
                                 "F1": _fmt(m["F1"]), "Brier": _fmt(m["Brier"])})
         ci = bootstrap_ci(yv, by_f1[2], n_bootstraps=n_bootstraps, seed=random_state, groups=groups)
         m = by_f1[1]
-        perf_rows.append({"Model": name, "AUC-ROC (95% CI)": f"{_fmt(m['AUC'])} ({_fmt(ci['AUC'][0])}–{_fmt(ci['AUC'][1])})",
-                          "Sensitivity": _fmt(m["Sensitivity"]), "Specificity": _fmt(m["Specificity"]), "F1": _fmt(m["F1"]),
-                          "Brier": _fmt(m["Brier"])})
+        # Table 2 carries the unrounded estimates, so the manuscript rounds each once (C22: the Random Forest F1 0.3054 went through
+        # 0.305 and printed 0.30 while Table S4 printed 0.31)
+        raw = lambda k: _fmt_raw(m.get(f"{k.lower()}_raw", m[k]))  # noqa: E731
+        perf_rows.append({"Model": name, "AUC-ROC (95% CI)": f"{raw('AUC')} ({_fmt_raw(ci['AUC'][0])}–{_fmt_raw(ci['AUC'][1])})",
+                          "Sensitivity": raw("Sensitivity"), "Specificity": raw("Specificity"), "F1": raw("F1"), "Brier": raw("Brier")})
     out = {"tuning_table": pd.DataFrame(tuning_rows), "performance_table": pd.DataFrame(perf_rows),
            "all_configs": pd.DataFrame(all_rows), "summary": summary}
     if keep_oof:
@@ -527,8 +537,8 @@ def export_workbook(sheets: Sequence[tuple[str, str, pd.DataFrame]], path: str |
         used.add(sheet)
         ws = wb.create_sheet(sheet)
         fmt_ = (number_formats or {}).get(name)
-        metric_cols = ({j for j, col in enumerate(table.columns, 1)
-                        if any(isinstance(v, (float, np.floating)) and np.isfinite(v) and not float(v).is_integer() for v in table[col])}
+        metric_cols = ({j for j, col in enumerate(table.columns, 1) if not str(col).endswith("_raw")  # unrounded values keep their places
+                        and any(isinstance(v, (float, np.floating)) and np.isfinite(v) and not float(v).is_integer() for v in table[col])}
                        if fmt_ else set())
         ws["A1"], ws["A1"].font = caption, Font(bold=True, color="1F4E79")
         for j, col in enumerate(table.columns, 1):

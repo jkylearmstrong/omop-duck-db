@@ -1017,7 +1017,11 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
                                             "random_state": random_state, "preset": preset, "environment": run_environment(),
                                             "cohort_params": c_params, "qualifying_stays": n_qualifying,
                                             **({"random_draw_redrawn": redrawn_total} if pinned is not None else {}), "bmi_fill": bmi_fill_used,
-                                            **({"sensitivity": sens_summary} if sens_summary else {})},
+                                            **({"sensitivity": sens_summary} if sens_summary else {}),
+                                            # the text names the fixed SDI cut points and the observation-period cap (0.36.1); the
+                                            # document is rendered before the run record is written, so pass them as the record has them
+                                            "sdoh": {"on": ruca_crosswalk is not None and sdi_table is not None, "sdi_cut_points": list(sdi_cut_points or ())},
+                                            **({"observation_period_cap": {"cap": observation_period_cap}} if observation_period_cap is not None else {})},
                                        summary=res.get("summary"))
         staged = [d["qmd"], *([d["bib"]] if d.get("bib") else []), *d["files"].values()]
         doc_record.update({"renderer": d["renderer"], "files": [p.name for p in staged], "missing": d["missing"], "note": d["note"],

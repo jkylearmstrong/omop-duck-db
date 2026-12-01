@@ -186,7 +186,7 @@ def test_final_draft_checks_pass_on_a_rendered_manuscript(tmp_path):
     res = final_draft_checks(r["files"]["pdf"])
     # the synthetic run records no seed, feature counts or review-board statement, so its text carries placeholders (0.35.2 check 20)
     assert [x for x in res if not x["ok"] and x["check"] != "no placeholders or repeated increment words"] == [], res
-    assert len(res) == 20
+    assert len(res) == 23  # 0.36.1 checks 21-23
 
 
 def test_final_draft_checks_catch_each_problem(tmp_path):

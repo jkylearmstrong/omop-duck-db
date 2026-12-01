@@ -109,7 +109,7 @@ def test_printed_stay_type_table_and_workbook_metric_format(tmp_path):
     assert s1 and not re.findall(r"\b0\.\d{3}\b", s1)
     assert all(r["ok"] for r in workbook_checks(wb)), workbook_checks(wb)
     book = openpyxl.load_workbook(wb)
-    ws = book["Table 5 - Cross-Site LOSO"]
+    ws = book["Table 3 - Cross-Site LOSO"]  # printed numbering (0.36.1)
     assert any(c.number_format == "0.00" for row in ws.iter_rows(min_row=4) for c in row if isinstance(c.value, float))
     for row in ws.iter_rows(min_row=4):
         for c in row:

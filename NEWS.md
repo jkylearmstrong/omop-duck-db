@@ -1,3 +1,14 @@
+# omopduckdb 0.36.1
+
+Manuscript fixes from the review of run C22 before Dr. Rubin's review (2026-12-01). Version bump 0.36.0 to 0.36.1; manuscript template v0.36.1. No model, cohort or feature change: Kyle's items 16 to 18 (duplicate `prior_ip_count` / prior-readmissions feature, raw concept ids in the ML matrix, eGFR age method) are left for a later run.
+
+- **Workbook numbering**: sheets carry the table numbers the PDF prints; unprinted sheets are "Ref - ...", listed last in the Manifest. `read_internal_sheets()` / `internal_sheet_name()` read either layout, so comparison and report code is unchanged.
+- **Rounding**: Table 2 is rounded once, half up, from raw estimates (`sensitivity_raw`, `specificity_raw`, `brier_raw` added to the tuning grid); `round_metric_text` rounds half up. C22's Table 2 / Table S4 disagreement (RF F1, LR sensitivity) came from double rounding.
+- **`upgrade_manuscript_workbook(src, dst)`** and `scripts/upgrade_manuscript_workbook.py`: bring a C22 workbook to the 0.36.1 layout and labels without a model run, and list Table 2 cells whose 3-decimal value ends in 5 (not exactly roundable without the raw estimate).
+- **Labels**: "Other Antihypertensives (ATC C02)", "Lipid Modifying Agents (ATC C10)"; "(fixed baseline)" in Table S4; no "(Simpson's Paradox)"; Table 2 caption "5-Fold Stratified CV"; Table S2 gains Tobacco Missing / Unknown.
+- **Text (template v0.36.1)**: see the template's `NOTES.md`; tied betas in the abstract, protective list from unrounded limits, continuous age/BMI and full utilization list, non-nested tuning disclosed, SHAP model described as fitted, overclaims removed, criteria in Figure 1 order, primary-literature citations, neutral data-availability text (`data_availability_statement` parameter), and a re-render states which package version ran and which rendered.
+- **Release checks**: supplementary tables cited, no de-identified vs PHI clash, Table 4 footnote, Table 2 matches Table S4, every Table 1 Missing / Unknown row in Table S2, workbook sheet numbers match the PDF. statsmodels is no longer cited (unused).
+
 # omopduckdb 0.36.0
 
 Hardening release for sister sites building from raw PCORnet extracts (2026-11-27). Version bump 0.35.3 to 0.36.0; manuscript template v0.36.0. Proven on the five-site C23-check audit to change zero C22 cohort model features (`0` routed rows in `measurement` or `observation`, `0.0%` overlap with the 166 study lab/vital concepts; raw `LAB_RESULT_CM` `number_with_flag + percent` share `0.0%–0.1%` overall and `<= 1.1%` per lab across sites, below the `2%` parser threshold).

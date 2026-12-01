@@ -18,7 +18,8 @@ from typing import Any, Mapping, Sequence
 __all__ = ["CITED_PACKAGES", "omop_duck_db_version", "software_citations"]
 
 #: Import names of the libraries a study run uses, in addition to omop-duck-db itself. Those not installed are left out.
-CITED_PACKAGES: tuple[str, ...] = ("duckdb", "pandas", "numpy", "pyarrow", "sklearn", "scipy", "statsmodels", "xgboost", "shap", "matplotlib")
+CITED_PACKAGES: tuple[str, ...] = ("duckdb", "pandas", "numpy", "pyarrow", "sklearn", "scipy", "xgboost", "shap", "matplotlib")
+#: statsmodels was cited until 0.36.1, though the package never imports it (the regression table uses its own Newton-Raphson fit).
 
 _SELF = "omop-duck-db"
 

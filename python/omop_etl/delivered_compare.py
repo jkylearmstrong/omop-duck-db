@@ -42,7 +42,9 @@ _HDR = 2  # title row, blank row, header row
 
 
 def _read(path: str | Path) -> dict[str, pd.DataFrame]:
-    return pd.read_excel(path, sheet_name=None, header=None)
+    from omop_etl.manuscript_tables import read_internal_sheets
+
+    return read_internal_sheets(path)
 
 
 def _table(raw: pd.DataFrame) -> pd.DataFrame:
@@ -145,7 +147,7 @@ def match_sites(new: Mapping[str, Any], old: Mapping[str, Any], *, margin: float
     return pairs, ok
 
 
-_BENCH = re.compile(r"\s*\(benchmark\)\s*$")
+_BENCH = re.compile(r"\s*\((?:benchmark|fixed baseline)\)\s*$")
 
 
 def _config(v: Any) -> Any:
@@ -158,7 +160,13 @@ def _normalised_copy(src: Path, mappings: Mapping[str, Mapping[str, str]], out: 
     taken off every cell of Tables 3 and S4 (a label, not a result)."""
     import openpyxl
 
+    from omop_etl.manuscript_tables import internal_sheet_name
+
     wb = openpyxl.load_workbook(src)
+    for ws_ in wb.worksheets:  # a 0.36.1 workbook names its sheets as printed; compare under the internal names
+        new = internal_sheet_name(ws_.title)
+        if new != ws_.title and new not in wb.sheetnames:
+            ws_.title = new[:31]
     for sheet, m in mappings.items():
         if sheet not in wb.sheetnames:
             continue

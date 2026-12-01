@@ -174,7 +174,7 @@ def test_rendered_pdf_has_comma_counts_and_unbroken_intervals(tmp_path):
     wb, _ = _render(tmp_path)
     # give Table 4 C8's long labels and increments
     book = openpyxl.load_workbook(wb)
-    ws = next(book[s] for s in book.sheetnames if s.startswith("Table 6"))
+    ws = next(book[s] for s in book.sheetnames if s.startswith("Table 4 - Multivariable"))  # printed numbering (0.36.1)
     long = _table4()
     r0 = next(r for r in range(4, ws.max_row + 1) if ws.cell(r, 2).value not in (None, "", "Reference"))
     for k, row in long.iterrows():

@@ -1,0 +1,104 @@
+"""0.36.1: the review of run C22 before Dr. Rubin's review (2026-12-01). Workbook numbering, single rounding, the zero-rerun
+workbook upgrade and the new release checks."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from omop_etl import manuscript_tables as mt  # noqa: E402
+from omop_etl.manuscript_checks import final_draft_checks, workbook_checks  # noqa: E402
+from test_manuscript_tables import make_features  # noqa: E402
+
+def _tables():
+    perf = pd.DataFrame({"Model": ["Random Forest", "Logistic Regression"], "AUC-ROC (95% CI)": ["0.7218 (0.7180–0.7255)", "0.7226 (0.7190–0.7262)"],
+                         "Sensitivity": ["0.525", "0.625"], "Specificity": ["0.780", "0.701"], "F1": ["0.305", "0.296"], "Brier": ["0.182", "0.210"]})
+    tun = pd.DataFrame({"Model": ["Random Forest"] * 3 + ["Logistic Regression"] * 3,
+                        "Selection": ["Fixed (benchmark)", "Tuned for AUC-ROC", "Tuned for F1"] * 2,
+                        "Configuration": ["depth 12"] * 3 + ["C=1", "C=0.01", "C=0.01"],
+                        "AUC-ROC": ["0.722"] * 3 + ["0.723"] * 3, "Sensitivity": ["0.525"] * 3 + ["0.625"] * 3,
+                        "Specificity": ["0.780"] * 3 + ["0.701"] * 3, "F1": ["0.305"] * 3 + ["0.296"] * 3, "Brier": ["0.182"] * 3 + ["0.210"] * 3})
+    grid = pd.DataFrame({"Model": ["Random Forest", "Logistic Regression", "Logistic Regression"],
+                         "Configuration": ["depth 12 (benchmark)", "C=1 (benchmark)", "C=0.01"], "AUC": [0.722, 0.723, 0.723],
+                         "F1": [0.305, 0.296, 0.296], "Sensitivity": [0.525, 0.625, 0.625], "Specificity": [0.78, 0.701, 0.701],
+                         "Brier": [0.182, 0.21, 0.21], "auc_raw": [0.72185, 0.72254, 0.72257], "f1_raw": [0.30540, 0.29584, 0.29590]})
+    return {"Model_Performance": perf, "Tuning_AUC_vs_F1": tun, "Tuning_All_Configs": grid}
+
+
+@pytest.fixture(scope="module")
+def workbook(tmp_path_factory):
+    p = tmp_path_factory.mktemp("wb") / "Study_Manuscript_Tables.xlsx"
+    return mt.manuscript_workbook(make_features(n=1500, seed=5), _tables(), p, check_bootstrap_intervals=False)
+
+
+def test_sheets_carry_the_printed_numbers_and_read_back_internally(workbook):
+    import openpyxl
+
+    names = openpyxl.load_workbook(workbook["path"]).sheetnames
+    assert names[:3] == ["Manifest & Index", "Table 1 - Descriptive", "Table 2 - Model Performance"]
+    assert names[-1] == "Ref - Tuning AUC vs F1" and "Table 3 - Tuning AUC vs F1" not in names
+    assert mt.printed_sheet(workbook["path"], "Table 6 - Multivariable LR") == "Table 3 - Multivariable LR"  # numbered among the sheets present
+    internal = mt.read_internal_sheets(workbook["path"])
+    assert "Table 3 - Tuning AUC vs F1" in internal and str(internal["Table 3 - Tuning AUC vs F1"].iat[0, 0]).startswith("Table 3:")
+    assert mt.internal_sheet_name("Table 3 - Cross-Site LOSO") == "Table 5 - Cross-Site LOSO"
+
+
+def test_table2_rounds_once_half_up_and_matches_the_grid(workbook):
+    t2 = workbook["sheets"]["Table 2 - Model Performance"].set_index("Model")
+    assert t2.loc["Random Forest", "F1"] == "0.31" and t2.loc["Logistic Regression", "Sensitivity"] == "0.63"  # C22: 0.30, 0.62
+    assert mt.round_metric_text("0.7218 (0.7180–0.7255)") == "0.72 (0.72–0.73)" and mt.round_metric_text(0.305) == 0.31
+    checks = {c["check"]: c for c in workbook_checks(workbook["path"])}
+    assert checks["Table 2 matches Table S4"]["ok"], checks
+    grid = workbook["sheets"]["Table S4 - All Tuning Grid"]
+    assert grid["Configuration"].str.contains("(fixed baseline)", regex=False).sum() == 2 and not grid["Configuration"].str.contains("benchmark").any()
+
+
+def test_upgrade_brings_a_c22_workbook_to_the_new_layout(workbook, tmp_path):
+    import openpyxl
+
+    book = openpyxl.load_workbook(workbook["path"])
+    for name in book.sheetnames:  # write the 0.35.3 layout: delivered numbering, old labels, double-rounded Table 2
+        book[name].title = mt.internal_sheet_name(name)
+    t2 = book["Table 2 - Model Performance"]
+    t2["A1"] = t2["A1"].value.replace("Stratified CV", "Grouped CV")
+    for row in t2.iter_rows(min_row=4):
+        if row[0].value == "Random Forest":
+            row[4].value = "0.30"
+        if row[0].value == "Logistic Regression":
+            row[2].value = "0.62"
+    s4 = book["Table S4 - All Tuning Grid"]
+    for row in s4.iter_rows(min_row=4):
+        if isinstance(row[1].value, str):
+            row[1].value = row[1].value.replace("(fixed baseline)", "(benchmark)")
+    old_path = tmp_path / "old.xlsx"
+    book.save(old_path)
+    assert not {c["check"]: c["ok"] for c in workbook_checks(old_path)}["Table 2 matches Table S4"]
+    res = mt.upgrade_manuscript_workbook(old_path, tmp_path / "new.xlsx")
+    assert "Table 2 Random Forest F1: 0.30 -> 0.31" in res["changes"] and "Table 2 Logistic Regression Sensitivity: 0.62 -> 0.63" in res["changes"]
+    assert "Table 2 title: Grouped CV -> Stratified CV" in res["changes"]
+    assert res["ambiguous"] == ["Random Forest Sensitivity (0.525)", "Logistic Regression Sensitivity (0.625)"]
+    assert openpyxl.load_workbook(res["path"]).sheetnames == openpyxl.load_workbook(workbook["path"]).sheetnames
+    assert all(c["ok"] for c in workbook_checks(res["path"])), workbook_checks(res["path"])
+    again = mt.upgrade_manuscript_workbook(res["path"], tmp_path / "again.xlsx")  # idempotent
+    assert again["changes"] == []
+
+
+def test_medication_labels_name_their_atc_classes():
+    assert mt.feature_label("med_lipid_modifying") == "Medication: Lipid Modifying Agents (ATC C10)"
+    assert mt.feature_label("med_antihypertensives") == "Medication: Other Antihypertensives (ATC C02)"
+    assert set(mt.LABEL_FIXES_0361.values()) == {mt.feature_label("med_lipid_modifying"), mt.feature_label("med_antihypertensives")}
+
+
+def test_final_draft_checks_catch_a_phi_clash_and_uncited_supplement(tmp_path):
+    pytest.importorskip("pypdf")
+    import test_manuscript_fixes_0337 as t37
+
+    text = ["A title", "approved under a waiver for de-identified electronic health record data.",
+            "These data contain protected health information.", "Table S1: Something", "Table 4: LR", "Adjusted OR (95% CI)*"]
+    res = {c["check"]: c for c in final_draft_checks(t37.text_pdf(tmp_path / "x.pdf", text))}
+    assert not res["data not called both de-identified and PHI"]["ok"]
+    assert not res["every supplementary table cited in the text"]["ok"]

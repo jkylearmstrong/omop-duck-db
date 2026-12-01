@@ -12,6 +12,8 @@ import sys
 from pathlib import Path
 from typing import Any, Sequence
 
+import pandas as pd
+
 __all__ = ["TITLE", "EMPTY_SOURCE_TERMS", "MULTILEVEL_FEATURES", "PLACEHOLDERS", "final_draft_checks", "workbook_checks", "pdf_workbook_checks",
            "docx_checks", "run_record_checks", "increment_in_table", "release_checks", "main"]
 
@@ -31,7 +33,7 @@ def _section(text: str, start: str, ends: Sequence[str]) -> str:
 
 
 def final_draft_checks(pdf: str | Path, *, title: str = TITLE, empty_terms: Sequence[str] = EMPTY_SOURCE_TERMS,
-                       n_reference_rows: int = len(MULTILEVEL_FEATURES), last_reference: str = "Yuan",
+                       n_reference_rows: int = len(MULTILEVEL_FEATURES), last_reference: str = "Walraven",
                        footer_gap: float = 14.0) -> list[dict[str, Any]]:
     """Checks the text of a rendered manuscript: ``[{"check", "ok", "detail"}]``, one per check.
 
@@ -55,7 +57,10 @@ def final_draft_checks(pdf: str | Path, *, title: str = TITLE, empty_terms: Sequ
     18. the tuning-grid table (Table S4) ends on the page its caption is on (C20r: its 13th row ran alone onto page 18);
     19. no table caption sits at the foot of a page with its table on the next (C20r: "Table 1:" alone at the foot of page 5);
     20. no placeholder (``PLACEHOLDERS``, a value the run or the ``--manuscript-params`` file lacked) and no Section 2.3 increment that
-        names its unit twice (C20r: "10 visits of prior outpatient visits").
+        names its unit twice (C20r: "10 visits of prior outpatient visits");
+    21. every supplementary table is cited in the text outside its own caption (C22: Tables S1 and S3 were never cited);
+    22. the data are not called both "de-identified" and "protected health information" (C22: Sections 5 and 6);
+    23. a column header that ends in "*" (Table 4's "Adjusted OR (95% CI)*") has its "*" footnote (C22: an orphan asterisk).
 
     :func:`release_checks` adds the workbook, PDF-versus-workbook, Word and run-record checks."""
     from pypdf import PdfReader
@@ -134,6 +139,16 @@ def final_draft_checks(pdf: str | Path, *, title: str = TITLE, empty_terms: Sequ
     marks = sorted({x for x in PLACEHOLDERS if x in flat})
     repeated = [ex for ex in examples if _repeats_its_unit(ex)]
     add("no placeholders or repeated increment words", not marks and not repeated, "; ".join(marks + repeated))
+    # 0.36.1 (review of C22, 2026-12-01)
+    supp = sorted(set(re.findall(r"Table (S\d+):", flat)), key=lambda x: int(x[1:]))
+    uncited = [x for x in supp if len(re.findall(rf"Table {x}\b(?!:)", flat)) < 1]
+    add("every supplementary table cited in the text", not uncited, ", ".join(f"Table {x}" for x in uncited))
+    low = flat.lower()
+    clash = "de-identified" in low and "protected health information" in low
+    add("data not called both de-identified and PHI", not clash, "Sections 5 and 6 disagree" if clash else "")
+    starred = "(95% CI)*" in flat
+    add("Table 4 asterisk has its footnote", not starred or "(95% CI)*:" in flat or re.search(r"(?:^|\s)\*\s?[A-Z]", flat) is not None,
+        "header '(95% CI)*' without a '*' note" if starred else "")
     return out
 
 
@@ -247,13 +262,16 @@ def workbook_checks(workbook: str | Path, *, tolerance: float = 0.3) -> list[dic
     from omop_etl.manuscript_report import read_workbook_tables
     from omop_etl.manuscript_tables import METRIC_DECIMALS, METRIC_SHEETS
 
+    from omop_etl.manuscript_tables import internal_sheet_name
+
     wb = openpyxl.load_workbook(str(workbook))
+    by_internal = {internal_sheet_name(s): s for s in wb.sheetnames}  # 0.36.1 names the sheets as the manuscript numbers them
     want = "0." + "0" * METRIC_DECIMALS
     bad, long_ = [], []
     for name in METRIC_SHEETS:
-        if name[:31] not in wb.sheetnames:
+        if by_internal.get(name, name)[:31] not in wb.sheetnames:
             continue
-        for col in wb[name[:31]].iter_cols(min_row=4):
+        for col in wb[by_internal.get(name, name)[:31]].iter_cols(min_row=4):
             nums = [c for c in col if isinstance(c.value, (int, float)) and not isinstance(c.value, bool)]
             if any(not float(c.value).is_integer() for c in nums):
                 bad += [f"{name[:8]} {c.coordinate}" for c in nums if c.number_format != want]
@@ -287,7 +305,47 @@ def workbook_checks(workbook: str | Path, *, tolerance: float = 0.3) -> list[dic
                 if _count(r.iloc[j]) != _count(r1.iloc[j]):
                     diff.append(f"{r.iloc[0]} ({s2.columns[j]}): {r1.iloc[j]} vs {r.iloc[j]}")
     out.append({"check": "Table 1 Missing / Unknown counts match Table S2", "ok": not diff, "detail": "; ".join(diff[:4])})
+    # 0.36.1: every Missing / Unknown row of Table 1 is in Table S2 (C22 left out tobacco)
+    absent = []
+    if t1 is not None and s2 is not None:
+        in_s2 = {str(x) for x in s2.iloc[:, 0]}
+        absent = [str(x) for x in t1.iloc[:, 0] if str(x).endswith("Missing / Unknown") and str(x) not in in_s2]
+    out.append({"check": "every Table 1 Missing / Unknown row in Table S2", "ok": t1 is not None and not absent, "detail": "; ".join(absent[:4])})
+    # 0.36.1: Table 2 prints the F1-tuned configuration of each model as Table S4 does (C22: Random Forest F1 0.30 vs 0.31)
+    out.append(_table2_grid_check(tabs))
     return out
+
+
+def _table2_grid_check(tabs: dict) -> dict[str, Any]:
+    from omop_etl.manuscript_tables import excel_text
+
+    _, t2 = _sheet(tabs, "Table 2")
+    _, t3 = _sheet(tabs, "Table 3")
+    _, s4 = _sheet(tabs, "Table S4")
+    if t2 is None or t3 is None or s4 is None or "Selection" not in t3.columns or "Configuration" not in s4.columns:
+        return {"check": "Table 2 matches Table S4", "ok": True, "detail": ""}
+    pick, model = {}, None
+    for _, r in t3.iterrows():
+        model = str(r.iloc[0]).strip() if str(r.iloc[0]).strip() not in ("", "nan") else model
+        if "f1" in str(r["Selection"]).lower():
+            pick[model] = str(r["Configuration"]).strip()
+    bad = []
+    clean = lambda v: re.sub(r"\s*\((?:benchmark|fixed baseline)\)\s*$", "", str(v)).strip()  # noqa: E731
+    for _, r in t2.iterrows():
+        name = str(r.iloc[0]).strip()
+        rows = s4[(s4["Model"].astype(str).str.strip() == name) & (s4["Configuration"].map(clean) == pick.get(name, "\0"))]
+        if not len(rows):
+            continue
+        g = rows.iloc[0]
+        for col in ("Sensitivity", "Specificity", "F1", "Brier"):
+            if col not in t2.columns or col not in s4.columns:
+                continue
+            raw = f"{col.lower()}_raw"
+            v = g[raw] if raw in s4.columns and pd.notna(g.get(raw)) else g[col]
+            want = excel_text(float(v)) if _num(v) is not None else str(v)
+            if str(r[col]).strip() != want:
+                bad.append(f"{name} {col}: Table 2 {r[col]} vs Table S4 {want}")
+    return {"check": "Table 2 matches Table S4", "ok": not bad, "detail": "; ".join(bad[:4])}
 
 
 def _flat(s: str) -> str:
@@ -355,7 +413,20 @@ def pdf_workbook_checks(pdf: str | Path, workbook: str | Path) -> list[dict[str,
         auc = [c for c in t5.columns if "AUC" in str(c)]
         if len(mean) and auc:
             need(section(title), str(mean.iloc[0][auc[0]]), "LOSO mean")
-    return [{"check": "PDF numbers match the workbook", "ok": not missing, "detail": "; ".join(missing[:6])}]
+    out = [{"check": "PDF numbers match the workbook", "ok": not missing, "detail": "; ".join(missing[:6])}]
+    # 0.36.1: the workbook's sheets carry the numbers the PDF prints (C22: workbook Table 5 was the PDF's Table 3)
+    import pandas as pd_
+
+    wrong = []
+    for name, raw in pd_.read_excel(workbook, sheet_name=None, header=None).items():
+        m = re.match(r"^(Table S?\d+) - ", str(name))
+        if not m or not raw.shape[0]:
+            continue
+        words = _flat(re.sub(r"^Table S?\d+:\s*", "", str(raw.iat[0, 0])))[:40]
+        if words and words in whole and _flat(f"{m.group(1)}:") + words not in whole:
+            wrong.append(f"{name}")
+    out.append({"check": "workbook sheet numbers match the PDF", "ok": not wrong, "detail": "; ".join(wrong[:4])})
+    return out
 
 
 def docx_checks(docx: str | Path, *, title: str = TITLE, params: dict | None = None, names: Sequence[str] = ()) -> list[dict[str, Any]]:

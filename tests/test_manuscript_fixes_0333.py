@@ -194,7 +194,7 @@ def test_rendered_documents_have_the_title_page_margins_and_all_references(tmp_p
     text = "\n".join(pg.extract_text() for pg in pypdf.PdfReader(r["files"]["pdf"]).pages)
     assert text.lstrip().startswith("Benchmarking Readmission Prediction") and "A. Author" in text
     tail = text[text.rindex("References"):]
-    assert "Bibliography" not in tail and "Yuan, Guo-Xun" in tail and "omop-duck-db" in tail
+    assert "Bibliography" not in tail and "van Walraven, Carl" in tail and "omop-duck-db" in tail
     xml = zipfile.ZipFile(r["files"]["docx"]).read("word/document.xml").decode()
     assert re.search(r'<w:pgMar[^>]*w:left="1440"', xml) and re.search(r'<w:pgSz[^>]*w:w="12240"', xml)
     assert not (tmp_path / "doc" / "Study_reference.docx").exists()

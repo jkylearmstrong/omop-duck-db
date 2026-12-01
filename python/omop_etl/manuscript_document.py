@@ -234,7 +234,8 @@ PAGE_MARGIN = "1in"
 _TWIPS = 1440  # PAGE_MARGIN in Word's units (1/20 pt)
 
 #: The literature the manuscript text cites by author and year, listed in its References with the software.
-LITERATURE_KEYS = ("pedregosa2011", "chen2016", "breiman2001", "lundberg2017", "yuan2011")
+LITERATURE_KEYS = ("pedregosa2011", "chen2016", "breiman2001", "lundberg2017", "hosmer2013", "elixhauser1998", "vanwalraven2009",
+                   "vanwalraven2010", "donze2013", "inker2021", "butler2013", "usda_ruca", "hripcsak2015", "fleurence2014")
 LITERATURE_BIB = """@article{pedregosa2011,
   title = {Scikit-learn: Machine Learning in {Python}},
   author = {Pedregosa, Fabian and Varoquaux, Ga{\\"e}l and Gramfort, Alexandre and Michel, Vincent and Thirion, Bertrand and Grisel, Olivier and Blondel, Mathieu and Prettenhofer, Peter and Weiss, Ron and Dubourg, Vincent and Vanderplas, Jake and Passos, Alexandre and Cournapeau, David and Brucher, Matthieu and Perrot, Matthieu and Duchesnay, {\\'E}douard},
@@ -272,13 +273,105 @@ LITERATURE_BIB = """@article{pedregosa2011,
   year = {2017}
 }
 
-@inproceedings{yuan2011,
-  title = {An Improved {GLMNET} for L1-Regularized Logistic Regression},
-  author = {Yuan, Guo-Xun and Ho, Chia-Hua and Lin, Chih-Jen},
-  booktitle = {Proceedings of the 17th ACM SIGKDD International Conference on Knowledge Discovery and Data Mining},
-  pages = {33--41},
-  year = {2011},
-  doi = {10.1145/2020408.2020421}
+@book{hosmer2013,
+  title = {Applied Logistic Regression},
+  author = {Hosmer, David W. and Lemeshow, Stanley and Sturdivant, Rodney X.},
+  edition = {3},
+  publisher = {Wiley},
+  year = {2013},
+  doi = {10.1002/9781118548387}
+}
+
+@article{elixhauser1998,
+  title = {Comorbidity Measures for Use with Administrative Data},
+  author = {Elixhauser, Anne and Steiner, Claudia and Harris, D. Robert and Coffey, Rosanna M.},
+  journal = {Medical Care},
+  volume = {36},
+  number = {1},
+  pages = {8--27},
+  year = {1998},
+  doi = {10.1097/00005650-199801000-00004}
+}
+
+@article{vanwalraven2009,
+  title = {A Modification of the {Elixhauser} Comorbidity Measures into a Point System for Hospital Death Using Administrative Data},
+  author = {{van Walraven}, Carl and Austin, Peter C. and Jennings, Alison and Quan, Hude and Forster, Alan J.},
+  journal = {Medical Care},
+  volume = {47},
+  number = {6},
+  pages = {626--633},
+  year = {2009},
+  doi = {10.1097/MLR.0b013e31819432e5}
+}
+
+@article{vanwalraven2010,
+  title = {Derivation and Validation of an Index to Predict Early Death or Unplanned Readmission after Discharge from Hospital to the Community},
+  author = {{van Walraven}, Carl and Dhalla, Irfan A. and Bell, Chaim and Etchells, Edward and Stiell, Ian G. and Zarnke, Kelly and Austin, Peter C. and Forster, Alan J.},
+  journal = {CMAJ},
+  volume = {182},
+  number = {6},
+  pages = {551--557},
+  year = {2010},
+  doi = {10.1503/cmaj.091117}
+}
+
+@article{donze2013,
+  title = {Potentially Avoidable 30-Day Hospital Readmissions in Medical Patients: Derivation and Validation of a Prediction Model},
+  author = {Donzé, Jacques and Aujesky, Drahomir and Williams, Deborah and Schnipper, Jeffrey L.},
+  journal = {JAMA Internal Medicine},
+  volume = {173},
+  number = {8},
+  pages = {632--638},
+  year = {2013},
+  doi = {10.1001/jamainternmed.2013.3023}
+}
+
+@article{inker2021,
+  title = {New Creatinine- and Cystatin {C}-Based Equations to Estimate {GFR} without Race},
+  author = {Inker, Lesley A. and Eneanya, Nwamaka D. and Coresh, Josef and Tighiouart, Hocine and Wang, Dan and Sang, Yingying and Crews, Deidra C. and Doria, Alessandro and Estrella, Michelle M. and Froissart, Marc and others},
+  journal = {New England Journal of Medicine},
+  volume = {385},
+  number = {19},
+  pages = {1737--1749},
+  year = {2021},
+  doi = {10.1056/NEJMoa2102953}
+}
+
+@article{butler2013,
+  title = {Measures of Social Deprivation That Predict Health Care Access and Need within a Rational Area of Primary Care Service Delivery},
+  author = {Butler, Danielle C. and Petterson, Stephen and Phillips, Robert L. and Bazemore, Andrew W.},
+  journal = {Health Services Research},
+  volume = {48},
+  number = {2 Pt 1},
+  pages = {539--559},
+  year = {2013},
+  doi = {10.1111/j.1475-6773.2012.01449.x}
+}
+
+@misc{usda_ruca,
+  title = {Rural-Urban Commuting Area Codes},
+  author = {{U.S. Department of Agriculture Economic Research Service}},
+  url = {https://www.ers.usda.gov/data-products/rural-urban-commuting-area-codes/}
+}
+
+@article{hripcsak2015,
+  title = {Observational Health Data Sciences and Informatics ({OHDSI}): Opportunities for Observational Researchers},
+  author = {Hripcsak, George and Duke, Jon D. and Shah, Nigam H. and Reich, Christian G. and Huser, Vojtech and Schuemie, Martijn J. and Suchard, Marc A. and Park, Rae Woong and Wong, Ian Chi Kei and Rijnbeek, Peter R. and others},
+  journal = {Studies in Health Technology and Informatics},
+  volume = {216},
+  pages = {574--578},
+  year = {2015}
+}
+
+@article{fleurence2014,
+  title = {Launching {PCORnet}, a National Patient-Centered Clinical Research Network},
+  author = {Fleurence, Rachael L. and Curtis, Lesley H. and Califf, Robert M. and Platt, Richard and Selby, Joe V. and Brown, Jeffrey S.},
+  journal = {Journal of the American Medical Informatics Association},
+  volume = {21},
+  number = {4},
+  pages = {578--582},
+  year = {2014},
+  doi = {10.1136/amiajnl-2014-002747}
 }
 """
 

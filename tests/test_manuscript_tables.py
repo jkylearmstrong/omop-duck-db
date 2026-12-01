@@ -102,6 +102,7 @@ def test_workbook_and_compare_roundtrip(feats, tmp_path, monkeypatch):
     # 5 bootstrap draws: a smoke run, whose percentile intervals can miss the estimate (run_study relaxes the same check below 50)
     wb = mt.manuscript_workbook(df, r["tables"], tmp_path / "m.xlsx", attrition=att, site_labels={"a": "Site A"}, check_bootstrap_intervals=False)
     names = openpyxl.load_workbook(wb["path"]).sheetnames
+    names = [mt.internal_sheet_name(n) for n in names]  # printed numbering since 0.36.1
     for want in ("Table 1 - Descriptive", "Table 2 - Model Performance", "Table 5 - Cross-Site LOSO", "Table 6 - Multivariable LR",
                  "Table S2 - Data Completeness", "Table S3 - CONSORT Attrition"):
         assert want in names
@@ -226,7 +227,7 @@ def test_run_study_full_history_attrition_options_and_timings(feats, tmp_path, m
     db, sites = _fake_study(tmp_path, monkeypatch, feats)
     r = run_study(db, tmp_path / "o", sites=sites, n_bootstraps=3, loso=False, figures=False, profile=None, attrition_mode="full_history",
                   sdi_missing_term=False, table5="calibrated", address_tie_break="ambiguous_missing")
-    consort = pd.read_excel(r["workbook"], sheet_name="Table S3 - CONSORT Attrition", header=2)
+    consort = pd.read_excel(r["workbook"], sheet_name=mt.printed_sheet(r["workbook"], "Table S3 - CONSORT Attrition"), header=2)
     comb = consort[consort["Site"] == "All_Sites_Combined"]
     assert comb["Stage / Description"].iloc[-1].startswith("Index admission 2017-01-01 to 2022-09-30, one stay per patient")
     assert comb["Remaining Patients (P)"].iloc[-1] == len(feats)
