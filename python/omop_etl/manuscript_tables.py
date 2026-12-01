@@ -88,6 +88,9 @@ def _tob_levels(m) -> list[str]:
 FEATURE_LABELS = {
     "age_at_index": "Age at Index Admission (years)", "female": "Sex: Female", "male": "Sex: Male",
     "race_concept_id": "Race (OMOP concept)", "ethnicity_concept_id": "Ethnicity (OMOP concept)", "hispanic": "Ethnicity: Hispanic",
+    # 0.37.0: the models' race and visit-type indicators (encode_concept_ids), never the raw concept ids
+    "race_black": "Race: Black / African American", "race_other": "Race: Other / Unknown",
+    "index_ed_admission": "Index Stay Admitted Through the ED",
     "index_los_days": "Index Admission Length of Stay (days)", "los_days": "Index Admission Length of Stay (days)",
     "prior_ip_os_ed_count": "Prior Inpatient / Obs / ED Count", "prior_encounters_all_count": "Prior Encounters (All Types)",
     "prior_ip_count": "Prior Inpatient Stays (12 Months)", "prior_ed_count": "Prior ED Visits (12 Months)", "n_prior_ed": "Prior ED Visits (12 Months)",

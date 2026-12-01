@@ -1,5 +1,12 @@
-# omopduckdb (development version)
+# omopduckdb 0.37.0
 
+The final model run (C370). Dr. Rubin's settled laboratory decisions and Kyle's model-matrix items 16 and 17; manuscript template v0.37.0. The package preset changes, so a run on 0.37.0 refits every model; saved features can be reused (extraction is unchanged).
+
+- **Last in-stay laboratory value only** (Dr. Rubin, Nov 4 / Nov 11): new option `last_lab_values="only"`, the package preset. `lab_<name>` takes the last plausible value of the index stay and the stay mean is not offered, so Table 1, Table 4 and every model use the same value and never the mean beside it (`use_last_lab_values()`). eGFR follows the last creatinine. `"drop"` (the mean only) stays the delivered preset; `--last-lab-values` in `reproduce_study.py`.
+- **Four acute labs dropped** (Dr. Rubin, Aug 19 / Sep 2 / Oct 14): new decision `acute_labs` (`"drop"`, the package preset, or `"keep"`); `ACUTE_LABS`, `drop_acute_labs()`; `--acute-labs`. Troponin I, lactate, pCO2 and pO2 are still extracted, so saved features can be reused.
+- **One prior inpatient count in the models** (Kyle's item 16): `prior_ip_count` equals `readmission_count_twelve_months` in every row, so the model matrix drops it (`MODEL_DUPLICATES`, `drop_model_duplicates()`; only when the two are equal). The tables keep the feature table's columns. Section 2.2 explains the duplicate only for a run whose models saw both; otherwise it says that the kept feature, labelled prior readmissions in past 12 months in Table 4 and Figure 2, counts all inpatient stays in the 365 days before admission (Kyle's review).
+- **No raw OMOP concept ids in the models** (Kyle's item 17): `prepare_model_matrix()` turns `race_concept_id` into `race_black` / `race_other` (White the reference, as Table 1 groups race), `ethnicity_concept_id` into `hispanic`, `visit_concept_id` into `index_ed_admission` (emergency room and inpatient visit), and leaves out `discharged_to_concept_id` (the `disp_*` indicators carry the disposition) (`encode_concept_ids()`). Table 4 is unchanged.
+- **`run_study()` passes `hemoglobin_from_hematocrit` to the live manuscript render**, so a plain run prints the hematocrit / 3 sentence; before, only a re-render from `Study_run.json` did (Kyle's review).
 - **`upgrade_manuscript_workbook.py --suffix` labels the whole deliverable**: every file it writes (workbook, PDF, Word file, figures, the run's CSV and JSON files) gets a `_<suffix>` copy, plus `<prefix>_Provenance_<suffix>.txt` naming the release that fitted the models and the one that rendered (Kyle, after C361: a C361 folder should not show C22 files).
 
 # omopduckdb 0.36.1
