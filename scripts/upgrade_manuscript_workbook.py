@@ -2,7 +2,7 @@
 optionally re-render the manuscript from it and the run's saved files.
 
     python scripts/upgrade_manuscript_workbook.py --src run_C22/Study_Manuscript_Tables.xlsx --out run_C361 \
-        --manuscript-params params.json
+        --manuscript-params params.json --suffix C361
 
 The run folder (``--src``'s folder) must hold ``Study_run.json`` and should hold ``Study_summary.json``,
 ``Study_Table_SHAP_Top_Predictors.csv`` and the figures (``Study_*.png``); they are copied to ``--out`` and the manuscript is
@@ -24,6 +24,8 @@ def main(argv=None) -> int:
     p.add_argument("--out", required=True, type=Path, help="folder for the upgraded workbook and the re-rendered manuscript")
     p.add_argument("--manuscript-params", type=Path, help="the study team's parameters file (authors, review-board statement)")
     p.add_argument("--no-render", action="store_true")
+    p.add_argument("--suffix", help="also write the workbook, PDF and Word file as <name>_<suffix>.<ext> (e.g. C361); the text names "
+                                     "the suffixed workbook")
     a = p.parse_args(argv)
     src, out = a.src.resolve(), a.out.resolve()
     if not src.name.endswith("_Manuscript_Tables.xlsx"):
@@ -49,8 +51,14 @@ def main(argv=None) -> int:
     run = json.loads(run_path.read_text(encoding="utf-8")) if run_path.exists() else None
     doc = render_manuscript_document(out / src.name, out, prefix=prefix, figures=[out / f.name for f in figs],
                                      params=a.manuscript_params, run=run,
-                                     software_versions=(run or {}).get("environment"))
+                                     software_versions=(run or {}).get("environment"),
+                                     workbook_name=f"{src.stem}_{a.suffix}.xlsx" if a.suffix else None)
     print("rendered:", ", ".join(str(v) for v in doc["files"].values()), "| missing:", doc["missing"] or "none")
+    if a.suffix:
+        for f in [out / src.name, *doc["files"].values()]:
+            f = Path(f)
+            shutil.copy2(f, f.with_name(f"{f.stem}_{a.suffix}{f.suffix}"))
+            print("delivered:", f.with_name(f"{f.stem}_{a.suffix}{f.suffix}").name)
     return 0 if not doc["missing"] else 1
 
 

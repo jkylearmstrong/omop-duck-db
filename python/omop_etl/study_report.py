@@ -309,7 +309,7 @@ def tune_models(X: pd.DataFrame, y: pd.Series | np.ndarray, *, grid: Mapping[str
         by_f1 = max(scored, key=lambda s: s[1]["f1_raw"])
         summary[name] = {"fixed": fixed[0], "best_by_auc": by_auc[0], "best_by_f1": by_f1[0], "same": by_auc[0] == by_f1[0],
                          "n_configs": len(scored)}
-        for how, (label, m, _p) in (("Fixed (benchmark)", fixed), ("Tuned for AUC-ROC", by_auc), ("Tuned for F1", by_f1)):
+        for how, (label, m, _p) in (("Fixed baseline", fixed), ("Tuned for AUC-ROC", by_auc), ("Tuned for F1", by_f1)):
             tuning_rows.append({"Model": name, "Selection": how, "Configuration": label.replace(" (benchmark)", ""),
                                 "AUC-ROC": _fmt(m["AUC"]), "Sensitivity": _fmt(m["Sensitivity"]), "Specificity": _fmt(m["Specificity"]),
                                 "F1": _fmt(m["F1"]), "Brier": _fmt(m["Brier"])})
@@ -592,6 +592,15 @@ def _renderer(fig: Any) -> Any:
     return fig.canvas.get_renderer()
 
 
+def _excluded_text(step: str) -> str:
+    """A step's exclusion text: "Excluded: did not meet <step>", or for a step named as a negation ("No in-hospital death ...",
+    "Not transferred ...") the excluded condition itself, "Excluded: in-hospital death ..." (0.36.1: C22 printed double negatives)."""
+    import re
+
+    m = re.match(r"^(?:No|Not)\s+(.+)$", str(step).strip())
+    return f"Excluded: {m.group(1)}" if m else f"Excluded: did not meet {step}"
+
+
 def plot_cohort_flowchart(attrition: pd.DataFrame, n: int, n_readmitted: int, *, path: str | Path | None = None,
                           first_box: str = "All patients with an inpatient or emergency-to-inpatient stay",
                           final_box: str = "one randomly drawn stay per patient", dpi: int = 200) -> Any:
@@ -625,7 +634,7 @@ def plot_cohort_flowchart(attrition: pd.DataFrame, n: int, n_readmitted: int, *,
     final = [bool(x) for x in attrition["into_final"]] if "into_final" in attrition else [False] * len(attrition)
     if any(final) and not all(final[final.index(True):]):
         raise ValueError("into_final steps must be the last rows of attrition.")
-    final_notes = [(excluded[i] or f"Excluded: did not meet {steps[i][0]}", steps[i][2]) for i in range(len(steps)) if final[i] and steps[i][2] > 0]
+    final_notes = [(excluded[i] or _excluded_text(steps[i][0]), steps[i][2]) for i in range(len(steps)) if final[i] and steps[i][2] > 0]
     keep = [i for i in range(len(steps)) if not final[i]]
     steps, excluded, shown = [steps[i] for i in keep], [excluded[i] for i in keep], [shown[i] for i in keep]
     # all positions are in inches: the axes fill the figure, x runs 0..W, y runs down from 0 and the height is set at the end
@@ -684,7 +693,7 @@ def plot_cohort_flowchart(attrition: pd.DataFrame, n: int, n_readmitted: int, *,
         if i > 0:
             gap = min_gap
             if dropped:
-                note = "\n".join(wrap(excluded[i] or f"Excluded: did not meet {name}", W - branch_x - 0.15, excl) + [f"P = {dropped:,} {_patients(dropped)}"])
+                note = "\n".join(wrap(excluded[i] or _excluded_text(name), W - branch_x - 0.15, excl) + [f"P = {dropped:,} {_patients(dropped)}"])
                 gap = max(min_gap, measure(note, excl)[1] + 0.18)
                 mid = bottom - gap / 2
                 arrow(cx, mid, branch_x - 0.08, mid)

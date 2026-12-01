@@ -754,7 +754,10 @@ def manuscript_workbook(df: pd.DataFrame, tables: Mapping[str, pd.DataFrame], pa
             perf[c] = perf[c].map(round_metric_text)
         sheets["Table 2 - Model Performance"] = ("Table 2: Primary Benchmark Model Performance (50/50 Balanced Training, F1-Tuned, 5-Fold Stratified CV)", perf)  # one stay per patient: StratifiedKFold (0.36.1)
     if "Tuning_AUC_vs_F1" in tables:
-        sheets["Table 3 - Tuning AUC vs F1"] = ("Table 3: Hyperparameter Selection Comparison: Fixed Benchmark vs. Tuned for AUC-ROC vs. Tuned for F1", tables["Tuning_AUC_vs_F1"])
+        tun = tables["Tuning_AUC_vs_F1"].copy()
+        if "Selection" in tun:  # "benchmark" names the F1-tuned Table 2; the fixed configuration is the baseline (0.36.1)
+            tun["Selection"] = tun["Selection"].replace({"Fixed (benchmark)": FIXED_SELECTION})
+        sheets["Table 3 - Tuning AUC vs F1"] = (f"Table 3: {TUNING_TITLE}", tun)
     if "By_Stay_Type_AUC" in tables:
         t = tables["By_Stay_Type_AUC"]
         auc_col = [c for c in t.columns if c.endswith("AUC")][0]
@@ -913,6 +916,10 @@ def read_internal_sheets(path: str | Path, **kwargs) -> dict[str, pd.DataFrame]:
     return out
 
 
+#: the tuning comparison's fixed-configuration row and title (0.36.1; earlier releases said "Fixed (benchmark)" / "Fixed Benchmark")
+FIXED_SELECTION = "Fixed baseline"
+TUNING_TITLE = "Hyperparameter Selection Comparison: Fixed Baseline vs. Tuned for AUC-ROC vs. Tuned for F1"
+
 #: label fixes of 0.36.1 applied to a workbook written by an earlier release (Table 1 and the regression table)
 LABEL_FIXES_0361 = {"Medication: Lipid Modifying Agents (Statins)": "Medication: Lipid Modifying Agents (ATC C10)",
                     "Medication: Antihypertensives": "Medication: Other Antihypertensives (ATC C02)"}
@@ -965,6 +972,12 @@ def upgrade_manuscript_workbook(src: str | Path, dst: str | Path, *, version: st
         cap, t = sheets["Table 2 - Model Performance"]
         sheets["Table 2 - Model Performance"] = (cap.replace("5-Fold Grouped CV", "5-Fold Stratified CV"), t)
         changes.append("Table 2 title: Grouped CV -> Stratified CV")
+    if "Table 3 - Tuning AUC vs F1" in sheets:
+        cap, t = sheets["Table 3 - Tuning AUC vs F1"]
+        if "Selection" in t.columns and (t["Selection"] == "Fixed (benchmark)").any():
+            t["Selection"] = t["Selection"].replace({"Fixed (benchmark)": FIXED_SELECTION})
+            sheets["Table 3 - Tuning AUC vs F1"] = (cap.replace("Fixed Benchmark vs.", "Fixed Baseline vs."), t)
+            changes.append(f"tuning comparison: Fixed (benchmark) -> {FIXED_SELECTION}")
     if "Table S4 - All Tuning Grid" in sheets:
         cap, t = sheets["Table S4 - All Tuning Grid"]
         if t["Configuration"].astype(str).str.contains(r"\(benchmark\)").any():

@@ -821,7 +821,8 @@ def figure_width(path: str | Path, *, max_height_in: float = FIGURE_MAX_HEIGHT_I
 
 def full_manuscript_markdown(tabs: Mapping[str, tuple[str, pd.DataFrame]], images: Sequence[Path], *, workbook: str | Path,
                              run: Mapping[str, Any] | None = None, summary: Mapping[str, Any] | None = None, params: Mapping[str, Any] | None = None,
-                             software_paragraph: str | None = None, version: str | None = None) -> dict[str, Any]:
+                             software_paragraph: str | None = None, version: str | None = None,
+                             workbook_name: str | None = None) -> dict[str, Any]:
     """The full manuscript body (everything after the YAML header) from the workbook tables ``tabs`` (already checked and with small
     cells suppressed), the figure files ``images``, and the run's records. Returns :func:`render_manuscript_body`'s result."""
     from omop_etl.manuscript_document import _esc, _table_md
@@ -853,7 +854,8 @@ def full_manuscript_markdown(tabs: Mapping[str, tuple[str, pd.DataFrame]], image
             if hit is not None:
                 figures[key] = (_FIGURE_CAPTIONS[key], Path(hit).name, figure_width(hit))
                 break
-    ctx = manuscript_context(workbook, run=run or {}, summary=summary or {}, params=params or {})
+    ctx = manuscript_context(workbook, run=run or {}, summary=summary or {}, params=params or {},
+                             facts={"files": {"workbook": workbook_name}} if workbook_name else None)  # the name it is delivered under
     if software_paragraph:
         ctx["software_paragraph"] = software_paragraph
     return render_manuscript_body(ctx, tables=tables, figures=figures, template=folder)

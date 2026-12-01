@@ -449,7 +449,7 @@ def render_manuscript_document(workbook: str | Path, out_dir: str | Path, *, pre
                                timeout: int = 600, cache_dir: str | Path | None = None, cite_software: bool = True,
                                software_versions: Mapping[str, Any] | None = None, profile: str | None = None,
                                params: Mapping[str, Any] | str | Path | None = None, run: Mapping[str, Any] | None = None,
-                               summary: Mapping[str, Any] | None = None) -> dict[str, Any]:
+                               summary: Mapping[str, Any] | None = None, workbook_name: str | None = None) -> dict[str, Any]:
     """Writes ``<prefix>_Manuscript.qmd`` and renders ``.docx`` / ``.pdf`` (``formats``) under ``out_dir``.
 
     ``figures``: image files to include (default: ``<prefix>_*.png`` next to the workbook). ``title`` defaults to the parameters' ``"title"``, then (``profile="full"``) the template's title (:func:`template_title`), then ``"<prefix> manuscript"``;
@@ -471,7 +471,8 @@ def render_manuscript_document(workbook: str | Path, out_dir: str | Path, *, pre
     view for checking and comparing runs. ``params`` (a mapping or a JSON / YAML file) holds the study team's own details (title,
     authors, review-board statement), which the package does not store; ``run`` and ``summary`` are the run's records (decisions,
     environment, feature counts). The result's ``"template"`` names the template version, and the list of values the run
-    did not record (shown in the text as ``[not in this run: ...]``) is ``"text_missing"``."""
+    did not record (shown in the text as ``[not in this run: ...]``) is ``"text_missing"``. ``workbook_name``: the file name the
+    text gives the workbook when it is delivered under another name than ``workbook`` (e.g. ``Study_Manuscript_Tables_C361.xlsx``)."""
     from omop_etl.manuscript_report import _check_aggregate, _sentences, _suppress_small, manuscript_facts, read_workbook_tables
 
     profile = profile or os.environ.get("OMOP_MANUSCRIPT_PROFILE") or "full"
@@ -542,7 +543,8 @@ def render_manuscript_document(workbook: str | Path, out_dir: str | Path, *, pre
         from omop_etl.manuscript_text import full_manuscript_markdown
 
         text = full_manuscript_markdown(tabs, imgs, workbook=wb, run=run, summary=summary, params=prm,
-                                        software_paragraph=software["paragraph"] if software else None)
+                                        software_paragraph=software["paragraph"] if software else None,
+                                        workbook_name=workbook_name)
         md += [text["markdown"], ""]
     else:
         if software:

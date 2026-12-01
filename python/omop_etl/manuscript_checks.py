@@ -148,7 +148,7 @@ def final_draft_checks(pdf: str | Path, *, title: str = TITLE, empty_terms: Sequ
     add("data not called both de-identified and PHI", not clash, "Sections 5 and 6 disagree" if clash else "")
     starred = "(95% CI)*" in flat
     add("Table 4 asterisk has its footnote", not starred or "(95% CI)*:" in flat or re.search(r"(?:^|\s)\*\s?[A-Z]", flat) is not None,
-        "header '(95% CI)*' without a '*' note" if starred else "")
+        "header '(95% CI)*' without a '*' note" if starred and not ("(95% CI)*:" in flat or re.search(r"(?:^|\s)\*\s?[A-Z]", flat)) else "")
     return out
 
 

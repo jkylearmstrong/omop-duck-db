@@ -23,6 +23,10 @@ this layout with `omop_etl.manuscript_tables.upgrade_manuscript_workbook` (`scri
 | statsmodels cited | Not cited | It is not used. |
 | Software section cited the version that rendered | A re-render from saved results says which version ran and which rendered | C361 re-renders C22 (0.35.3) with 0.36.1. |
 | Table 2 caption "5-Fold Grouped CV" | "5-Fold Stratified CV" | As above. |
+| Section 6 printed run_study(observation_period_cap=...) as prose, with curly quotes | Set as code | Kyle's PR 114 review. |
+| Section 1 named Study_Manuscript_Tables.xlsx when the file is delivered under another name | `render_manuscript_document(workbook_name=)` / `upgrade_manuscript_workbook.py --suffix` | Kyle's PR 114 review. |
+| Tuning comparison said "Fixed (benchmark)", "Fixed Benchmark vs." | "Fixed baseline", "Fixed Baseline vs." | As Table S4. |
+| Figure 1: "Excluded: did not meet No in-hospital death ..." | "Excluded: in-hospital death ..." for steps named as a negation | Double negatives (next run; C361 keeps the C22 figure). |
 | Table S2 had five of Table 1's six Missing / Unknown rows | Tobacco Missing / Unknown added | Release check "every Table 1 Missing / Unknown row in Table S2". |
 
 New release checks: supplementary tables cited, no de-identified vs PHI clash, Table 4 asterisk footnote, Table 2 matches Table S4,

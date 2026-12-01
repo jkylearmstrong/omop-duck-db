@@ -102,3 +102,23 @@ def test_final_draft_checks_catch_a_phi_clash_and_uncited_supplement(tmp_path):
     res = {c["check"]: c for c in final_draft_checks(t37.text_pdf(tmp_path / "x.pdf", text))}
     assert not res["data not called both de-identified and PHI"]["ok"]
     assert not res["every supplementary table cited in the text"]["ok"]
+
+
+def test_kyle_nits_on_pr114(workbook, tmp_path):
+    from omop_etl.manuscript_text import full_manuscript_markdown
+    from omop_etl.manuscript_report import read_workbook_tables
+    from omop_etl.study_report import _excluded_text
+
+    # Figure 1: a step named as a negation excludes the condition itself, not "did not meet No ..."
+    assert _excluded_text("No in-hospital death at index stay") == "Excluded: in-hospital death at index stay"
+    assert _excluded_text("Not transferred to another acute-care hospital") == "Excluded: transferred to another acute-care hospital"
+    assert _excluded_text("Age >= 18 years at index") == "Excluded: did not meet Age >= 18 years at index"
+    # the tuning comparison calls the fixed configuration the baseline too
+    tun = workbook["sheets"]["Table 3 - Tuning AUC vs F1"]
+    assert "Fixed baseline" in set(tun["Selection"]) and not tun["Selection"].str.contains("benchmark").any()
+    # the text names the delivered workbook file, and the observation-period cap call is code (no curly quotes)
+    md = full_manuscript_markdown(read_workbook_tables(workbook["path"]), [], workbook=workbook["path"],
+                                  run={"n_sites": 3, "observation_period_cap": {"cap": "2022-12-31"}},
+                                  workbook_name="Study_Manuscript_Tables_C361.xlsx")["markdown"]
+    assert "(Study_Manuscript_Tables_C361.xlsx)" in md
+    assert '(`run_study(observation_period_cap="2022-12-31")`)' in md
