@@ -54,6 +54,9 @@ def main(argv=None) -> int:
                                      software_versions=(run or {}).get("environment"),
                                      workbook_name=f"{src.stem}_{a.suffix}.xlsx" if a.suffix else None)
     print("rendered:", ", ".join(str(v) for v in doc["files"].values()), "| missing:", doc["missing"] or "none")
+    if doc.get("bib") is None:  # without grateful_py the Software section and the reference list are left out (CBE C361, 2026-12-01)
+        print("ERROR: no reference list was written:", doc.get("note") or "install grateful_py (pip install grateful_py)", file=sys.stderr)
+        return 1
     if a.suffix:
         for f in [out / src.name, *doc["files"].values()]:
             f = Path(f)
