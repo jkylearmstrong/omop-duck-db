@@ -96,9 +96,10 @@ def workbook(tmp_path_factory):
 def test_table_titles_match_the_delivered_workbook(workbook):
     n = 3000
     assert workbook["Table 2 - Model Performance"]["A1"].value == \
-        "Table 2: Primary Benchmark Model Performance (50/50 Balanced Training, F1-Tuned, 5-Fold Grouped CV)"
-    assert workbook["Table S2 - Data Completeness"]["A1"].value == \
-        f"Table S2: Missingness and Measurement Completeness Across Clinical Features (N = {n:,})"
+        "Table 2: Primary Benchmark Model Performance (50/50 Balanced Training, F1-Tuned, 5-Fold Stratified CV)"  # one stay per patient (0.36.1)
+    s2 = next(n for n in workbook.sheetnames if n.endswith("Data Completeness"))  # numbered among the sheets present (0.36.1)
+    assert workbook[s2]["A1"].value == \
+        f"{s2.split(' - ')[0]}: Missingness and Measurement Completeness Across Clinical Features (N = {n:,})"
     assert workbook["Table 1 - Descriptive"]["A1"].value == \
         f"Table 1: Baseline Descriptive Characteristics at the Randomly Drawn Index Stay (N = {n:,})"
 
@@ -112,7 +113,8 @@ def test_the_index_sheet_has_the_delivered_layout(workbook):
     assert set(rows) == set(workbook.sheetnames[1:])
     for name, (_, title, n_rows, desc) in rows.items():
         assert title == workbook[name]["A1"].value and isinstance(n_rows, int)
-        assert desc == ("Supplementary Material / Listing" if name.startswith("Table S") else "Primary Manuscript Table")
+        assert desc == ("Reference Table (not printed in the manuscript)" if name.startswith("Ref - ") else
+                        "Supplementary Material / Listing" if name.startswith("Table S") else "Primary Manuscript Table")
 
 
 def test_without_a_byline_the_row_stays_blank_and_readers_skip_the_index(tmp_path):

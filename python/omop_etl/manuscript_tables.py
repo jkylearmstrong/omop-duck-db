@@ -25,7 +25,7 @@ import pandas as pd
 
 from omop_etl.study_report import _newton_logit, export_workbook
 
-__all__ = ["feature_label", "FEATURE_LABELS", "manuscript_frame", "bmi_age_readmission", "round_metric_text", "excel_text", "TABLE1_DECIMALS", "METRIC_DECIMALS", "manuscript_table1", "manuscript_completeness", "manuscript_consort", "manuscript_regression",
+__all__ = ["upgrade_manuscript_workbook", "LABEL_FIXES_0361", "write_manuscript_sheets", "read_internal_sheets", "internal_sheet_name", "printed_sheet_names", "printed_sheet", "feature_label", "FEATURE_LABELS", "manuscript_frame", "bmi_age_readmission", "round_metric_text", "excel_text", "TABLE1_DECIMALS", "METRIC_DECIMALS", "manuscript_table1", "manuscript_completeness", "manuscript_consort", "manuscript_regression",
            "manuscript_workbook", "compare_workbooks", "workbook_similarity", "workbook_deltas", "delta_summary", "SIMILARITY_TOLERANCES", "MANUSCRIPT_LABS", "MANUSCRIPT_ELIXHAUSER", "ManuscriptValidationError", "validate_manuscript_sheets"]
 
 EN = "–"
@@ -47,8 +47,8 @@ def _manuscript_labs(m: pd.DataFrame) -> list[tuple[tuple[str, ...], str]]:
         return list(MANUSCRIPT_LABS)
     return [((("lab_hemoglobin",), "Hemoglobin") if lab == "Hematocrit" else (names, lab)) for names, lab in MANUSCRIPT_LABS]
 _MEDS = [("med_insulins", "Medication: Insulins"), ("med_biguanides", "Medication: Biguanides (Metformin)"),
-         ("med_sulfonylureas", "Medication: Sulfonylureas"), ("med_lipid_modifying", "Medication: Lipid Modifying Agents (Statins)"),
-         ("med_antihypertensives", "Medication: Antihypertensives"), ("med_raas", "Medication: RAAS Inhibitors (ACEi/ARB)"),
+         ("med_sulfonylureas", "Medication: Sulfonylureas"), ("med_lipid_modifying", "Medication: Lipid Modifying Agents (ATC C10)"),
+         ("med_antihypertensives", "Medication: Other Antihypertensives (ATC C02)"), ("med_raas", "Medication: RAAS Inhibitors (ACEi/ARB)"),
          ("med_beta_blockers", "Medication: Beta Blockers"), ("med_systemic_corticosteroids", "Medication: Systemic Corticosteroids")]
 #: (names tried in order, label): Elixhauser flags in the manuscript's order
 MANUSCRIPT_ELIXHAUSER = [(("elix_mets", "elix_metastatic_cancer"), "Metastatic Cancer"), (("elix_chf",), "Congestive Heart Failure"),
@@ -249,13 +249,20 @@ def excel_text(v: Any, digits: int = METRIC_DECIMALS) -> str:
 
 
 def round_metric_text(v: Any, digits: int = METRIC_DECIMALS) -> Any:
-    """Every decimal number in a metric cell ("0.7312 (0.7254–0.7371)", 0.6381) to ``digits`` places; whole numbers and text
-    are left alone."""
+    """Every decimal number in a metric cell ("0.7312 (0.7254–0.7371)", 0.6381) to ``digits`` places, half away from zero on the
+    number as written (:func:`excel_text`), as Table S4 and Excel round; whole numbers and text are left alone. (Before 0.36.1 the
+    text was rounded through the binary double: C22 printed the Random Forest F1 0.305 as 0.30 in Table 2 and 0.31 in Table S4.)"""
     if isinstance(v, (float, np.floating)) and not pd.isna(v):
-        return round(float(v), digits)
+        return float(excel_text(v, digits))
     if isinstance(v, str):
-        return re.sub(r"(?<![\d.])\d+\.\d+(?![\d.])", lambda m: f"{float(m.group()):.{digits}f}", v)
+        return re.sub(r"(?<![\d.])\d+\.\d+(?![\d.])", lambda m: _half_up(m.group(), digits), v)
     return v
+
+
+def _half_up(text: str, digits: int) -> str:
+    from decimal import ROUND_HALF_UP, Decimal
+
+    return f"{Decimal(text).quantize(Decimal(1).scaleb(-digits), rounding=ROUND_HALF_UP):.{digits}f}"
 
 
 # ------------------------------------------------------------------ Table 1
@@ -363,6 +370,8 @@ def manuscript_completeness(df: pd.DataFrame, *, label_col: str = "readmitted_30
         items.append(("SDI Quintile: Missing / Unknown", (m["m_sdi"] == "SDI: Missing / Unknown").to_numpy()))
     if "m_ruca" in m:
         items.append(("RUCA: Missing / Unknown", (m["m_ruca"] == _RUCA[3]).to_numpy()))
+    if "m_tobacco" in m and (m["m_tobacco"] == TOB_MISSING).any():  # Table 1's sixth Missing / Unknown row (C22 left it out of Table S2)
+        items.append((TOB_MISSING, (m["m_tobacco"] == TOB_MISSING).to_numpy()))
     for names, lab in ((("vital_systolic_bp", "systolic_bp"), "Systolic Blood Pressure not recorded"),
                        (("vital_diastolic_bp", "diastolic_bp"), "Diastolic Blood Pressure not recorded")):
         s = _col(m, *names)
@@ -717,6 +726,8 @@ MANIFEST_HEADERS = ("Sheet Name", "Manuscript Table Title", "Rows", "Description
 
 def _manifest_description(caption: str) -> str:
     """The delivered index's description column: supplementary tables ("Table S…") are listings, the rest primary tables."""
+    if caption.startswith(REFERENCE_TITLE):
+        return "Reference Table (not printed in the manuscript)"
     return "Supplementary Material / Listing" if caption.startswith("Table S") else "Primary Manuscript Table"
 
 
@@ -741,13 +752,16 @@ def manuscript_workbook(df: pd.DataFrame, tables: Mapping[str, pd.DataFrame], pa
         perf = tables["Model_Performance"].copy()
         for c in perf.columns[1:]:
             perf[c] = perf[c].map(round_metric_text)
-        sheets["Table 2 - Model Performance"] = ("Table 2: Primary Benchmark Model Performance (50/50 Balanced Training, F1-Tuned, 5-Fold Grouped CV)", perf)
+        sheets["Table 2 - Model Performance"] = ("Table 2: Primary Benchmark Model Performance (50/50 Balanced Training, F1-Tuned, 5-Fold Stratified CV)", perf)  # one stay per patient: StratifiedKFold (0.36.1)
     if "Tuning_AUC_vs_F1" in tables:
-        sheets["Table 3 - Tuning AUC vs F1"] = ("Table 3: Hyperparameter Selection Comparison: Fixed Benchmark vs. Tuned for AUC-ROC vs. Tuned for F1", tables["Tuning_AUC_vs_F1"])
+        tun = tables["Tuning_AUC_vs_F1"].copy()
+        if "Selection" in tun:  # "benchmark" names the F1-tuned Table 2; the fixed configuration is the baseline (0.36.1)
+            tun["Selection"] = tun["Selection"].replace({"Fixed (benchmark)": FIXED_SELECTION})
+        sheets["Table 3 - Tuning AUC vs F1"] = (f"Table 3: {TUNING_TITLE}", tun)
     if "By_Stay_Type_AUC" in tables:
         t = tables["By_Stay_Type_AUC"]
         auc_col = [c for c in t.columns if c.endswith("AUC")][0]
-        sheets["Table 4 - Stay Type Decomp"] = ("Table 4: Cohort Partition by Whether the Drawn Stay Was the Patient's First Admission (Simpson's Paradox)", pd.DataFrame({
+        sheets["Table 4 - Stay Type Decomp"] = ("Table 4: Cohort Partition by Whether the Drawn Stay Was the Patient's First Admission", pd.DataFrame({
             "Stay drawn for the patient": t["Subset"], "Patients (N)": t["Stays"], "Share of patients": (100 * t["Share"]).map("{:.1f}%".format),
             "30-Day Readmission Rate": (100 * t["Readmit rate"]).map("{:.1f}%".format), auc_col.replace("AUC", "AUC-ROC"): t[auc_col].map(round_metric_text)}))  # at METRIC_DECIMALS as Tables 2 and 5 (C20r: 0.695 printed 0.69, Excel 0.70)
     if "LOSO_By_Site" in tables:
@@ -785,13 +799,230 @@ def manuscript_workbook(df: pd.DataFrame, tables: Mapping[str, pd.DataFrame], pa
                                                       {k: sheet_site_labels["Table S3"].get(v, v) for k, v in site_labels.items()}
                                                       if site_labels and "Table S3" in (sheet_site_labels or {}) else site_labels)))
     if "Tuning_All_Configs" in tables:
-        sheets["Table S4 - All Tuning Grid"] = ("Table S4: Full Grid Evaluation Metrics for All Evaluated Hyperparameter Configurations", tables["Tuning_All_Configs"])
+        grid = tables["Tuning_All_Configs"].copy()
+        if "Configuration" in grid:  # "benchmark" names the F1-tuned Table 2; the fixed configuration is the baseline (0.36.1)
+            grid["Configuration"] = grid["Configuration"].map(lambda v: v.replace("(benchmark)", "(fixed baseline)") if isinstance(v, str) else v)
+        sheets["Table S4 - All Tuning Grid"] = ("Table S4: Full Grid Evaluation Metrics for All Evaluated Hyperparameter Configurations", grid)
     validate_manuscript_sheets(sheets, bootstrap_intervals=check_bootstrap_intervals)
-    out = export_workbook([(name, cap, t) for name, (cap, t) in sheets.items()], path, title=title,
-                          subtitle=f"N = {n:,}; aggregate results only" if subtitle is None else subtitle, manifest_sheet=MANIFEST_SHEET,
-                          byline=byline, manifest_headers=MANIFEST_HEADERS, describe=_manifest_description,
-                          number_formats={k: "0" + "." + "0" * METRIC_DECIMALS for k in METRIC_SHEETS})
-    return {"sheets": {k: v[1] for k, v in sheets.items()}, "path": out}
+    written = write_manuscript_sheets(sheets, path, title=title, subtitle=f"N = {n:,}; aggregate results only" if subtitle is None else subtitle,
+                                      byline=byline)
+    return {"sheets": {k: v[1] for k, v in sheets.items()}, "path": written}
+
+
+#: the workbook-only part of a sheet name -> its internal name (the numbering of the workbook delivered on 2026-11-11). Since 0.36.1 the
+#: workbook's sheets carry the numbers the manuscript prints (Table 3 is the leave-one-site-out table, not the tuning comparison), and
+#: the two sheets the manuscript does not print are named "Ref - ..."; every reader maps them back with :func:`internal_sheet_name`, so
+#: the code keeps one set of names and a workbook of either layout reads the same.
+INTERNAL_SHEETS = {"Descriptive": "Table 1 - Descriptive", "Model Performance": "Table 2 - Model Performance",
+                   "Tuning AUC vs F1": "Table 3 - Tuning AUC vs F1", "Stay Type Decomp": "Table 4 - Stay Type Decomp",
+                   "Cross-Site LOSO": "Table 5 - Cross-Site LOSO", "Multivariable LR": "Table 6 - Multivariable LR",
+                   "LOS Distribution": "Table S1 - LOS Distribution", "Data Completeness": "Table S2 - Data Completeness",
+                   "CONSORT Attrition": "Table S3 - CONSORT Attrition", "All Tuning Grid": "Table S4 - All Tuning Grid"}
+REFERENCE_TITLE = "Reference table, not printed in the manuscript"
+_SHEET_RE = re.compile(r"^(?:Table S?\d+|Ref) - (.+)$")
+_TITLE_RE = re.compile(r"^(?:Table S?\d+|" + re.escape(REFERENCE_TITLE) + r"):\s*")
+
+
+def internal_sheet_name(name: str) -> str:
+    """The internal (2026-11-11) name of a manuscript sheet of either layout: "Table 3 - Cross-Site LOSO" (0.36.1) -> "Table 5 -
+    Cross-Site LOSO"; an unknown sheet keeps its name."""
+    m = _SHEET_RE.match(str(name))
+    return INTERNAL_SHEETS.get(m.group(1), name) if m else name
+
+
+def printed_sheet(book: Any, internal: str) -> str:
+    """The name under which a workbook (a path, an openpyxl workbook or a list of sheet names) holds the sheet with internal name
+    ``internal`` ("Table 5 - Cross-Site LOSO" is "Table 3 - Cross-Site LOSO" in a 0.36.1 workbook). Raises KeyError if absent."""
+    if isinstance(book, (str, Path)):
+        import openpyxl
+
+        names = openpyxl.load_workbook(book, read_only=True).sheetnames
+    else:
+        names = list(getattr(book, "sheetnames", book))
+    for n in names:
+        if internal_sheet_name(n) == internal:
+            return n
+    raise KeyError(internal)
+
+
+def internal_title(internal: str, title: str) -> str:
+    """A sheet title with the internal table number ("Table 5: Harmonized ...") whatever number the workbook printed."""
+    num = internal.split(" - ")[0]
+    return _TITLE_RE.sub(f"{num}: ", str(title), count=1) if _TITLE_RE.match(str(title)) and num.startswith("Table") else title
+
+
+def printed_sheet_names(names: Sequence[str], version: str | None = None) -> dict[str, tuple[str, str]]:
+    """``{internal sheet name: (printed sheet name, printed number)}`` for the sheets of one workbook, from the manuscript template's
+    ``layout.json`` (main tables, then supplementary, in reading order, numbered among the sheets present); a sheet the manuscript does
+    not print becomes "Ref - ..." with number "Ref"."""
+    import json
+
+    from omop_etl.manuscript_text import SHEET_KEYS, template_dir
+
+    layout = json.loads((template_dir(version) / "layout.json").read_text(encoding="utf-8"))
+    key_of = {}
+    for nm in names:
+        m = re.match(r"^(Table S?\d+) - (.+)$", nm)
+        if m and SHEET_KEYS.get(m.group(1)):
+            key_of[SHEET_KEYS[m.group(1)]] = nm
+    out: dict[str, tuple[str, str]] = {}
+    for group, pre in (("tables", "Table "), ("supplementary", "Table S")):
+        present = [k for k in layout.get(group, []) if k in key_of]
+        for i, k in enumerate(present, 1):
+            nm = key_of[k]
+            out[nm] = (f"{pre}{i} - {nm.split(' - ', 1)[1]}", f"{pre}{i}")
+    for k, nm in key_of.items():
+        out.setdefault(nm, (f"Ref - {nm.split(' - ', 1)[1]}", "Ref"))
+    return out
+
+
+def write_manuscript_sheets(sheets: Mapping[str, tuple[str, pd.DataFrame]], path: str | Path, *, title: str = "Manuscript tables",
+                            subtitle: str = "", byline: str = "", version: str | None = None) -> Path:
+    """Writes manuscript sheets kept under their internal names (``{name: (title, table)}``) with the names and table numbers the
+    manuscript prints (:func:`printed_sheet_names`), the Manifest & Index first."""
+    from omop_etl.study_report import export_workbook
+
+    printed = printed_sheet_names(list(sheets), version)
+    rows, fmts = [], {}
+    for name, (cap, t) in sheets.items():
+        new, num = printed.get(name, (name, None))
+        if num == "Ref":
+            cap = _TITLE_RE.sub(f"{REFERENCE_TITLE}: ", str(cap), count=1)
+        elif num:
+            cap = _TITLE_RE.sub(f"{num}: ", str(cap), count=1)
+        rows.append((new, cap, t, num))
+        if name in METRIC_SHEETS or name == "Table S4 - All Tuning Grid":  # S4 shown to 2 decimals too, as printed (0.36.1)
+            fmts[new] = "0" + "." + "0" * METRIC_DECIMALS
+    def order(row):  # the manuscript's reading order: Table 1.., Table S1.., then the reference sheets
+        num = row[3] or ""
+        m = re.match(r"^Table (S?)(\d+)$", num)
+        return (1 if m.group(1) else 0, int(m.group(2))) if m else (2, 0)
+
+    rows = [r[:3] for r in sorted(rows, key=order)]
+    return export_workbook(rows, path, title=title, subtitle=subtitle, manifest_sheet=MANIFEST_SHEET, byline=byline,
+                           manifest_headers=MANIFEST_HEADERS, describe=_manifest_description, number_formats=fmts)
+
+
+def read_internal_sheets(path: str | Path, **kwargs) -> dict[str, pd.DataFrame]:
+    """``pd.read_excel(path, sheet_name=None, header=None)`` with every manuscript sheet under its internal name and its title cell
+    (A1) under its internal number, whichever layout wrote the workbook."""
+    out: dict[str, pd.DataFrame] = {}
+    for name, raw in pd.read_excel(path, sheet_name=None, header=None, **kwargs).items():
+        new = internal_sheet_name(name)
+        if new != name and raw.shape[0] and raw.shape[1]:
+            raw = raw.copy()
+            raw.iat[0, 0] = internal_title(new, raw.iat[0, 0])
+        out[new] = raw
+    return out
+
+
+#: the tuning comparison's fixed-configuration row and title (0.36.1; earlier releases said "Fixed (benchmark)" / "Fixed Benchmark")
+FIXED_SELECTION = "Fixed baseline"
+TUNING_TITLE = "Hyperparameter Selection Comparison: Fixed Baseline vs. Tuned for AUC-ROC vs. Tuned for F1"
+
+#: label fixes of 0.36.1 applied to a workbook written by an earlier release (Table 1 and the regression table)
+LABEL_FIXES_0361 = {"Medication: Lipid Modifying Agents (Statins)": "Medication: Lipid Modifying Agents (ATC C10)",
+                    "Medication: Antihypertensives": "Medication: Other Antihypertensives (ATC C02)"}
+
+
+def _sheet_frame(raw: pd.DataFrame) -> tuple[str, pd.DataFrame]:
+    """(title, table) of one manuscript sheet read with ``header=None``: the title in A1, the header in row 3."""
+    head = [str(v) for v in raw.iloc[2].tolist()]
+    t = raw.iloc[3:].reset_index(drop=True)
+    t.columns = head
+    t = t.loc[:, [c for c in head if c != "nan"]]
+    return str(raw.iat[0, 0]), t.where(pd.notna(t), None)
+
+
+def _thousands(cell: Any) -> Any:
+    m = re.match(r"^(\d+)( \(.*\))$", str(cell)) if isinstance(cell, str) else None
+    return f"{int(m.group(1)):,}{m.group(2)}" if m else cell
+
+
+def upgrade_manuscript_workbook(src: str | Path, dst: str | Path, *, version: str | None = None) -> dict[str, Any]:
+    """Rewrites a manuscript workbook of an earlier release (C22, 0.35.3) with the 0.36.1 fixes that need no model run: sheets named
+    and numbered as the manuscript prints them; the medication labels of :data:`LABEL_FIXES_0361`; no "(Simpson's Paradox)" in the
+    stay-type title; "(fixed baseline)" for the fixed configuration in Table S4; Table 1's tobacco Missing / Unknown row added to
+    Table S2; and the Table 2 cells re-derived so that Table 2 and Table S4 agree (each model's "Tuned for F1" configuration of the
+    tuning comparison: F1 from Table S4's raw estimate, the other metrics from their 3-decimal values rounded half up). A Table 2
+    metric whose 3-decimal value ends in 5 cannot be rounded exactly without the raw estimate; those cells are listed under
+    ``"ambiguous"``. Returns ``{"path": Path, "changes": [str], "ambiguous": [str]}``."""
+    raw = read_internal_sheets(src)
+    man = raw.get(MANIFEST_SHEET)
+    title = str(man.iat[0, 0]) if man is not None else "Manuscript tables"
+    subtitle = str(man.iat[1, 0]) if man is not None and pd.notna(man.iat[1, 0]) else ""
+    byline = str(man.iat[2, 0]) if man is not None and man.shape[0] > 2 and pd.notna(man.iat[2, 0]) else ""
+    sheets = {k: _sheet_frame(v) for k, v in raw.items() if k != MANIFEST_SHEET}
+    changes: list[str] = []
+    ambiguous: list[str] = []
+    for name in ("Table 1 - Descriptive", "Table 6 - Multivariable LR"):
+        if name in sheets:
+            cap, t = sheets[name]
+            col = t.columns[0]
+            hit = t[col].isin(list(LABEL_FIXES_0361))
+            if hit.any():
+                t[col] = t[col].map(lambda v: LABEL_FIXES_0361.get(v, v))
+                changes.append(f"{name}: {int(hit.sum())} medication label(s)")
+    if "Table 4 - Stay Type Decomp" in sheets:
+        cap, t = sheets["Table 4 - Stay Type Decomp"]
+        if "(Simpson" in cap:
+            sheets["Table 4 - Stay Type Decomp"] = (re.sub(r"\s*\(Simpson's Paradox\)", "", cap), t)
+            changes.append("stay-type title: (Simpson's Paradox) removed")
+    if "Table 2 - Model Performance" in sheets and "Grouped CV" in sheets["Table 2 - Model Performance"][0]:
+        cap, t = sheets["Table 2 - Model Performance"]
+        sheets["Table 2 - Model Performance"] = (cap.replace("5-Fold Grouped CV", "5-Fold Stratified CV"), t)
+        changes.append("Table 2 title: Grouped CV -> Stratified CV")
+    if "Table 3 - Tuning AUC vs F1" in sheets:
+        cap, t = sheets["Table 3 - Tuning AUC vs F1"]
+        if "Selection" in t.columns and (t["Selection"] == "Fixed (benchmark)").any():
+            t["Selection"] = t["Selection"].replace({"Fixed (benchmark)": FIXED_SELECTION})
+            sheets["Table 3 - Tuning AUC vs F1"] = (cap.replace("Fixed Benchmark vs.", "Fixed Baseline vs."), t)
+            changes.append(f"tuning comparison: Fixed (benchmark) -> {FIXED_SELECTION}")
+    if "Table S4 - All Tuning Grid" in sheets:
+        cap, t = sheets["Table S4 - All Tuning Grid"]
+        if t["Configuration"].astype(str).str.contains(r"\(benchmark\)").any():
+            t["Configuration"] = t["Configuration"].map(lambda v: v.replace("(benchmark)", "(fixed baseline)") if isinstance(v, str) else v)
+            changes.append("Table S4: (benchmark) -> (fixed baseline)")
+    if "Table 1 - Descriptive" in sheets and "Table S2 - Data Completeness" in sheets:
+        _, t1 = sheets["Table 1 - Descriptive"]
+        cap, s2 = sheets["Table S2 - Data Completeness"]
+        tob = t1[t1[t1.columns[0]] == TOB_MISSING]
+        if len(tob) and not (s2[s2.columns[0]] == TOB_MISSING).any():
+            row = {c: _thousands(v) for c, v in zip(s2.columns, tob.iloc[0].tolist())}
+            at = int((s2[s2.columns[0]].astype(str).str.contains("Missing / Unknown")).to_numpy().nonzero()[0].max()) + 1
+            s2 = pd.concat([s2.iloc[:at], pd.DataFrame([row]), s2.iloc[at:]], ignore_index=True)
+            sheets["Table S2 - Data Completeness"] = (cap, s2)
+            changes.append(f"Table S2: {TOB_MISSING} row added from Table 1")
+    if all(k in sheets for k in ("Table 2 - Model Performance", "Table 3 - Tuning AUC vs F1", "Table S4 - All Tuning Grid")):
+        _, t2 = sheets["Table 2 - Model Performance"]
+        _, t3 = sheets["Table 3 - Tuning AUC vs F1"]
+        _, s4 = sheets["Table S4 - All Tuning Grid"]
+        clean = lambda v: re.sub(r"\s*\((?:benchmark|fixed baseline)\)\s*$", "", str(v)).strip()  # noqa: E731
+        for i, r in t2.iterrows():
+            model = str(r.iloc[0]).strip()
+            pick = t3[(t3["Model"].astype(str).str.strip() == model) & t3["Selection"].astype(str).str.contains("F1")]
+            if not len(pick):
+                continue
+            p = pick.iloc[0]
+            g = s4[(s4["Model"].astype(str).str.strip() == model) & (s4["Configuration"].map(clean) == str(p["Configuration"]).strip())]
+            for col in ("Sensitivity", "Specificity", "F1", "Brier"):
+                if col not in t2.columns:
+                    continue
+                rawcol = f"{col.lower()}_raw"
+                if len(g) and rawcol in g.columns and pd.notna(g.iloc[0][rawcol]):
+                    new = excel_text(float(g.iloc[0][rawcol]))
+                elif col in p.index and p[col] is not None:
+                    text = str(p[col]).strip()
+                    if re.match(r"^\d+\.\d{2}5$", text):
+                        ambiguous.append(f"{model} {col} ({text})")
+                    new = _half_up(text, METRIC_DECIMALS)
+                else:
+                    continue
+                if str(r[col]).strip() != new:
+                    changes.append(f"Table 2 {model} {col}: {r[col]} -> {new}")
+                    t2.at[i, col] = new
+    path = write_manuscript_sheets(sheets, dst, title=title, subtitle=subtitle, byline=byline, version=version)
+    return {"path": path, "changes": changes, "ambiguous": ambiguous}
 
 
 # ------------------------------------------------------------------ comparison
@@ -826,7 +1057,7 @@ def compare_workbooks(new: str | Path, old: str | Path, *, key_columns: Mapping[
     kc.setdefault("Table 3 - Tuning AUC vs F1", 2)
     kc.setdefault("Table S4 - All Tuning Grid", 2)
     kc.setdefault("Table S3 - CONSORT Attrition", 2)
-    a_all, b_all = pd.read_excel(new, sheet_name=None, header=None), pd.read_excel(old, sheet_name=None, header=None)
+    a_all, b_all = read_internal_sheets(new), read_internal_sheets(old)
     summ, diffs = [], []
 
     def tidy(raw: pd.DataFrame, n_key: int) -> pd.DataFrame:
@@ -898,7 +1129,7 @@ def workbook_deltas(new: str | Path, old: str | Path, **kw: Any) -> tuple[pd.Dat
     kc = dict(kw.get("key_columns") or {})
     for name in ("Table 3 - Tuning AUC vs F1", "Table S4 - All Tuning Grid", "Table S3 - CONSORT Attrition"):
         kc.setdefault(name, 2)
-    a_all, b_all = pd.read_excel(new, sheet_name=None, header=None), pd.read_excel(old, sheet_name=None, header=None)
+    a_all, b_all = read_internal_sheets(new), read_internal_sheets(old)
     hdr = kw.get("header_row", 2)
     extra: list[dict[str, Any]] = []
     for sheet in b_all:
@@ -958,9 +1189,8 @@ def _p_value(v: Any) -> float | None:
 
 
 def _sheet(path: str | Path, name: str, header_row: int = 2) -> pd.DataFrame | None:
-    try:
-        raw = pd.read_excel(path, sheet_name=name, header=None)
-    except ValueError:
+    raw = read_internal_sheets(path).get(name)
+    if raw is None:
         return None
     t = raw.iloc[header_row + 1:].reset_index(drop=True)
     t.columns = raw.iloc[header_row].astype(str).tolist()

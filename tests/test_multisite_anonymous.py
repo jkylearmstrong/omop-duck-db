@@ -24,6 +24,7 @@ from omop_etl.manuscript_document import find_renderer  # noqa: E402
 from omop_etl.run_privacy import docx_text, pdf_text, scan  # noqa: E402
 from omop_etl.study_relabel import relabel_outputs, relabel_text  # noqa: E402
 from omop_etl.study_run import RunPrivacyError, assign_site_labels, load_site_labels, run_study, validate_site_labels  # noqa: E402
+from omop_etl.manuscript_tables import printed_sheet  # noqa: E402
 from test_manuscript_tables import make_features  # noqa: E402
 
 NAMES = ["Springfield General", "Shelbyville Medical", "Capital City Health", "Ogdenville Clinic", "North Haverbrook Hospital",
@@ -110,7 +111,7 @@ def test_any_number_of_sites_gives_an_anonymous_shareable_folder(tmp_path, monke
     assert not list(out.glob("features_*")) and not list(out.glob("cohort_*")) and not list(out.glob("attrition_*"))
     assert {f"features_{s}.parquet" for s in keys} <= {p.name for p in priv.iterdir()}
     # every site is in the leave-one-site-out table under its own letter
-    t5 = pd.read_excel(r["workbook"], sheet_name="Table 5 - Cross-Site LOSO", header=2)
+    t5 = pd.read_excel(r["workbook"], sheet_name=printed_sheet(r["workbook"], "Table 5 - Cross-Site LOSO"), header=2)
     assert set(labels.values()) <= set(t5.iloc[:, 0].astype(str))
     run = json.loads((out / "Study_run.json").read_text(encoding="utf-8"))
     assert run["n_sites"] == k and run["document"]["requested"]

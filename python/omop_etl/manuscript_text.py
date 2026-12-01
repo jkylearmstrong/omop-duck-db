@@ -172,9 +172,33 @@ def _tuning(tabs) -> dict[str, Any]:
         sel = str(r["Selection"]).lower()
         key = "fixed" if "fixed" in sel else "auc" if "auc" in sel else "f1" if "f1" in sel else None
         if model and key:
-            cfg = str(r.get("Configuration", "")).replace("(benchmark)", "").strip()
+            cfg = str(r.get("Configuration", "")).replace("(benchmark)", "").replace("(fixed baseline)", "").strip()
             out.setdefault(model, {})[key] = cfg
             out[model][key + "_auc"] = _first_number(r.get("AUC-ROC"))
+    return out
+
+
+def _grid(tabs) -> dict[str, Any]:
+    """The tuning grid (Table S4): the largest within-architecture spread of the AUC-ROC (from the unrounded column when the sheet
+    has one) and the architectures whose configurations all gave the same metrics (C22: every Logistic Regression C value)."""
+    out: dict[str, Any] = {"auc_spread_max": None, "flat_models": []}
+    t = _sheet(tabs, "Table S4")
+    if t is None or "Model" not in t.columns:
+        return out
+    auc = "auc_raw" if "auc_raw" in t.columns else next((c for c in t.columns if c.startswith("AUC")), None)
+    if auc is None:
+        return out
+    metrics = [c for c in t.columns if c in ("AUC", "AUC-ROC", "F1", "Sensitivity", "Specificity", "Brier")]
+    spreads = []
+    for name, g in t.groupby(t["Model"].astype(str), sort=False):
+        a = pd.to_numeric(g[auc], errors="coerce").dropna()
+        if len(a) > 1:
+            spreads.append(float(a.max() - a.min()))
+            vals = g[metrics].apply(lambda c: pd.to_numeric(c, errors="coerce").round(3))
+            if len(vals.drop_duplicates()) == 1:
+                out["flat_models"].append(name)
+    if spreads:
+        out["auc_spread_max"] = max(spreads)
     return out
 
 
@@ -223,14 +247,21 @@ def _regression(tabs) -> dict[str, Any]:
     # value was recorded (care process, data capture), not a patient characteristic, so it is not a headline risk factor (run C4 led
     # with "diastolic blood pressure: not measured").
     risk = sorted([r for r in sig if r["or"] > 1 and r["beta"] is not None and not _is_indicator_term(r["feature"])], key=lambda r: -r["beta"])
-    protective = [r for r in sig if r["hi"] < 1]
+    # the abstract names the two largest standardized effects, and every further term tied with the second at the printed precision
+    # (C22: anion gap and BUN both 0.13; the table order picked anion gap, 2026-12-01)
+    top = risk[:2]
+    if len(risk) > 2:
+        top += [r for r in risk[2:4] if round(r["beta"], 2) == round(risk[1]["beta"], 2)]
+    # an odds ratio below 1 with p < 0.05, read from the point estimate, not from the printed upper limit (C22 left out five terms
+    # whose upper limit rounds to 1.00); missing-value indicators describe data capture and are not listed (Section 2.3)
+    protective = [r for r in sig if r["or"] < 1 and not _is_indicator_term(r["feature"])]
     by = {r["feature"]: r for r in rows}
     per_unit = [r for r in risk if r["increment"] and "vs" not in r["increment"].lower()]
     example = next((r for r in per_unit if "readmission" in r["feature"].lower()), per_unit[0] if per_unit else None)
     # the clinical risk factor with the largest odds ratio when the standardized-beta ranking leaves it out (Kyle, 2026-11-22: run C7's
     # abstract named prior readmissions and anion gap but not discharge against medical advice, OR 1.88)
     largest = max(risk, key=lambda r: r["or"], default=None)
-    largest_or = largest if largest is not None and largest not in risk[:2] else None
+    largest_or = largest if largest is not None and largest not in top else None
     # the Section 2.3 examples of a clinical increment, only for rows that Table 4 reports in that increment (C20 named "10
     # outpatient encounters" while the table reported prior outpatient visits per 1 SD)
     examples = []
@@ -239,7 +270,7 @@ def _regression(tabs) -> dict[str, Any]:
         inc = (r or {}).get("increment", "")
         if r and re.match(r"^\d", inc) and "sd" not in inc.lower().split():
             examples.append(_increment_phrase(inc, phrase))
-    return {"n_terms": len(rows), "rows": rows, "by_feature": by, "increment_examples": list(dict.fromkeys(examples)), "top_risk": risk[:2], "largest_or": largest_or, "protective": protective, "example": example,
+    return {"n_terms": len(rows), "rows": rows, "by_feature": by, "increment_examples": list(dict.fromkeys(examples)), "top_risk": top, "largest_or": largest_or, "protective": protective, "example": example,
             "protective_names": [r["feature"] for r in protective], "labs": labs,
             "indicator_terms": [r["feature"] for r in rows if r["feature"].endswith((": not measured", ": missing"))]}
 
@@ -357,7 +388,7 @@ def manuscript_context(workbook: str | Path, *, run: Mapping[str, Any] | str | P
     run_rec, summ = _json(run, "_run.json"), _json(summary, "_summary.json")
     tabs = read_workbook_tables(wb)
     ctx: dict[str, Any] = {"cohort": _cohort(tabs), "models": _models(tabs), "tuning": _tuning(tabs), "loso": _loso(tabs),
-                           "lr": _regression(tabs), "stay_type": _stay_type(tabs), "completeness": _completeness(tabs)}
+                           "lr": _regression(tabs), "stay_type": _stay_type(tabs), "completeness": _completeness(tabs), "grid": _grid(tabs)}
     n_ = ctx["cohort"].get("n")
     q = run_rec.get("qualifying_stays")
     ctx["attrition"] = ({"qualifying_stays": int(q), "stays_per_patient": int(q) / n_ if n_ else None} if q and (not n_ or int(q) >= n_)
@@ -386,6 +417,12 @@ def manuscript_context(workbook: str | Path, *, run: Mapping[str, Any] | str | P
                          "start_month": _date_text(window[0], month_only=True), "end_month": _date_text(window[1], month_only=True)}
     dec = run_rec.get("decisions") or {}
     ctx["decisions"] = dec
+    cap = (run_rec.get("observation_period_cap") or {}).get("cap")
+    if cap:  # observation periods read as ending at the data cutoff (run_study(observation_period_cap=), 0.35.2)
+        ctx["obs_cap"] = {"date": str(cap), "text": _date_text(cap)}
+    cuts = (run_rec.get("sdoh") or {}).get("sdi_cut_points")
+    if cuts and (run_rec.get("sdoh") or {}).get("on", True):  # the fixed SDI quintile cut points of the run (not cut over the cohort)
+        ctx["sdi_cuts"] = [int(c) if float(c).is_integer() else c for c in cuts]
     ctx["run"] = {k: run_rec[k] for k in ("n_sites", "bootstraps", "random_state", "preset") if run_rec.get(k) is not None}
     ctx["cohort_call"] = cohort_call(run_rec.get("cohort_params"), window, pinned=ctx["pinned"] or None,
                                      random_state=ctx["run"].get("random_state"), redraw=dec.get("ineligible_draw", "redraw") == "redraw")
@@ -434,6 +471,9 @@ def manuscript_context(workbook: str | Path, *, run: Mapping[str, Any] | str | P
         extra = [x for x in dict.fromkeys(model_labs) if x not in ctx["lr"]["labs"]]
         if extra:
             ctx["lr"]["labs"] = list(ctx["lr"]["labs"]) + extra
+    from omop_etl.package_citations import omop_duck_db_version
+
+    ctx["rendered_with"] = omop_duck_db_version()  # differs from the run's version when saved results are re-rendered (C361)
     ctx["files"] = {"workbook": wb.name}
     ctx["hyper"] = benchmark_hyperparameters(ctx["run"].get("random_state", 42))
     shap_path = Path(shap_table) if shap_table else (wb.with_name(f"{prefix}_Table_SHAP_Top_Predictors.csv") if prefix else None)
@@ -781,7 +821,8 @@ def figure_width(path: str | Path, *, max_height_in: float = FIGURE_MAX_HEIGHT_I
 
 def full_manuscript_markdown(tabs: Mapping[str, tuple[str, pd.DataFrame]], images: Sequence[Path], *, workbook: str | Path,
                              run: Mapping[str, Any] | None = None, summary: Mapping[str, Any] | None = None, params: Mapping[str, Any] | None = None,
-                             software_paragraph: str | None = None, version: str | None = None) -> dict[str, Any]:
+                             software_paragraph: str | None = None, version: str | None = None,
+                             workbook_name: str | None = None) -> dict[str, Any]:
     """The full manuscript body (everything after the YAML header) from the workbook tables ``tabs`` (already checked and with small
     cells suppressed), the figure files ``images``, and the run's records. Returns :func:`render_manuscript_body`'s result."""
     from omop_etl.manuscript_document import _esc, _table_md
@@ -795,6 +836,11 @@ def full_manuscript_markdown(tabs: Mapping[str, tuple[str, pd.DataFrame]], image
         if key and isinstance(t, pd.DataFrame) and len(t):
             cap = re.sub(r"^Table S?\d+:\s*", "", str(title))
             if key == "grid":  # the workbook keeps the unrounded auc_raw / f1_raw tuning selects on; the printed table does not
+                # print each metric from its unrounded value when the workbook has it, so it rounds once, as Table 2 (0.36.1)
+                for col, src in (("AUC", "auc_raw"), ("F1", "f1_raw"), ("Sensitivity", "sensitivity_raw"), ("Specificity", "specificity_raw"),
+                                 ("Brier", "brier_raw")):
+                    if col in t.columns and src in t.columns:
+                        t = t.assign(**{col: pd.to_numeric(t[src], errors="coerce").where(t[src].notna(), t[col])})
                 t = t.drop(columns=[c for c in t.columns if str(c).endswith("_raw")])
             if key in ("performance", "loso", "grid", "stay_type"):  # Table S4 too: Rubin's 2 decimals (C10 review); Table S1 since 0.35.1 (C20)
                 t = metric_cells(t)
@@ -808,7 +854,8 @@ def full_manuscript_markdown(tabs: Mapping[str, tuple[str, pd.DataFrame]], image
             if hit is not None:
                 figures[key] = (_FIGURE_CAPTIONS[key], Path(hit).name, figure_width(hit))
                 break
-    ctx = manuscript_context(workbook, run=run or {}, summary=summary or {}, params=params or {})
+    ctx = manuscript_context(workbook, run=run or {}, summary=summary or {}, params=params or {},
+                             facts={"files": {"workbook": workbook_name}} if workbook_name else None)  # the name it is delivered under
     if software_paragraph:
         ctx["software_paragraph"] = software_paragraph
     return render_manuscript_body(ctx, tables=tables, figures=figures, template=folder)

@@ -12,8 +12,10 @@ import sys
 from pathlib import Path
 from typing import Any, Sequence
 
-__all__ = ["TITLE", "EMPTY_SOURCE_TERMS", "MULTILEVEL_FEATURES", "PLACEHOLDERS", "final_draft_checks", "workbook_checks", "pdf_workbook_checks",
-           "docx_checks", "run_record_checks", "increment_in_table", "release_checks", "main"]
+import pandas as pd
+
+__all__ = ["TITLE", "EMPTY_SOURCE_TERMS", "MULTILEVEL_FEATURES", "PLACEHOLDERS", "REVIEW_BOARD_FALLBACKS", "TYPST_LEAKS", "final_draft_checks", "workbook_checks", "pdf_workbook_checks",
+           "docx_checks", "run_record_checks", "review_board_check", "increment_in_table", "release_checks", "main"]
 
 TITLE = "Multi-Center Benchmark of Traditional Machine Learning Models for 30-Day Hospital Readmission Risk Prediction"
 # the ten measures no site's source extract had (C8); each is named once, in the Section 2.2 sentence, and nowhere else
@@ -31,7 +33,7 @@ def _section(text: str, start: str, ends: Sequence[str]) -> str:
 
 
 def final_draft_checks(pdf: str | Path, *, title: str = TITLE, empty_terms: Sequence[str] = EMPTY_SOURCE_TERMS,
-                       n_reference_rows: int = len(MULTILEVEL_FEATURES), last_reference: str = "Yuan",
+                       n_reference_rows: int = len(MULTILEVEL_FEATURES), last_reference: str = "Walraven",
                        footer_gap: float = 14.0) -> list[dict[str, Any]]:
     """Checks the text of a rendered manuscript: ``[{"check", "ok", "detail"}]``, one per check.
 
@@ -55,7 +57,15 @@ def final_draft_checks(pdf: str | Path, *, title: str = TITLE, empty_terms: Sequ
     18. the tuning-grid table (Table S4) ends on the page its caption is on (C20r: its 13th row ran alone onto page 18);
     19. no table caption sits at the foot of a page with its table on the next (C20r: "Table 1:" alone at the foot of page 5);
     20. no placeholder (``PLACEHOLDERS``, a value the run or the ``--manuscript-params`` file lacked) and no Section 2.3 increment that
-        names its unit twice (C20r: "10 visits of prior outpatient visits").
+        names its unit twice (C20r: "10 visits of prior outpatient visits");
+    21. every supplementary table is cited in the text outside its own caption (C22: Tables S1 and S3 were never cited);
+    22. the data are not called both "de-identified" and "protected health information" (C22: Sections 5 and 6);
+    23. a column header that ends in "*" (Table 4's "Adjusted OR (95% CI)*") has its "*" footnote (C22: an orphan asterisk);
+    24. the review-board section is not a generic fallback (``REVIEW_BOARD_FALLBACKS``; C361 on CBE was rendered with a shareable
+        parameters file and lost its protocol number);
+    25. Table 1 prints percentages and mean ± SD to 1 decimal;
+    26. Tables 2 and 3 print their metrics to 2 decimals;
+    27. no curly quote inside a printed call (``run_study(...)``, ``define_study_cohort(...)``), which would not run if pasted.
 
     :func:`release_checks` adds the workbook, PDF-versus-workbook, Word and run-record checks."""
     from pypdf import PdfReader
@@ -134,11 +144,41 @@ def final_draft_checks(pdf: str | Path, *, title: str = TITLE, empty_terms: Sequ
     marks = sorted({x for x in PLACEHOLDERS if x in flat})
     repeated = [ex for ex in examples if _repeats_its_unit(ex)]
     add("no placeholders or repeated increment words", not marks and not repeated, "; ".join(marks + repeated))
+    # 0.36.1 (review of C22, 2026-12-01)
+    supp = sorted(set(re.findall(r"Table (S\d+):", flat)), key=lambda x: int(x[1:]))
+    uncited = [x for x in supp if len(re.findall(rf"Table {x}\b(?!:)", flat)) < 1]
+    add("every supplementary table cited in the text", not uncited, ", ".join(f"Table {x}" for x in uncited))
+    low = flat.lower()
+    clash = "de-identified" in low and "protected health information" in low
+    add("data not called both de-identified and PHI", not clash, "Sections 5 and 6 disagree" if clash else "")
+    starred = "(95% CI)*" in flat
+    add("Table 4 asterisk has its footnote", not starred or "(95% CI)*:" in flat or re.search(r"(?:^|\s)\*\s?[A-Z]", flat) is not None,
+        "header '(95% CI)*' without a '*' note" if starred and not ("(95% CI)*:" in flat or re.search(r"(?:^|\s)\*\s?[A-Z]", flat)) else "")
+    # 0.36.1 (Kyle's standards checker, 2026-12-01)
+    fallback = sorted({x for x in REVIEW_BOARD_FALLBACKS if x in low})
+    add("review-board statement is not the generic fallback", not fallback, "; ".join(fallback))
+    t1_pct = re.findall(r"\(\d+\.\d{2}%\)", t1)
+    t1_sd = re.findall(r"\d+\.\d{2} ?(?:±|\+/-) ?\d+\.\d{2}", t1)
+    add("Table 1 % and mean ± SD to 1 decimal", bool(t1) and not t1_pct and not t1_sd,
+        "Table 1 not found" if not t1 else ", ".join((t1_pct + t1_sd)[:4]))
+    t2 = _section(text, "Table 2:", ("Table 3:", "\n3.3 "))
+    three = [f"Table {n} {x}" for n, t in (("2", t2), ("3", t3)) for x in re.findall(r"\b0\.\d{3}\b", t)]
+    add("Tables 2 and 3 metrics to 2 decimals", bool(t2) and bool(t3) and not three,
+        "Table 2 or 3 not found" if not (t2 and t3) else ", ".join(three[:4]))
+    curly = re.findall(r"\b(?:run_study|define_study_cohort|render_manuscript_document)\([^)]*[\u201c\u201d\u2018\u2019]", flat)
+    add("no curly quotes in printed calls", not curly, "; ".join(c[:60] for c in curly[:2]))
     return out
 
 
 #: text that only appears when the run or the study team's parameters lacked a value (``--manuscript-params``)
 PLACEHOLDERS = ("[not in this run:", "[Review board statement:")
+
+#: generic review-board wording a shareable parameters file may carry in place of the real statement (lower case)
+REVIEW_BOARD_FALLBACKS = ("protocol number is held by the study team", "institutional review board of the coordinating institution")
+#: (a missing statement prints the ``PLACEHOLDERS`` mark "[Review board statement:", which the placeholder checks catch)
+
+#: Typst markup that must not reach the Word file as text
+TYPST_LEAKS = ("#block(", "#figure(", "#table(", "#set ", "#show ")
 
 
 def increment_in_table(example: str, table_text: str) -> bool:
@@ -241,19 +281,23 @@ def workbook_checks(workbook: str | Path, *, tolerance: float = 0.3) -> list[dic
        Table S1 stored 0.695, Excel showed 0.70 and the PDF 0.69);
     3. the categories of each multilevel feature in Table 1 sum to 100% (within ``tolerance`` points) in every column (a dropped
        category row, e.g. C20's missing "SDI Quintile: Missing / Unknown");
-    4. every Table S2 row that Table 1 also has (the "Missing / Unknown" rows) has the same counts there."""
+    4. every Table S2 row that Table 1 also has (the "Missing / Unknown" rows) has the same counts there;
+    5. a "Missing / Unknown" (or "Other / Unknown") row is the last row of its multilevel block in Table 1."""
     import openpyxl
 
     from omop_etl.manuscript_report import read_workbook_tables
     from omop_etl.manuscript_tables import METRIC_DECIMALS, METRIC_SHEETS
 
+    from omop_etl.manuscript_tables import internal_sheet_name
+
     wb = openpyxl.load_workbook(str(workbook))
+    by_internal = {internal_sheet_name(s): s for s in wb.sheetnames}  # 0.36.1 names the sheets as the manuscript numbers them
     want = "0." + "0" * METRIC_DECIMALS
     bad, long_ = [], []
     for name in METRIC_SHEETS:
-        if name[:31] not in wb.sheetnames:
+        if by_internal.get(name, name)[:31] not in wb.sheetnames:
             continue
-        for col in wb[name[:31]].iter_cols(min_row=4):
+        for col in wb[by_internal.get(name, name)[:31]].iter_cols(min_row=4):
             nums = [c for c in col if isinstance(c.value, (int, float)) and not isinstance(c.value, bool)]
             if any(not float(c.value).is_integer() for c in nums):
                 bad += [f"{name[:8]} {c.coordinate}" for c in nums if c.number_format != want]
@@ -275,6 +319,15 @@ def workbook_checks(workbook: str | Path, *, tolerance: float = 0.3) -> list[dic
                     off.append(f"{f} {col}: {sum(vals):.1f}%")
     out.append({"check": "Table 1 categories sum to 100%", "ok": t1 is not None and not off,
                 "detail": "Table 1 not found" if t1 is None else "; ".join(off[:6])})
+    # 0.36.1 (Kyle's standards checker): Missing / Unknown closes each block (Aug 12)
+    misplaced = []
+    if t1 is not None and len(t1):
+        for f, rows in _blocks(t1).items():
+            idx = [i for i, r in enumerate(rows) if re.search(r"(?:Missing|Other) / Unknown$", str(r.iloc[0]))]
+            if idx and idx[-1] != len(rows) - 1:
+                misplaced.append(f)
+    out.append({"check": "Table 1 Missing / Unknown last in each block", "ok": t1 is not None and not misplaced,
+                "detail": "Table 1 not found" if t1 is None else ", ".join(misplaced)})
     _, s2 = _sheet(tabs, "Table S2")
     diff = []
     if t1 is not None and s2 is not None and len(s2):
@@ -287,7 +340,47 @@ def workbook_checks(workbook: str | Path, *, tolerance: float = 0.3) -> list[dic
                 if _count(r.iloc[j]) != _count(r1.iloc[j]):
                     diff.append(f"{r.iloc[0]} ({s2.columns[j]}): {r1.iloc[j]} vs {r.iloc[j]}")
     out.append({"check": "Table 1 Missing / Unknown counts match Table S2", "ok": not diff, "detail": "; ".join(diff[:4])})
+    # 0.36.1: every Missing / Unknown row of Table 1 is in Table S2 (C22 left out tobacco)
+    absent = []
+    if t1 is not None and s2 is not None:
+        in_s2 = {str(x) for x in s2.iloc[:, 0]}
+        absent = [str(x) for x in t1.iloc[:, 0] if str(x).endswith("Missing / Unknown") and str(x) not in in_s2]
+    out.append({"check": "every Table 1 Missing / Unknown row in Table S2", "ok": t1 is not None and not absent, "detail": "; ".join(absent[:4])})
+    # 0.36.1: Table 2 prints the F1-tuned configuration of each model as Table S4 does (C22: Random Forest F1 0.30 vs 0.31)
+    out.append(_table2_grid_check(tabs))
     return out
+
+
+def _table2_grid_check(tabs: dict) -> dict[str, Any]:
+    from omop_etl.manuscript_tables import excel_text
+
+    _, t2 = _sheet(tabs, "Table 2")
+    _, t3 = _sheet(tabs, "Table 3")
+    _, s4 = _sheet(tabs, "Table S4")
+    if t2 is None or t3 is None or s4 is None or "Selection" not in t3.columns or "Configuration" not in s4.columns:
+        return {"check": "Table 2 matches Table S4", "ok": True, "detail": ""}
+    pick, model = {}, None
+    for _, r in t3.iterrows():
+        model = str(r.iloc[0]).strip() if str(r.iloc[0]).strip() not in ("", "nan") else model
+        if "f1" in str(r["Selection"]).lower():
+            pick[model] = str(r["Configuration"]).strip()
+    bad = []
+    clean = lambda v: re.sub(r"\s*\((?:benchmark|fixed baseline)\)\s*$", "", str(v)).strip()  # noqa: E731
+    for _, r in t2.iterrows():
+        name = str(r.iloc[0]).strip()
+        rows = s4[(s4["Model"].astype(str).str.strip() == name) & (s4["Configuration"].map(clean) == pick.get(name, "\0"))]
+        if not len(rows):
+            continue
+        g = rows.iloc[0]
+        for col in ("Sensitivity", "Specificity", "F1", "Brier"):
+            if col not in t2.columns or col not in s4.columns:
+                continue
+            raw = f"{col.lower()}_raw"
+            v = g[raw] if raw in s4.columns and pd.notna(g.get(raw)) else g[col]
+            want = excel_text(float(v)) if _num(v) is not None else str(v)
+            if str(r[col]).strip() != want:
+                bad.append(f"{name} {col}: Table 2 {r[col]} vs Table S4 {want}")
+    return {"check": "Table 2 matches Table S4", "ok": not bad, "detail": "; ".join(bad[:4])}
 
 
 def _flat(s: str) -> str:
@@ -355,7 +448,20 @@ def pdf_workbook_checks(pdf: str | Path, workbook: str | Path) -> list[dict[str,
         auc = [c for c in t5.columns if "AUC" in str(c)]
         if len(mean) and auc:
             need(section(title), str(mean.iloc[0][auc[0]]), "LOSO mean")
-    return [{"check": "PDF numbers match the workbook", "ok": not missing, "detail": "; ".join(missing[:6])}]
+    out = [{"check": "PDF numbers match the workbook", "ok": not missing, "detail": "; ".join(missing[:6])}]
+    # 0.36.1: the workbook's sheets carry the numbers the PDF prints (C22: workbook Table 5 was the PDF's Table 3)
+    import pandas as pd_
+
+    wrong = []
+    for name, raw in pd_.read_excel(workbook, sheet_name=None, header=None).items():
+        m = re.match(r"^(Table S?\d+) - ", str(name))
+        if not m or not raw.shape[0]:
+            continue
+        words = _flat(re.sub(r"^Table S?\d+:\s*", "", str(raw.iat[0, 0])))[:40]
+        if words and words in whole and _flat(f"{m.group(1)}:") + words not in whole:
+            wrong.append(f"{name}")
+    out.append({"check": "workbook sheet numbers match the PDF", "ok": not wrong, "detail": "; ".join(wrong[:4])})
+    return out
 
 
 def docx_checks(docx: str | Path, *, title: str = TITLE, params: dict | None = None, names: Sequence[str] = ()) -> list[dict[str, Any]]:
@@ -366,7 +472,9 @@ def docx_checks(docx: str | Path, *, title: str = TITLE, params: dict | None = N
     3. every author and the review-board statement of ``params`` (the ``--manuscript-params`` file) are in the text;
     4. the table captions run Table 1, 2, ... and Table S1, S2, ... without a gap, and each has a Word table;
     5. the file's properties (creator, last modified by, company, custom properties) name no one in ``names`` (the private list of
-       site and institution names; never stored in the package) and not this computer's account name."""
+       site and institution names; never stored in the package) and not this computer's account name;
+    6. the review-board statement is not a generic fallback (``REVIEW_BOARD_FALLBACKS``);
+    7. no raw Typst markup (``TYPST_LEAKS``) in the text."""
     import getpass
     import zipfile
 
@@ -411,6 +519,10 @@ def docx_checks(docx: str | Path, *, title: str = TITLE, params: dict | None = N
         leak.append("this computer's account name")
     add("DOCX properties name no site or account", not leak and not custom,
         f"{len(leak)} name(s) in the properties" + ("; custom properties present" if custom else "") if leak or custom else "")
+    fallback = sorted({x for x in REVIEW_BOARD_FALLBACKS if x in flat.lower()})
+    add("DOCX review-board statement is not the generic fallback", not fallback, "; ".join(fallback))
+    typst = sorted({x for x in TYPST_LEAKS if x in flat})
+    add("DOCX has no raw Typst markup", not typst, "; ".join(typst))
     return out
 
 
@@ -480,7 +592,24 @@ def release_checks(pdf: str | Path, workbook: str | Path | None = None, *, docx:
         res += docx_checks(docx, params=params, names=names)
     if run_json:
         res += run_record_checks(run_json, final=final)
+    if final:
+        res.append(review_board_check(pdf))
     return res
+
+
+def review_board_check(pdf: str | Path) -> dict[str, Any]:
+    """Final draft: the review-board section names an approval or protocol number. A shareable parameters file can carry a generic
+    statement ("The protocol number is held by the study team"), which every other check accepts; the submission copy must not (C361
+    on CBE, 2026-12-01: rendered with the shareable file, its Section 5 lost the protocol number)."""
+    from pypdf import PdfReader
+
+    flat = re.sub(r"\s+", " ", " ".join(p.extract_text() or "" for p in PdfReader(str(pdf)).pages))
+    m = re.search(r"Ethical Approval(.{0,1500}?)(?:\d+\s+Data & Code Availability|Data & Code Availability|$)", flat)
+    sec = m.group(1) if m else ""
+    ok = bool(sec) and re.search(r"(?:protocol|approval|IRB)[^.]{0,80}?#?\s?[A-Z0-9-]*\d{3,}", sec, re.I) is not None \
+        and "held by the study team" not in sec
+    return {"check": "final: review-board statement names its protocol number", "ok": ok,
+            "detail": "" if ok else (sec.strip()[:160] or "no Ethical Approval section")}
 
 
 def _names(files: Sequence[str]) -> list[str]:

@@ -93,7 +93,8 @@ def prepare_model_matrix(df: pd.DataFrame, *, label_col: str = "readmitted_30d",
 
 # ------------------------------------------------------------------ metrics
 def classification_metrics(y_true: Any, y_prob: Any, threshold: float = 0.5) -> dict[str, float]:
-    """AUC, F1, sensitivity, specificity, accuracy and Brier score (rounded to 3 places) plus unrounded ``auc_raw`` / ``f1_raw``."""
+    """AUC, F1, sensitivity, specificity, accuracy and Brier score (rounded to 3 places) plus the unrounded ``auc_raw`` / ``f1_raw``
+    and (0.36.1) ``sensitivity_raw`` / ``specificity_raw`` / ``brier_raw``, from which the printed 2-decimal tables are rounded once."""
     _sk()
     from sklearn.metrics import (accuracy_score, brier_score_loss, confusion_matrix, f1_score, recall_score, roc_auc_score)
 
@@ -101,10 +102,12 @@ def classification_metrics(y_true: Any, y_prob: Any, threshold: float = 0.5) -> 
     pred = (p >= threshold).astype(int)
     auc, f1 = float(roc_auc_score(y, p)), float(f1_score(y, pred, zero_division=0))
     tn, fp, _fn, _tp = confusion_matrix(y, pred, labels=[0, 1]).ravel()
+    sens, spec = float(recall_score(y, pred, zero_division=0)), float(tn / (tn + fp)) if (tn + fp) else 0.0
+    brier = float(brier_score_loss(y, p))
     return {
-        "AUC": round(auc, 3), "F1": round(f1, 3), "Sensitivity": round(float(recall_score(y, pred, zero_division=0)), 3),
-        "Specificity": round(float(tn / (tn + fp)) if (tn + fp) else 0.0, 3), "Accuracy": round(float(accuracy_score(y, pred)), 3),
-        "Brier": round(float(brier_score_loss(y, p)), 3), "auc_raw": auc, "f1_raw": f1,
+        "AUC": round(auc, 3), "F1": round(f1, 3), "Sensitivity": round(sens, 3),
+        "Specificity": round(spec, 3), "Accuracy": round(float(accuracy_score(y, pred)), 3),
+        "Brier": round(brier, 3), "auc_raw": auc, "f1_raw": f1, "sensitivity_raw": sens, "specificity_raw": spec, "brier_raw": brier,
     }
 
 
@@ -265,6 +268,11 @@ def _fmt(v: float) -> str:
     return f"{v:.3f}"
 
 
+def _fmt_raw(v: float) -> str:
+    """An estimate with 6 places, so the 2-decimal printed table rounds it once (0.36.1)."""
+    return f"{v:.6f}"
+
+
 def tune_models(X: pd.DataFrame, y: pd.Series | np.ndarray, *, grid: Mapping[str, Any] | None = None, n_splits: int = 5,
                 balanced: bool = True, groups: Any = None, n_bootstraps: int = 100, random_state: int = 42,
                 keep_oof: bool = False) -> dict[str, Any]:
@@ -301,15 +309,17 @@ def tune_models(X: pd.DataFrame, y: pd.Series | np.ndarray, *, grid: Mapping[str
         by_f1 = max(scored, key=lambda s: s[1]["f1_raw"])
         summary[name] = {"fixed": fixed[0], "best_by_auc": by_auc[0], "best_by_f1": by_f1[0], "same": by_auc[0] == by_f1[0],
                          "n_configs": len(scored)}
-        for how, (label, m, _p) in (("Fixed (benchmark)", fixed), ("Tuned for AUC-ROC", by_auc), ("Tuned for F1", by_f1)):
+        for how, (label, m, _p) in (("Fixed baseline", fixed), ("Tuned for AUC-ROC", by_auc), ("Tuned for F1", by_f1)):
             tuning_rows.append({"Model": name, "Selection": how, "Configuration": label.replace(" (benchmark)", ""),
                                 "AUC-ROC": _fmt(m["AUC"]), "Sensitivity": _fmt(m["Sensitivity"]), "Specificity": _fmt(m["Specificity"]),
                                 "F1": _fmt(m["F1"]), "Brier": _fmt(m["Brier"])})
         ci = bootstrap_ci(yv, by_f1[2], n_bootstraps=n_bootstraps, seed=random_state, groups=groups)
         m = by_f1[1]
-        perf_rows.append({"Model": name, "AUC-ROC (95% CI)": f"{_fmt(m['AUC'])} ({_fmt(ci['AUC'][0])}–{_fmt(ci['AUC'][1])})",
-                          "Sensitivity": _fmt(m["Sensitivity"]), "Specificity": _fmt(m["Specificity"]), "F1": _fmt(m["F1"]),
-                          "Brier": _fmt(m["Brier"])})
+        # Table 2 carries the unrounded estimates, so the manuscript rounds each once (C22: the Random Forest F1 0.3054 went through
+        # 0.305 and printed 0.30 while Table S4 printed 0.31)
+        raw = lambda k: _fmt_raw(m.get(f"{k.lower()}_raw", m[k]))  # noqa: E731
+        perf_rows.append({"Model": name, "AUC-ROC (95% CI)": f"{raw('AUC')} ({_fmt_raw(ci['AUC'][0])}–{_fmt_raw(ci['AUC'][1])})",
+                          "Sensitivity": raw("Sensitivity"), "Specificity": raw("Specificity"), "F1": raw("F1"), "Brier": raw("Brier")})
     out = {"tuning_table": pd.DataFrame(tuning_rows), "performance_table": pd.DataFrame(perf_rows),
            "all_configs": pd.DataFrame(all_rows), "summary": summary}
     if keep_oof:
@@ -527,8 +537,8 @@ def export_workbook(sheets: Sequence[tuple[str, str, pd.DataFrame]], path: str |
         used.add(sheet)
         ws = wb.create_sheet(sheet)
         fmt_ = (number_formats or {}).get(name)
-        metric_cols = ({j for j, col in enumerate(table.columns, 1)
-                        if any(isinstance(v, (float, np.floating)) and np.isfinite(v) and not float(v).is_integer() for v in table[col])}
+        metric_cols = ({j for j, col in enumerate(table.columns, 1) if not str(col).endswith("_raw")  # unrounded values keep their places
+                        and any(isinstance(v, (float, np.floating)) and np.isfinite(v) and not float(v).is_integer() for v in table[col])}
                        if fmt_ else set())
         ws["A1"], ws["A1"].font = caption, Font(bold=True, color="1F4E79")
         for j, col in enumerate(table.columns, 1):
@@ -582,6 +592,15 @@ def _renderer(fig: Any) -> Any:
     return fig.canvas.get_renderer()
 
 
+def _excluded_text(step: str) -> str:
+    """A step's exclusion text: "Excluded: did not meet <step>", or for a step named as a negation ("No in-hospital death ...",
+    "Not transferred ...") the excluded condition itself, "Excluded: in-hospital death ..." (0.36.1: C22 printed double negatives)."""
+    import re
+
+    m = re.match(r"^(?:No|Not)\s+(.+)$", str(step).strip())
+    return f"Excluded: {m.group(1)}" if m else f"Excluded: did not meet {step}"
+
+
 def plot_cohort_flowchart(attrition: pd.DataFrame, n: int, n_readmitted: int, *, path: str | Path | None = None,
                           first_box: str = "All patients with an inpatient or emergency-to-inpatient stay",
                           final_box: str = "one randomly drawn stay per patient", dpi: int = 200) -> Any:
@@ -615,7 +634,7 @@ def plot_cohort_flowchart(attrition: pd.DataFrame, n: int, n_readmitted: int, *,
     final = [bool(x) for x in attrition["into_final"]] if "into_final" in attrition else [False] * len(attrition)
     if any(final) and not all(final[final.index(True):]):
         raise ValueError("into_final steps must be the last rows of attrition.")
-    final_notes = [(excluded[i] or f"Excluded: did not meet {steps[i][0]}", steps[i][2]) for i in range(len(steps)) if final[i] and steps[i][2] > 0]
+    final_notes = [(excluded[i] or _excluded_text(steps[i][0]), steps[i][2]) for i in range(len(steps)) if final[i] and steps[i][2] > 0]
     keep = [i for i in range(len(steps)) if not final[i]]
     steps, excluded, shown = [steps[i] for i in keep], [excluded[i] for i in keep], [shown[i] for i in keep]
     # all positions are in inches: the axes fill the figure, x runs 0..W, y runs down from 0 and the height is set at the end
@@ -674,7 +693,7 @@ def plot_cohort_flowchart(attrition: pd.DataFrame, n: int, n_readmitted: int, *,
         if i > 0:
             gap = min_gap
             if dropped:
-                note = "\n".join(wrap(excluded[i] or f"Excluded: did not meet {name}", W - branch_x - 0.15, excl) + [f"P = {dropped:,} {_patients(dropped)}"])
+                note = "\n".join(wrap(excluded[i] or _excluded_text(name), W - branch_x - 0.15, excl) + [f"P = {dropped:,} {_patients(dropped)}"])
                 gap = max(min_gap, measure(note, excl)[1] + 0.18)
                 mid = bottom - gap / 2
                 arrow(cx, mid, branch_x - 0.08, mid)

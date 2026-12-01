@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from omop_etl import manuscript_tables as mt  # noqa: E402
 from omop_etl.delivered_compare import compare_with_delivered, match_sites, quoted_numbers_changed  # noqa: E402
 from omop_etl.study_run import STUDY_DECISIONS, resolve_decisions  # noqa: E402
+from omop_etl.manuscript_tables import printed_sheet  # noqa: E402
 from test_golden_workbook import GOLDEN, build  # noqa: E402
 from test_manuscript_tables import make_features  # noqa: E402
 
@@ -83,15 +84,15 @@ def test_exact_deltas_list_a_ci_bound_change(tmp_path):
 
     ws = openpyxl.load_workbook(GOLDEN)["Table 2 - Model Performance"]
     old = ws["B4"].value
-    assert old == "0.73 (0.73–0.73)"  # two decimals since 0.34.0
-    changed = _edit(GOLDEN, tmp_path / "c.xlsx", "Table 2 - Model Performance", "B4", "0.73 (0.73–0.731)")
+    assert old == "0.73 (0.73–0.74)"  # two decimals since 0.34.0, half up since 0.36.1
+    changed = _edit(GOLDEN, tmp_path / "c.xlsx", "Table 2 - Model Performance", "B4", "0.73 (0.73–0.741)")
     tol, _ = mt.workbook_deltas(changed, GOLDEN)
     exact, _ = mt.workbook_deltas(changed, GOLDEN, atol=0.0, rtol=0.0, text=True)
     assert tol.empty and len(exact) == 1
     assert exact.loc[0, "delta"] == 0 and exact.loc[0, "max_abs_delta"] == pytest.approx(0.001)
     s = mt.delta_summary(exact)
     assert s.loc[0, "max_abs_delta"] == pytest.approx(0.001)
-    renamed = _edit(GOLDEN, tmp_path / "r.xlsx", "Table 2 - Model Performance", "B4", "0.73 [0.73–0.73]")
+    renamed = _edit(GOLDEN, tmp_path / "r.xlsx", "Table 2 - Model Performance", "B4", "0.73 [0.73–0.74]")
     assert len(mt.workbook_deltas(renamed, GOLDEN, atol=0.0, rtol=0.0, text=True)[0]) == 1
     # the CLI is exact unless --tolerant
     script = ROOT / "scripts" / "compare_study_deltas.py"
@@ -113,7 +114,7 @@ def _shuffle_sites(src: Path, dst: Path) -> Path:
     import openpyxl
 
     wb = openpyxl.load_workbook(src)
-    ws = wb["Table 5 - Cross-Site LOSO"]
+    ws = wb[printed_sheet(wb, "Table 5 - Cross-Site LOSO")]
     perm = {"Site A": "Site C", "Site B": "Site A", "Site C": "Site B"}
     for row in ws.iter_rows(min_row=4):
         if row[0].value in perm:
@@ -124,14 +125,14 @@ def _shuffle_sites(src: Path, dst: Path) -> Path:
 
 def test_compare_with_delivered_pairs_sites_and_reports_aggregates(tmp_path):
     new = _shuffle_sites(GOLDEN, tmp_path / "new.xlsx")
-    new = _edit(new, new, "Table 2 - Model Performance", "B4", "0.73 (0.73–0.74)")  # two decimals since 0.34.0
+    new = _edit(new, new, "Table 2 - Model Performance", "B4", "0.73 (0.73–0.75)")  # two decimals since 0.34.0
     r = compare_with_delivered(new, GOLDEN)
     a = r["answers"]
     assert a["14_site_matching_unambiguous"] and a["4_same_sheets"] and a["7_same_cohort_n"]
     assert a["9_per_sheet"]["Table 5 - Cross-Site LOSO"]["differing_cells"] == 0  # letters differ, numbers paired
     assert a["9_per_sheet"]["Table 2 - Model Performance"] == {"cells_compared": 10, "differing_cells": 1, "max_abs_auc_change": 0.01}
     assert a["8_descriptive_identical"] and a["13_no_direction_or_significance_change"] and a["19_rows_line_up"]
-    assert a["10_table2_auc"]["HistGBM"] == {"delivered": "0.73 (0.73–0.73)", "new": "0.73 (0.73–0.74)"}
+    assert a["10_table2_auc"]["HistGBM"] == {"delivered": "0.73 (0.73–0.74)", "new": "0.73 (0.73–0.75)"}
     assert a["11_loso_mean_auc"] == {"delivered": 0.71, "new": 0.71}  # the Mean row, two decimals
     import re
 
@@ -229,11 +230,11 @@ def test_benchmark_suffix_stage_keyed_s3_and_s4_layout(tmp_path):
     new = _full_workbook(tmp_path / "new.xlsx", {"s1": "Site C", "s2": "Site A", "s3": "Site B"})
     wb = openpyxl.load_workbook(old)
     # delivered style: "(benchmark)" on the fixed configuration, and S4 lists each configuration once per selection rule
-    t3 = wb["Table 3 - Tuning AUC vs F1"]
+    t3 = wb[printed_sheet(wb, "Table 3 - Tuning AUC vs F1")]
     for row in t3.iter_rows(min_row=4):
         if row[2].value == "depth 3":
             row[2].value = "depth 3 (benchmark)"
-    s4 = wb["Table S4 - All Tuning Grid"]
+    s4 = wb[printed_sheet(wb, "Table S4 - All Tuning Grid")]
     rows = [[c.value for c in r] for r in s4.iter_rows(min_row=4)]
     s4.insert_cols(2)
     s4.cell(row=3, column=2, value="Selection")
@@ -243,7 +244,7 @@ def test_benchmark_suffix_stage_keyed_s3_and_s4_layout(tmp_path):
         s4.append([r[0], "Tuned for AUC-ROC", *r[1:]])
     s4.cell(row=4, column=4, value=0.999)  # one real change: HistGBM depth 3 auc_raw
     # S3: one stage only in the delivered workbook, so positions shift
-    s3 = wb["Table S3 - CONSORT Attrition"]
+    s3 = wb[printed_sheet(wb, "Table S3 - CONSORT Attrition")]
     s3.append(["Site B", "Step 3", "Extra rule", 290, 290, 10, 10, "x"])
     wb.save(tmp_path / "old2.xlsx")
     a = compare_with_delivered(new, tmp_path / "old2.xlsx")["answers"]
@@ -262,7 +263,7 @@ def test_s3_with_a_different_attrition_layout_is_reported_not_ambiguous(tmp_path
     new = _full_workbook(tmp_path / "new.xlsx", {"s1": "Site C", "s2": "Site A", "s3": "Site B"})
     # another preset's CONSORT steps: no stage in common with the delivered workbook
     wb = openpyxl.load_workbook(new)
-    s3 = wb["Table S3 - CONSORT Attrition"]
+    s3 = wb[printed_sheet(wb, "Table S3 - CONSORT Attrition")]
     col = next(c.column for c in s3[3] if str(c.value or "").startswith("Stage"))
     for (cell,) in s3.iter_rows(min_row=4, min_col=col, max_col=col):
         if cell.value:

@@ -90,7 +90,7 @@ def test_tune_models_tables_and_selection(cohort):
                                            ("C=0.01", lambda: LogisticRegression(C=0.01, max_iter=300))])}
     r = sr.tune_models(X, y, grid=grid, n_bootstraps=20, keep_oof=True)
     t = r["tuning_table"]
-    assert list(t["Selection"]) == ["Fixed (benchmark)", "Tuned for AUC-ROC", "Tuned for F1"]
+    assert list(t["Selection"]) == ["Fixed baseline", "Tuned for AUC-ROC", "Tuned for F1"]  # 0.36.1
     assert r["performance_table"].loc[0, "AUC-ROC (95% CI)"].count("(") == 1
     assert len(r["all_configs"]) == 2 and set(r["oof"]) == {("Logistic Regression", "C=1 (benchmark)"), ("Logistic Regression", "C=0.01")}
     s = r["summary"]["Logistic Regression"]

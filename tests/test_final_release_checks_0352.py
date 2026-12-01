@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from omop_etl import manuscript_document as md  # noqa: E402
+from omop_etl.manuscript_tables import printed_sheet  # noqa: E402
 
 
 # ------------------------------------------------------------------ Section 2.3 increments
@@ -94,14 +95,14 @@ def test_workbook_checks_catch_int_cells_long_values_and_table1_gaps(tmp_path):
 
     wb = _wb(tmp_path)
     assert all(r["ok"] for r in workbook_checks(wb)), workbook_checks(wb)
-    assert len(workbook_checks(wb)) == 4
+    assert len(workbook_checks(wb)) == 7  # 0.36.1: Missing / Unknown rows in S2, Table 2 vs S4, Missing / Unknown last
     book = openpyxl.load_workbook(wb)
-    ws = book["Table 5 - Cross-Site LOSO"]
+    ws = book[printed_sheet(book, "Table 5 - Cross-Site LOSO")]
     cell = next(c for row in ws.iter_rows(min_row=4) for c in row if isinstance(c.value, float) and c.number_format == "0.00")
     cell.value, cell.number_format = 0, "General"                          # an unformatted int 0 read back by openpyxl
     flag = next(c for row in ws.iter_rows(min_row=4) for c in row if isinstance(c.value, str))
     flag.value = True                                                      # a bool is not a metric
-    ws4 = book["Table 4 - Stay Type Decomp"]
+    ws4 = book[printed_sheet(book, "Table 4 - Stay Type Decomp")]
     ws4.cell(row=4, column=5).value = 0.695                                # stored with more places than shown
     t1 = book["Table 1 - Descriptive"]
     for row in t1.iter_rows(min_row=4):
@@ -130,7 +131,7 @@ def test_captions_stay_with_their_tables_in_the_markdown(tmp_path):
     wb = _wb(tmp_path)
     out = full_manuscript_markdown(read_workbook_tables(wb), [], workbook=wb, run={"n_sites": 3, "bootstraps": 1000})
     text = out["markdown"]
-    assert out["template"] in ("0.35.2", "0.36.0")
+    assert out["template"] in ("0.35.2", "0.36.0", "0.36.1")
     t1 = text.find("**Table 1:")
     assert t1 > 0 and "#block(sticky: true)[" in text[t1 - 60:t1]       # a table that may break keeps its caption with its rows
     s4 = text.find(f"**{out['numbers']['grid']}:")
@@ -200,7 +201,7 @@ def test_release_checks_pass_together_on_a_rendered_manuscript(tmp_path):
                                       window=("2017-01-01", "2022-09-30"))
     assert r["missing"] == [], r["note"]
     res = release_checks(r["files"]["pdf"], wb, docx=r["files"]["docx"], params=params, names=["Nowhere General Hospital"])
-    assert len(res) == 30
+    assert len(res) == 43  # 0.36.1: thirteen more checks
     # the synthetic fixture records no feature counts or tuned configurations, so its text keeps placeholders, which both the PDF
     # and the Word check must report; everything else passes
     placeholder = {"no placeholders or repeated increment words", "DOCX has no placeholders"}
@@ -264,7 +265,7 @@ def test_cli_runs_every_check_given(tmp_path, capsys):
     run.write_text(json.dumps({"pinned": False}), encoding="utf-8")
     assert main([str(pdf), "--run-json", str(run), "--final"]) == 1
     out = capsys.readouterr().out
-    assert "FAIL  run: final bootstraps" in out and re.search(r"\d+ of 27 checks passed", out)
+    assert "FAIL  run: final bootstraps" in out and re.search(r"\d+ of 35 checks passed", out)
 
 
 # ------------------------------------------------------------------ unpinned determinism and the bootstrap count
@@ -318,7 +319,7 @@ def test_run_is_reproducible_and_prints_its_bootstrap_count(tmp_path, monkeypatc
     assert books[0] == books[1]                                             # Tables 1 to 6 and the supplement, cell for cell
     assert texts[0] == texts[1]
     flat = " ".join(texts[0].split())
-    assert "Confidence intervals come from 12 bootstrap replicates" in flat
+    assert "confidence intervals for the AUC-ROC come from 12 bootstrap replicates" in flat
     assert "12 replicates in which patients were resampled" in flat         # Appendix A
     for s in keys:
         a = pd.read_parquet(Path(str(outs[0]) + "_private") / f"cohort_{s}.parquet")
@@ -423,4 +424,4 @@ def test_pdf_numbers_must_match_the_workbook(tmp_path):
     run = tmp_path / "Study_run.json"
     run.write_text(json.dumps({"pinned": False}), encoding="utf-8")
     res = release_checks(tmp_path / "good.pdf", wb, run_json=run)
-    assert len(res) == 20 + 4 + 1 + 5
+    assert len(res) == 27 + 7 + 2 + 5  # 0.36.1 adds seven final-draft, three workbook and one PDF-workbook check

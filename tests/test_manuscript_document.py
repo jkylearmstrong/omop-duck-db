@@ -20,6 +20,7 @@ import omop_etl.manuscript_document as md  # noqa: E402
 import omop_etl.run_privacy as rp  # noqa: E402
 from omop_etl.study_relabel import label_translation, relabel_outputs  # noqa: E402
 from omop_etl.study_run import RunPrivacyError, _privacy_names, run_study  # noqa: E402
+from omop_etl.manuscript_tables import printed_sheet  # noqa: E402
 
 
 def _workbook(path: Path, labels=("Site A", "Site B")) -> Path:
@@ -262,7 +263,7 @@ def test_relabel_errors_and_options(tmp_path):
     r = relabel_outputs(run, tmp_path / "v2", old_labels=old, new_labels={"north": "Site B", "south": "Site A"}, document=False, privacy_check=False)
     assert r["translation"] == {"Site A": "Site B", "Site B": "Site A"} and r["prefix"] == "Study"
     assert set(r["skipped"]) == {"stray.parquet", "Study_Manuscript.docx"}  # not rebuilt when document=False, so not copied stale
-    t5 = pd.read_excel(tmp_path / "v2" / "Study_Manuscript_Tables.xlsx", sheet_name="Table 5 - Cross-Site LOSO", header=2)
+    t5 = pd.read_excel(tmp_path / "v2" / "Study_Manuscript_Tables.xlsx", sheet_name=printed_sheet(tmp_path / "v2" / "Study_Manuscript_Tables.xlsx", "Table 5 - Cross-Site LOSO"), header=2)
     assert t5.iloc[:, 0].tolist() == ["Site B", "Site A"]
     assert (tmp_path / "v2" / "Study_LOSO.csv").read_text(encoding="utf-8") == "site,auc\nSite B,0.7\nSite A,0.6\n"
     # a real name in a text output fails the relabel, and the error names files only
@@ -403,7 +404,7 @@ def test_model_tables_do_not_depend_on_sites_order_or_labels(tmp_path, monkeypat
     for k in A:
         pd.testing.assert_frame_equal(A[k], B[k], obj=k)
     for k in A:
-        if k.startswith(("Table 2", "Table 3", "Table 4", "Table S4")):
+        if k.startswith(("Table 2", "Table S1", "Table S4", "Ref - Tuning")):  # model tables; sheets carry the printed numbers (0.36.1)
             pd.testing.assert_frame_equal(A[k], C[k], obj=k)
     pd.testing.assert_frame_equal(a["data"], b["data"])
 
@@ -464,7 +465,7 @@ def test_manuscript_cites_omop_duck_db_with_its_installed_version_through_gratef
     assert software and f"omop-duck-db version {v} [@omopduckdb]" in qmd and "[@python]" in qmd and "grateful_py version" in qmd
     assert software.start() < qmd.index("## Supplementary Material") and qmd.rstrip().endswith("::: {#refs}\n:::")
     bib = r["bib"].read_text(encoding="utf-8")
-    assert "@software{omopduckdb," in bib and f"version = {{{v}}}" in bib and "@software{gratefulpy," in bib and "@" not in bib.replace("@software{", "").replace("@article{", "").replace("@inproceedings{", "")
+    assert "@software{omopduckdb," in bib and f"version = {{{v}}}" in bib and "@software{gratefulpy," in bib and "@" not in bib.replace("@software{", "").replace("@article{", "").replace("@inproceedings{", "").replace("@book{", "").replace("@misc{", "")
     assert not rp.scan_files([r["bib"]], ["Some Health System"])[1]  # the privacy scan reads the .bib as text
 
     # versions recorded with the run win over the installed ones (a relabelled document cites what made the numbers)
