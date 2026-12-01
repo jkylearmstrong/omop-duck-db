@@ -18,14 +18,14 @@ from omop_etl.study_run import STUDY_PRESETS, figure1_attrition, resolve_decisio
 
 # ------------------------------------------------------------------ last lab values
 def test_both_presets_drop_last_lab_values():
-    assert STUDY_PRESETS["package"]["last_lab_values"] == "drop"
+    assert STUDY_PRESETS["package"]["last_lab_values"] == "only"  # 0.37.0: the last in-stay value replaces the mean (Dr. Rubin)
     assert STUDY_PRESETS["delivered_2026_11_11"]["last_lab_values"] == "drop"
     assert resolve_decisions("delivered_2026_11_11", last_lab_values="keep")["last_lab_values"] == "keep"
     with pytest.raises(ValueError):
         resolve_decisions("package", last_lab_values="maybe")
 
 
-@pytest.mark.parametrize("choice", ["drop", "keep"])
+@pytest.mark.parametrize("choice", ["drop", "keep", "only"])
 def test_models_see_no_last_lab_values(tmp_path, monkeypatch, choice):
     pytest.importorskip("sklearn")
     import test_multisite_anonymous as tma
@@ -42,7 +42,7 @@ def test_models_see_no_last_lab_values(tmp_path, monkeypatch, choice):
     db, keys = tma._study(tmp_path, monkeypatch, 3)
     out = tmp_path / "o"
     run_study(db, out, sites=keys, n_bootstraps=3, loso=False, figures=False, profile=None, document=False,
-              preset="delivered_2026_11_11", last_lab_values=None if choice == "drop" else "keep")
+              preset="delivered_2026_11_11", last_lab_values=None if choice == "drop" else choice)
     rec = json.loads((out / "Study_run.json").read_text(encoding="utf-8"))
     assert rec["decisions"]["last_lab_values"] == choice
     feats = set(pd.read_csv(out / "Study_Missingness.csv").iloc[:, 0].astype(str))

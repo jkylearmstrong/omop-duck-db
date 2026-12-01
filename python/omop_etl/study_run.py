@@ -21,7 +21,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 import pandas as pd
 
-__all__ = ["assign_site_labels", "load_site_labels", "save_site_labels", "validate_site_labels", "RunPrivacyError", "run_environment", "run_study", "PROTOCOL_COHORT_PARAMS", "pin_stays", "figure1_attrition", "redraw_cohort_flowchart", "mark_random_draw", "drop_last_lab_values", "drop_duplicate_predictors", "hemoglobin_is_hematocrit", "DUPLICATE_PREDICTORS", "STUDY_DECISIONS", "STUDY_PRESETS", "resolve_decisions"]
+__all__ = ["assign_site_labels", "load_site_labels", "save_site_labels", "validate_site_labels", "RunPrivacyError", "run_environment", "run_study", "PROTOCOL_COHORT_PARAMS", "pin_stays", "figure1_attrition", "redraw_cohort_flowchart", "mark_random_draw", "drop_last_lab_values", "use_last_lab_values", "drop_acute_labs", "apply_lab_decisions", "ACUTE_LABS", "drop_duplicate_predictors", "hemoglobin_is_hematocrit", "DUPLICATE_PREDICTORS", "STUDY_DECISIONS", "STUDY_PRESETS", "resolve_decisions"]
 
 from omop_etl.concept_sets import CONCEPT_SET_VERSION, LEGACY_CONCEPT_SETS  # noqa: E402
 
@@ -61,10 +61,16 @@ STUDY_DECISIONS: dict[str, dict[str, Any]] = {
                        "about": "How a continuous Table 6 measure with missing values enters the model: 'indicator' (a 'not measured' term next to it, "
                                 "the measure's OR estimated from the stays where it was measured; right when a lab is measured only when ordered) or "
                                 "'median' (median imputation only, as delivered; biases the OR of a mostly-unmeasured lab towards 1)."},
-    "last_lab_values": {"options": ("drop", "keep"),
-                        "about": "The latest in-stay laboratory values (lab_<name>_last) as model features. 'drop' (both presets since 0.33.5): every model "
-                                 "uses the index-stay mean of each laboratory only, as the Methods, Table 1 and Table 4 describe; 'keep' also offers the "
-                                 "last value to the models. The saved features keep both, so features can be reused either way."},
+    "last_lab_values": {"options": ("drop", "keep", "only"),
+                        "about": "Which in-stay laboratory value the study uses. 'only' (package preset since 0.37.0, Dr. Rubin's Nov 4 / Nov 11 "
+                                 "decision): the last plausible value of the index stay replaces the mean everywhere, Table 1, Table 4 and every "
+                                 "model, and the mean is not offered; 'drop' (delivered preset, package preset 0.33.5 to 0.36.1): the index-stay "
+                                 "mean only; 'keep': the mean in the tables and both mean and last value (lab_<name>_last) in the models. The "
+                                 "saved features keep both, so features can be reused any way."},
+    "acute_labs": {"options": ("drop", "keep"),
+                   "about": "Troponin I, lactate, pCO2 and pO2, the acute-care labs added to the concept sets in 0.29.0 and measured in a "
+                            "minority of stays. 'drop' (package preset since 0.37.0, Dr. Rubin's Aug 19 / Sep 2 / Oct 14 decision) leaves them "
+                            "out of Table 1, Table 4 and the models; 'keep' uses them. Extraction is unchanged, so saved features can be reused."},
     "ineligible_draw": {"options": ("redraw", "exclude"),
                         "about": "A patient whose stay in the pinned draw is not eligible in this data (for example a discharge status corrected to a "
                                  "transfer or death) but who has other eligible stays: 'redraw' (both presets since 0.34.1, Kyle: the draw samples "
@@ -78,8 +84,8 @@ STUDY_PRESETS: dict[str, dict[str, Any]] = {
     # came from an operator-precedence slip in the study pipeline).
     "package": {"consort_final_steps": True, "address_undated": "last", "address_tie_break": "first_listed", "sdi_missing_term": True, "table5": "manuscript",
                 "attrition_mode": "full_history", "table6_increments": "clinical", "age_method": "completed_years",
-                "concept_sets": "bundled", "table6_missing": "indicator", "last_lab_values": "drop",
-                "ineligible_draw": "redraw"},
+                "concept_sets": "bundled", "table6_missing": "indicator", "last_lab_values": "only",
+                "ineligible_draw": "redraw", "acute_labs": "drop"},
     "delivered_2026_11_11": {"consort_final_steps": False, "address_undated": "first", "address_tie_break": "first_listed", "sdi_missing_term": False, "table5": "manuscript", "attrition_mode": "full_history",
                              "table6_increments": "clinical", "age_method": "completed_years",
                              # pinned: a rerun on a later release must not mix feature-definition changes into the comparison with Nov 11
@@ -87,7 +93,7 @@ STUDY_PRESETS: dict[str, dict[str, Any]] = {
                              # Kyle, 2026-11-22: the manuscript describes index-stay mean labs only, so the models use only those
                              "last_lab_values": "drop",
                              # Kyle, 2026-11-24: sample from eligible stays only (the delivered draw predates the discharge-status repair)
-                             "ineligible_draw": "redraw"},
+                             "ineligible_draw": "redraw", "acute_labs": "keep"},
 }
 
 
@@ -623,6 +629,36 @@ def drop_last_lab_values(df: pd.DataFrame) -> pd.DataFrame:
     return df.drop(columns=[c for c in df.columns if re.fullmatch(r"lab_.+_last", str(c))])
 
 
+def use_last_lab_values(df: pd.DataFrame) -> pd.DataFrame:
+    """The feature table with each laboratory's last in-stay value under its plain name (``lab_<name>`` takes ``lab_<name>_last``)
+    and no ``_last`` columns, so Table 1, Table 4 and every model use the last value and never the mean beside it (decision
+    ``last_lab_values="only"``). A laboratory without a ``_last`` column keeps what it has."""
+    out = df.copy()
+    for c in [c for c in df.columns if re.fullmatch(r"lab_.+_last", str(c))]:
+        out[c[: -len("_last")]] = out.pop(c)
+    return out
+
+
+#: The acute-care laboratories Dr. Rubin left out of the study (Aug 19, Sep 2, Oct 14; decision ``acute_labs="drop"``).
+ACUTE_LABS = ("lab_troponin_i", "lab_lactate", "lab_pco2", "lab_po2")
+
+
+def drop_acute_labs(df: pd.DataFrame) -> pd.DataFrame:
+    """The feature table without :data:`ACUTE_LABS` (and their ``_last`` columns)."""
+    return df.drop(columns=[c for c in df.columns if c in ACUTE_LABS or (str(c).endswith("_last") and str(c)[:-5] in ACUTE_LABS)])
+
+
+def apply_lab_decisions(df: pd.DataFrame, dec: Mapping[str, Any]) -> pd.DataFrame:
+    """The lab decisions of ``dec`` (``acute_labs``, ``last_lab_values``) applied to a pooled feature table."""
+    if dec.get("acute_labs") == "drop":
+        df = drop_acute_labs(df)
+    if dec.get("last_lab_values") == "drop":  # the models see the index-stay mean of each laboratory only
+        df = drop_last_lab_values(df)
+    elif dec.get("last_lab_values") == "only":  # the last in-stay value everywhere (Dr. Rubin, Nov 4 / Nov 11)
+        df = use_last_lab_values(df)
+    return df
+
+
 # a predictor that repeats another one (same value in every row, or the same quantity capped differently) -> the column it repeats;
 # both in the model split one effect between two coefficients and list the same thing twice among the predictors
 DUPLICATE_PREDICTORS: dict[str, str] = {"los_days": "index_los_days", "days_since_last_encounter": "days_since_prior_encounter"}
@@ -675,7 +711,7 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
               min_cell: int | None = 11, attrition_mode: str | None = None, table5: str | None = None, sdi_missing_term: bool | None = None,
               address_tie_break: str | None = None, address_undated: str | None = None, table6_increments: str | None = None, consort_final_steps: bool | None = None,
               age_method: str | None = None, concept_sets: str | None = None, table6_missing: str | None = None, last_lab_values: str | None = None,
-              ineligible_draw: str | None = None,
+              ineligible_draw: str | None = None, acute_labs: str | None = None,
               sheet_site_labels: Mapping[str, Mapping[str, str]] | None = None, preset: str = "package",
               private_dir: str | Path | None = None, document: bool = True, document_formats: Sequence[str] = ("docx", "pdf"),
               document_title: str | None = None, document_author: str = "", site_names: Sequence[str] | str | Path | None = None,
@@ -743,7 +779,7 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
                             address_tie_break=address_tie_break, address_undated=address_undated, table6_increments=table6_increments,
                             consort_final_steps=consort_final_steps, age_method=age_method, concept_sets=concept_sets,
                             table6_missing=table6_missing, last_lab_values=last_lab_values,
-                            ineligible_draw=ineligible_draw)
+                            ineligible_draw=ineligible_draw, acute_labs=acute_labs)
     attrition_mode, table5, sdi_missing_term, address_tie_break = (dec["attrition_mode"], dec["table5"], dec["sdi_missing_term"], dec["address_tie_break"])
     undated = dec["address_undated"]
     c_params = dict(cohort_params or PROTOCOL_COHORT_PARAMS)
@@ -943,9 +979,7 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
                 "private_dir": priv, "checked_only": True}
     pooled = _canonical_order(frames)
     hgb_from_hct = hemoglobin_is_hematocrit(pooled)
-    pooled = drop_duplicate_predictors(pooled)
-    if dec["last_lab_values"] == "drop":  # the models see the index-stay mean of each laboratory only (Methods 2.2, Tables 1 and 4)
-        pooled = drop_last_lab_values(pooled)
+    pooled = apply_lab_decisions(drop_duplicate_predictors(pooled), dec)  # Methods 2.2, Tables 1 and 4 and the models alike
     attrition = pd.concat(atts, ignore_index=True)
     # Figure 1 always shows every step down to the analysed cohort, the grant protocol window included, so the figure, the text and
     # the tables give the same N; consort_final_steps only decides whether Table S3 of the workbook lists the last two steps
@@ -971,9 +1005,7 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
         from omop_etl.study_report import stay_sensitivity
 
         t_sens = time.time()
-        every_pooled = drop_duplicate_predictors(_canonical_order(all_frames))
-        if dec["last_lab_values"] == "drop":
-            every_pooled = drop_last_lab_values(every_pooled)
+        every_pooled = apply_lab_decisions(drop_duplicate_predictors(_canonical_order(all_frames)), dec)
         every_pooled = every_pooled[[c for c in pooled.columns if c in every_pooled.columns]]   # the primary models' columns
         if {"site_source", "person_id"} <= set(every_pooled.columns) and {"site_source", "person_id"} <= set(pooled.columns):
             # the primary cohort's patients only: a patient left out of the primary draw (outside a pinned draw) is not in the

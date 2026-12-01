@@ -82,7 +82,8 @@ def final_draft_checks(pdf: str | Path, *, title: str = TITLE, empty_terms: Sequ
     first = re.sub(r"\s+", " ", pages[0] if pages else "").strip()
     add("title on page 1", first.startswith(title), first[:len(title) + 20])
     add("no 'pinned'", "pinned" not in text.lower(), "; ".join(m for m in re.findall(r".{30}pinned.{30}", flat, re.I)[:3]))
-    hits = re.findall(r".{30}(?:last value|_last\b).{10}", flat, re.I)
+    # the "(last value)" label of a lab_<name>_last column; 0.37.0's "Last Value in the Index Stay" heading is the method, not a label
+    hits = re.findall(r".{30}(?:\(last value\)|_last\b).{10}", flat, re.I)
     add("no *_last labs", not hits, "; ".join(hits[:3]))
     t4 = _section(text, "Table 4:", ("3.5 SHAP", "\n3.5 ", "Figure 2:", "4 Discussion"))
     refs = len(re.findall(r"\bReference\b", t4))  # the reference level of each multilevel feature (case as printed)

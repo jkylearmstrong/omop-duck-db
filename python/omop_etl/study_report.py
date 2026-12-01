@@ -39,7 +39,7 @@ __all__ = [
     "tune_models", "stay_type_auc", "random_stay_draw", "seed_sensitivity", "stay_sensitivity", "los_by_site", "index_stay_dates",
     "export_workbook", "build_study_tables", "DEFAULT_ID_COLUMNS", "plot_cohort_flowchart", "explain_models", "shap_ranking",
     "plot_shap_beeswarm", "plot_shap_panels", "table_one", "logistic_regression_table", "missingness_table", "LR_DROP_COLUMNS", "study_folds", "balanced_training_indices",
-    "performance_from_predictions",
+    "performance_from_predictions", "encode_concept_ids", "drop_model_duplicates", "MODEL_DUPLICATES",
 ]
 
 DEFAULT_ID_COLUMNS = (
@@ -62,6 +62,48 @@ def _sk():
         raise ImportError("scikit-learn is required: pip install 'omop-duck-db[sklearn]'") from exc
 
 
+#: Predictors that repeat another one in the model matrix: dropped when both are present and equal in every row (0.37.0, Kyle's item 16:
+#: ``prior_ip_count`` and ``readmission_count_twelve_months`` both count the inpatient stays of the 365 days before admission, so the
+#: two split one effect). The tables keep both columns of the feature table; only the models see one.
+MODEL_DUPLICATES: dict[str, str] = {"prior_ip_count": "readmission_count_twelve_months"}
+
+#: OMOP concept ids among the feature columns: codes, not quantities (0.37.0, Kyle's item 17). The models get indicators built from
+#: them (race as Table 1 groups it, Hispanic ethnicity, an index stay entered through the emergency department) or nothing when
+#: another column already carries them (the discharge disposition is the ``disp_*`` indicators).
+_WHITE, _BLACK, _HISPANIC, _ED_INPATIENT = 8527, 8516, 38003563, 262
+
+
+def encode_concept_ids(X: pd.DataFrame) -> pd.DataFrame:
+    """``race_concept_id`` -> ``race_black``, ``race_other`` (White the reference); ``ethnicity_concept_id`` -> ``hispanic``;
+    ``visit_concept_id`` -> ``index_ed_admission`` (emergency room and inpatient visit, 262) when the cohort has both visit types;
+    ``discharged_to_concept_id`` dropped. A raw concept id as a number would give a linear model a slope across arbitrary codes."""
+    X = X.copy()
+    if "race_concept_id" in X:
+        r = pd.to_numeric(X.pop("race_concept_id"), errors="coerce")
+        X["race_black"] = (r == _BLACK).astype(float)
+        X["race_other"] = (~r.isin([_WHITE, _BLACK])).astype(float)
+    if "ethnicity_concept_id" in X:
+        e = pd.to_numeric(X.pop("ethnicity_concept_id"), errors="coerce")
+        if "hispanic" not in X:
+            X["hispanic"] = (e == _HISPANIC).astype(float)
+    if "visit_concept_id" in X:
+        v = pd.to_numeric(X.pop("visit_concept_id"), errors="coerce")
+        if v.nunique(dropna=True) > 1:
+            X["index_ed_admission"] = (v == _ED_INPATIENT).astype(float)
+    return X.drop(columns=[c for c in ("discharged_to_concept_id",) if c in X.columns])
+
+
+def drop_model_duplicates(X: pd.DataFrame, duplicates: Mapping[str, str] | None = None) -> pd.DataFrame:
+    """``X`` without each :data:`MODEL_DUPLICATES` column that equals its counterpart in every row (missing in the same rows)."""
+    drop = []
+    for c, keep in (MODEL_DUPLICATES if duplicates is None else duplicates).items():
+        if c in X.columns and keep in X.columns:
+            a, b = pd.to_numeric(X[c], errors="coerce"), pd.to_numeric(X[keep], errors="coerce")
+            if a.isna().equals(b.isna()) and np.allclose(a[a.notna()].to_numpy(float), b[b.notna()].to_numpy(float)):
+                drop.append(c)
+    return X.drop(columns=drop)
+
+
 # ------------------------------------------------------------------ feature matrix
 def prepare_model_matrix(df: pd.DataFrame, *, label_col: str = "readmitted_30d", drop_cols: Sequence[str] = (),
                          id_cols: Sequence[str] = DEFAULT_ID_COLUMNS) -> tuple[pd.DataFrame, pd.Series]:
@@ -73,6 +115,9 @@ def prepare_model_matrix(df: pd.DataFrame, *, label_col: str = "readmitted_30d",
     drop = [c for c in [*id_cols, *drop_cols, label_col] if c in df.columns]
     X = df.drop(columns=drop).reset_index(drop=True)
     X = X.drop(columns=X.select_dtypes(include=["datetime", "datetimetz", "timedelta"]).columns)  # dates are not predictors
+    before = set(X.columns)
+    X = drop_model_duplicates(encode_concept_ids(X))  # 0.37.0: no raw concept ids, no duplicate utilization count (items 16, 17)
+    dropped_dups = sorted(c for c in MODEL_DUPLICATES if c in before and c not in X.columns)
     leak = [c for c in X.columns if pd.api.types.is_numeric_dtype(X[c]) and X[c].notna().all() and np.array_equal(X[c].to_numpy(float), y.to_numpy(float))]
     if leak:  # a copy of the label among the predictors would give a perfect, meaningless AUC
         import warnings
@@ -88,7 +133,9 @@ def prepare_model_matrix(df: pd.DataFrame, *, label_col: str = "readmitted_30d",
         X = pd.get_dummies(X, columns=cats, drop_first=True)
     X = X.astype({c: float for c in X.columns if X[c].dtype == bool})
     X.columns = [str(c).replace("<", "under ").replace("[", "(").replace("]", ")") for c in X.columns]
-    return X.loc[:, ~X.isna().all()], y
+    X = X.loc[:, ~X.isna().all()]
+    X.attrs["model_duplicates_dropped"] = dropped_dups
+    return X, y
 
 
 # ------------------------------------------------------------------ metrics
@@ -1157,7 +1204,7 @@ def build_study_tables(df: pd.DataFrame, out_dir: str | Path, *, prefix: str = "
         tables["LOSO_By_Site"] = per.merge(pd.DataFrame(extra), on="site", how="left")
     binary = [c for c in X.columns if set(pd.unique(X[c].dropna())) <= {0, 1}]
     empty = [str(c) for c in df.columns if c != label_col and df[c].isna().all()]
-    summary: dict[str, Any] = {"n": int(len(y)), "n_features": int(X.shape[1]), "readmit_rate_pct": round(float(y.mean() * 100), 2),
+    summary: dict[str, Any] = {"n": int(len(y)), "n_features": int(X.shape[1]), "model_duplicates_dropped": list(X.attrs.get("model_duplicates_dropped", [])), "readmit_rate_pct": round(float(y.mean() * 100), 2),
                                "tuning": tuned["summary"], "n_binary": len(binary), "n_continuous": int(X.shape[1] - len(binary)),
                                "n_columns": int(df.shape[1]), "empty_columns": empty}
     if figures:
