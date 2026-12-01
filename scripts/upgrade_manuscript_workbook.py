@@ -5,8 +5,9 @@ optionally re-render the manuscript from it and the run's saved files.
         --manuscript-params params.json --suffix C361
 
 The run folder (``--src``'s folder) must hold ``Study_run.json`` and should hold ``Study_summary.json``,
-``Study_Table_SHAP_Top_Predictors.csv`` and the figures (``Study_*.png``); they are copied to ``--out`` and the manuscript is
-rendered there (``--no-render`` skips that). Prints every change and every Table 2 cell that could not be rounded exactly.
+``Study_Table_SHAP_Top_Predictors.csv``, ``Study_CONSORT_Attrition.csv``, ``Study_Table1.csv`` and the figures (``Study_*.png``);
+they are copied to ``--out``, Figure 1 is redrawn from the CONSORT and Table 1 CSVs when both are there (``--keep-figure1`` keeps the
+earlier drawing), and the manuscript is rendered there (``--no-render`` skips that). Prints every change and every Table 2 cell that could not be rounded exactly.
 """
 import argparse
 import json
@@ -24,6 +25,7 @@ def main(argv=None) -> int:
     p.add_argument("--out", required=True, type=Path, help="folder for the upgraded workbook and the re-rendered manuscript")
     p.add_argument("--manuscript-params", type=Path, help="the study team's parameters file (authors, review-board statement)")
     p.add_argument("--no-render", action="store_true")
+    p.add_argument("--keep-figure1", action="store_true", help="do not redraw Figure 1 from the run's CONSORT and Table 1 CSVs")
     p.add_argument("--suffix", help="also write the workbook, PDF and Word file as <name>_<suffix>.<ext> (e.g. C361); the text names "
                                      "the suffixed workbook")
     a = p.parse_args(argv)
@@ -38,11 +40,21 @@ def main(argv=None) -> int:
     for c in res["ambiguous"]:
         print("not exactly roundable without the raw estimate:", c)
     names = [f"{prefix}_run.json", f"{prefix}_summary.json", f"{prefix}_Table_SHAP_Top_Predictors.csv", f"{prefix}_Missingness.csv",
-             f"{prefix}_BMI_by_Age.csv", f"{prefix}_Sensitivity.csv", f"{prefix}_CONSORT_Attrition.csv"]
+             f"{prefix}_BMI_by_Age.csv", f"{prefix}_Sensitivity.csv", f"{prefix}_CONSORT_Attrition.csv", f"{prefix}_Table1.csv"]
     figs = sorted(src.parent.glob(f"{prefix}_*.png"))
     for f in [src.parent / n for n in names] + figs:
         if f.exists() and f.resolve() != (out / f.name).resolve():
             shutil.copy2(f, out / f.name)
+    if (out / f"{prefix}_CONSORT_Attrition.csv").exists() and (out / f"{prefix}_Table1.csv").exists() and not a.keep_figure1:
+        from omop_etl.study_run import redraw_cohort_flowchart
+
+        fig1 = redraw_cohort_flowchart(out, prefix=prefix)  # current exclusion wording (0.36.1: no "did not meet No ...")
+        print("redrawn:", fig1.name)
+        if fig1 not in [out / f.name for f in figs]:
+            figs.append(fig1)
+    else:
+        print("Figure 1 kept as the earlier run drew it" + ("" if a.keep_figure1 else
+              f" ({prefix}_CONSORT_Attrition.csv and {prefix}_Table1.csv are needed to redraw it)"))
     if a.no_render:
         return 0
     from omop_etl.manuscript_document import render_manuscript_document

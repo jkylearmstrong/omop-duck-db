@@ -15,7 +15,7 @@ from typing import Any, Sequence
 import pandas as pd
 
 __all__ = ["TITLE", "EMPTY_SOURCE_TERMS", "MULTILEVEL_FEATURES", "PLACEHOLDERS", "final_draft_checks", "workbook_checks", "pdf_workbook_checks",
-           "docx_checks", "run_record_checks", "increment_in_table", "release_checks", "main"]
+           "docx_checks", "run_record_checks", "review_board_check", "increment_in_table", "release_checks", "main"]
 
 TITLE = "Multi-Center Benchmark of Traditional Machine Learning Models for 30-Day Hospital Readmission Risk Prediction"
 # the ten measures no site's source extract had (C8); each is named once, in the Section 2.2 sentence, and nowhere else
@@ -551,7 +551,24 @@ def release_checks(pdf: str | Path, workbook: str | Path | None = None, *, docx:
         res += docx_checks(docx, params=params, names=names)
     if run_json:
         res += run_record_checks(run_json, final=final)
+    if final:
+        res.append(review_board_check(pdf))
     return res
+
+
+def review_board_check(pdf: str | Path) -> dict[str, Any]:
+    """Final draft: the review-board section names an approval or protocol number. A shareable parameters file can carry a generic
+    statement ("The protocol number is held by the study team"), which every other check accepts; the submission copy must not (C361
+    on CBE, 2026-12-01: rendered with the shareable file, its Section 5 lost the protocol number)."""
+    from pypdf import PdfReader
+
+    flat = re.sub(r"\s+", " ", " ".join(p.extract_text() or "" for p in PdfReader(str(pdf)).pages))
+    m = re.search(r"Ethical Approval(.{0,1500}?)(?:\d+\s+Data & Code Availability|Data & Code Availability|$)", flat)
+    sec = m.group(1) if m else ""
+    ok = bool(sec) and re.search(r"(?:protocol|approval|IRB)[^.]{0,80}?#?\s?[A-Z0-9-]*\d{3,}", sec, re.I) is not None \
+        and "held by the study team" not in sec
+    return {"check": "final: review-board statement names its protocol number", "ok": ok,
+            "detail": "" if ok else (sec.strip()[:160] or "no Ethical Approval section")}
 
 
 def _names(files: Sequence[str]) -> list[str]:

@@ -122,3 +122,16 @@ def test_kyle_nits_on_pr114(workbook, tmp_path):
                                   workbook_name="Study_Manuscript_Tables_C361.xlsx")["markdown"]
     assert "(Study_Manuscript_Tables_C361.xlsx)" in md
     assert '(`run_study(observation_period_cap="2022-12-31")`)' in md
+
+
+def test_final_gate_needs_the_review_board_protocol_number(tmp_path):
+    pytest.importorskip("pypdf")
+    import test_manuscript_fixes_0337 as t37
+    from omop_etl.manuscript_checks import review_board_check
+
+    generic = ["A title", "5 Ethical Approval & IRB Compliance", "This study was reviewed and approved by the institutional review board of",
+               "the coordinating institution. The protocol number is held by the study team.", "6 Data & Code Availability"]
+    named = ["A title", "5 Ethical Approval & IRB Compliance", "Approved by the review board of the study team (IRB Protocol #12345)",
+             "under a waiver of informed consent.", "6 Data & Code Availability"]
+    assert not review_board_check(t37.text_pdf(tmp_path / "g.pdf", generic))["ok"]
+    assert review_board_check(t37.text_pdf(tmp_path / "n.pdf", named))["ok"]

@@ -265,7 +265,7 @@ def test_cli_runs_every_check_given(tmp_path, capsys):
     run.write_text(json.dumps({"pinned": False}), encoding="utf-8")
     assert main([str(pdf), "--run-json", str(run), "--final"]) == 1
     out = capsys.readouterr().out
-    assert "FAIL  run: final bootstraps" in out and re.search(r"\d+ of 30 checks passed", out)
+    assert "FAIL  run: final bootstraps" in out and re.search(r"\d+ of 31 checks passed", out)
 
 
 # ------------------------------------------------------------------ unpinned determinism and the bootstrap count
