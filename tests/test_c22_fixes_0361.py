@@ -135,3 +135,52 @@ def test_final_gate_needs_the_review_board_protocol_number(tmp_path):
              "under a waiver of informed consent.", "6 Data & Code Availability"]
     assert not review_board_check(t37.text_pdf(tmp_path / "g.pdf", generic))["ok"]
     assert review_board_check(t37.text_pdf(tmp_path / "n.pdf", named))["ok"]
+
+
+def test_kyle_standards_checks_ported(workbook, tmp_path):
+    """Kyle's standards checker (2026-12-01): review-board fallback, Table 1/2/3 decimals, Missing / Unknown last in its block,
+    curly quotes in a printed call, Typst markup in the Word file."""
+    pytest.importorskip("pypdf")
+    import zipfile
+
+    import test_manuscript_fixes_0337 as t37
+    from omop_etl.manuscript_checks import docx_checks
+
+    bad = ["A title", "The protocol number is held by the study team.", "Table 1: Cohort", "Age (years) 61.25 +/- 14.10 (12.34%)",
+           "Table 2: Models", "AUC-ROC 0.722 F1 0.31 x", "Table 3: LOSO", "Site A 0.70 F1 0.301 x", "3.4 Multivariable"]
+    res = {c["check"]: c for c in final_draft_checks(t37.text_pdf(tmp_path / "bad.pdf", bad))}
+    assert not res["review-board statement is not the generic fallback"]["ok"]
+    assert not res["Table 1 % and mean ± SD to 1 decimal"]["ok"]
+    assert "Table 2 0.722" in res["Tables 2 and 3 metrics to 2 decimals"]["detail"]
+    assert "Table 3 0.301" in res["Tables 2 and 3 metrics to 2 decimals"]["detail"]
+    good = ["A title", "Approved (IRB Protocol #12345).", "Table 1: Cohort", "Age (years) 61.3 +/- 14.1 (12.3%)",
+            "Table 2: Models", "AUC-ROC 0.72 F1 0.31", "Table 3: LOSO", "Site A 0.70 F1 0.30", "3.4 Multivariable"]
+    res = {c["check"]: c for c in final_draft_checks(t37.text_pdf(tmp_path / "good.pdf", good))}
+    for name in ("review-board statement is not the generic fallback", "Table 1 % and mean ± SD to 1 decimal",
+                 "Tables 2 and 3 metrics to 2 decimals", "no curly quotes in printed calls"):
+        assert res[name]["ok"], (name, res[name])
+    # the real workbook keeps Missing / Unknown last; moving it up fails
+    wb = {c["check"]: c for c in workbook_checks(workbook["path"])}
+    assert wb["Table 1 Missing / Unknown last in each block"]["ok"]
+    import openpyxl
+
+    book = openpyxl.load_workbook(workbook["path"])
+    ws = book[next(n for n in book.sheetnames if n.startswith("Table 1 "))]
+    rows = [r for r in range(4, ws.max_row + 1) if str(ws.cell(r, 1).value or "").startswith("Race:")]
+    last = rows[-1]
+    assert str(ws.cell(last, 1).value).endswith("Unknown")
+    for c in range(1, ws.max_column + 1):  # swap the last two Race rows
+        ws.cell(last, c).value, ws.cell(last - 1, c).value = ws.cell(last - 1, c).value, ws.cell(last, c).value
+    moved = tmp_path / "moved.xlsx"
+    book.save(moved)
+    wb = {c["check"]: c for c in workbook_checks(moved)}
+    assert not wb["Table 1 Missing / Unknown last in each block"]["ok"] and "Race" in wb["Table 1 Missing / Unknown last in each block"]["detail"]
+    # the Word file: the generic review-board wording and raw Typst markup fail
+    d = tmp_path / "x.docx"
+    with zipfile.ZipFile(d, "w") as z:
+        z.writestr("word/document.xml", '<w:document xmlns:w="x"><w:body><w:p><w:r><w:t>A title</w:t></w:r></w:p><w:p><w:r><w:t>'
+                   'Reviewed by the institutional review board of the coordinating institution.</w:t></w:r></w:p><w:p><w:r><w:t>'
+                   '#figure(image("f.png"))</w:t></w:r></w:p></w:body></w:document>')
+    res = {c["check"]: c for c in docx_checks(d, title="A title")}
+    assert not res["DOCX review-board statement is not the generic fallback"]["ok"]
+    assert not res["DOCX has no raw Typst markup"]["ok"]

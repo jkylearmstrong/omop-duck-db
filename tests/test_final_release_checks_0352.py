@@ -95,7 +95,7 @@ def test_workbook_checks_catch_int_cells_long_values_and_table1_gaps(tmp_path):
 
     wb = _wb(tmp_path)
     assert all(r["ok"] for r in workbook_checks(wb)), workbook_checks(wb)
-    assert len(workbook_checks(wb)) == 6  # 0.36.1: Missing / Unknown rows in S2, Table 2 vs S4
+    assert len(workbook_checks(wb)) == 7  # 0.36.1: Missing / Unknown rows in S2, Table 2 vs S4, Missing / Unknown last
     book = openpyxl.load_workbook(wb)
     ws = book[printed_sheet(book, "Table 5 - Cross-Site LOSO")]
     cell = next(c for row in ws.iter_rows(min_row=4) for c in row if isinstance(c.value, float) and c.number_format == "0.00")
@@ -201,7 +201,7 @@ def test_release_checks_pass_together_on_a_rendered_manuscript(tmp_path):
                                       window=("2017-01-01", "2022-09-30"))
     assert r["missing"] == [], r["note"]
     res = release_checks(r["files"]["pdf"], wb, docx=r["files"]["docx"], params=params, names=["Nowhere General Hospital"])
-    assert len(res) == 36  # 0.36.1: six more checks
+    assert len(res) == 43  # 0.36.1: thirteen more checks
     # the synthetic fixture records no feature counts or tuned configurations, so its text keeps placeholders, which both the PDF
     # and the Word check must report; everything else passes
     placeholder = {"no placeholders or repeated increment words", "DOCX has no placeholders"}
@@ -265,7 +265,7 @@ def test_cli_runs_every_check_given(tmp_path, capsys):
     run.write_text(json.dumps({"pinned": False}), encoding="utf-8")
     assert main([str(pdf), "--run-json", str(run), "--final"]) == 1
     out = capsys.readouterr().out
-    assert "FAIL  run: final bootstraps" in out and re.search(r"\d+ of 31 checks passed", out)
+    assert "FAIL  run: final bootstraps" in out and re.search(r"\d+ of 35 checks passed", out)
 
 
 # ------------------------------------------------------------------ unpinned determinism and the bootstrap count
@@ -424,4 +424,4 @@ def test_pdf_numbers_must_match_the_workbook(tmp_path):
     run = tmp_path / "Study_run.json"
     run.write_text(json.dumps({"pinned": False}), encoding="utf-8")
     res = release_checks(tmp_path / "good.pdf", wb, run_json=run)
-    assert len(res) == 23 + 6 + 2 + 5  # 0.36.1 adds three final-draft, two workbook and one PDF-workbook check
+    assert len(res) == 27 + 7 + 2 + 5  # 0.36.1 adds seven final-draft, three workbook and one PDF-workbook check

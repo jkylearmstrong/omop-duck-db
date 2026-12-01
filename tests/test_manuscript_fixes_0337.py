@@ -186,7 +186,7 @@ def test_final_draft_checks_pass_on_a_rendered_manuscript(tmp_path):
     res = final_draft_checks(r["files"]["pdf"])
     # the synthetic run records no seed, feature counts or review-board statement, so its text carries placeholders (0.35.2 check 20)
     assert [x for x in res if not x["ok"] and x["check"] != "no placeholders or repeated increment words"] == [], res
-    assert len(res) == 23  # 0.36.1 checks 21-23
+    assert len(res) == 27  # 0.36.1 checks 21-27
 
 
 def test_final_draft_checks_catch_each_problem(tmp_path):
@@ -199,4 +199,5 @@ def test_final_draft_checks_catch_each_problem(tmp_path):
     failed = {x["check"] for x in final_draft_checks(pdf) if not x["ok"]}
     assert failed == {"title on page 1", "no 'pinned'", "no *_last labs", "Table 4 reference rows", "Table 3 has F1, no Brier",
                       "references end on the last page", "empty source columns named once", "no snake_case column names",
-                      "Table 1 SDI Missing / Unknown row", "no table caption alone at the foot of a page"}
+                      "Table 1 SDI Missing / Unknown row", "no table caption alone at the foot of a page",
+                      "Table 1 % and mean ± SD to 1 decimal", "Tables 2 and 3 metrics to 2 decimals"}  # 0.36.1: Tables 1 and 2 absent

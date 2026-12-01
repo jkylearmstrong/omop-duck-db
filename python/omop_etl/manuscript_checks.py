@@ -14,7 +14,7 @@ from typing import Any, Sequence
 
 import pandas as pd
 
-__all__ = ["TITLE", "EMPTY_SOURCE_TERMS", "MULTILEVEL_FEATURES", "PLACEHOLDERS", "final_draft_checks", "workbook_checks", "pdf_workbook_checks",
+__all__ = ["TITLE", "EMPTY_SOURCE_TERMS", "MULTILEVEL_FEATURES", "PLACEHOLDERS", "REVIEW_BOARD_FALLBACKS", "TYPST_LEAKS", "final_draft_checks", "workbook_checks", "pdf_workbook_checks",
            "docx_checks", "run_record_checks", "review_board_check", "increment_in_table", "release_checks", "main"]
 
 TITLE = "Multi-Center Benchmark of Traditional Machine Learning Models for 30-Day Hospital Readmission Risk Prediction"
@@ -60,7 +60,12 @@ def final_draft_checks(pdf: str | Path, *, title: str = TITLE, empty_terms: Sequ
         names its unit twice (C20r: "10 visits of prior outpatient visits");
     21. every supplementary table is cited in the text outside its own caption (C22: Tables S1 and S3 were never cited);
     22. the data are not called both "de-identified" and "protected health information" (C22: Sections 5 and 6);
-    23. a column header that ends in "*" (Table 4's "Adjusted OR (95% CI)*") has its "*" footnote (C22: an orphan asterisk).
+    23. a column header that ends in "*" (Table 4's "Adjusted OR (95% CI)*") has its "*" footnote (C22: an orphan asterisk);
+    24. the review-board section is not a generic fallback (``REVIEW_BOARD_FALLBACKS``; C361 on CBE was rendered with a shareable
+        parameters file and lost its protocol number);
+    25. Table 1 prints percentages and mean ± SD to 1 decimal;
+    26. Tables 2 and 3 print their metrics to 2 decimals;
+    27. no curly quote inside a printed call (``run_study(...)``, ``define_study_cohort(...)``), which would not run if pasted.
 
     :func:`release_checks` adds the workbook, PDF-versus-workbook, Word and run-record checks."""
     from pypdf import PdfReader
@@ -149,11 +154,31 @@ def final_draft_checks(pdf: str | Path, *, title: str = TITLE, empty_terms: Sequ
     starred = "(95% CI)*" in flat
     add("Table 4 asterisk has its footnote", not starred or "(95% CI)*:" in flat or re.search(r"(?:^|\s)\*\s?[A-Z]", flat) is not None,
         "header '(95% CI)*' without a '*' note" if starred and not ("(95% CI)*:" in flat or re.search(r"(?:^|\s)\*\s?[A-Z]", flat)) else "")
+    # 0.36.1 (Kyle's standards checker, 2026-12-01)
+    fallback = sorted({x for x in REVIEW_BOARD_FALLBACKS if x in low})
+    add("review-board statement is not the generic fallback", not fallback, "; ".join(fallback))
+    t1_pct = re.findall(r"\(\d+\.\d{2}%\)", t1)
+    t1_sd = re.findall(r"\d+\.\d{2} ?(?:±|\+/-) ?\d+\.\d{2}", t1)
+    add("Table 1 % and mean ± SD to 1 decimal", bool(t1) and not t1_pct and not t1_sd,
+        "Table 1 not found" if not t1 else ", ".join((t1_pct + t1_sd)[:4]))
+    t2 = _section(text, "Table 2:", ("Table 3:", "\n3.3 "))
+    three = [f"Table {n} {x}" for n, t in (("2", t2), ("3", t3)) for x in re.findall(r"\b0\.\d{3}\b", t)]
+    add("Tables 2 and 3 metrics to 2 decimals", bool(t2) and bool(t3) and not three,
+        "Table 2 or 3 not found" if not (t2 and t3) else ", ".join(three[:4]))
+    curly = re.findall(r"\b(?:run_study|define_study_cohort|render_manuscript_document)\([^)]*[\u201c\u201d\u2018\u2019]", flat)
+    add("no curly quotes in printed calls", not curly, "; ".join(c[:60] for c in curly[:2]))
     return out
 
 
 #: text that only appears when the run or the study team's parameters lacked a value (``--manuscript-params``)
 PLACEHOLDERS = ("[not in this run:", "[Review board statement:")
+
+#: generic review-board wording a shareable parameters file may carry in place of the real statement (lower case)
+REVIEW_BOARD_FALLBACKS = ("protocol number is held by the study team", "institutional review board of the coordinating institution")
+#: (a missing statement prints the ``PLACEHOLDERS`` mark "[Review board statement:", which the placeholder checks catch)
+
+#: Typst markup that must not reach the Word file as text
+TYPST_LEAKS = ("#block(", "#figure(", "#table(", "#set ", "#show ")
 
 
 def increment_in_table(example: str, table_text: str) -> bool:
@@ -256,7 +281,8 @@ def workbook_checks(workbook: str | Path, *, tolerance: float = 0.3) -> list[dic
        Table S1 stored 0.695, Excel showed 0.70 and the PDF 0.69);
     3. the categories of each multilevel feature in Table 1 sum to 100% (within ``tolerance`` points) in every column (a dropped
        category row, e.g. C20's missing "SDI Quintile: Missing / Unknown");
-    4. every Table S2 row that Table 1 also has (the "Missing / Unknown" rows) has the same counts there."""
+    4. every Table S2 row that Table 1 also has (the "Missing / Unknown" rows) has the same counts there;
+    5. a "Missing / Unknown" (or "Other / Unknown") row is the last row of its multilevel block in Table 1."""
     import openpyxl
 
     from omop_etl.manuscript_report import read_workbook_tables
@@ -293,6 +319,15 @@ def workbook_checks(workbook: str | Path, *, tolerance: float = 0.3) -> list[dic
                     off.append(f"{f} {col}: {sum(vals):.1f}%")
     out.append({"check": "Table 1 categories sum to 100%", "ok": t1 is not None and not off,
                 "detail": "Table 1 not found" if t1 is None else "; ".join(off[:6])})
+    # 0.36.1 (Kyle's standards checker): Missing / Unknown closes each block (Aug 12)
+    misplaced = []
+    if t1 is not None and len(t1):
+        for f, rows in _blocks(t1).items():
+            idx = [i for i, r in enumerate(rows) if re.search(r"(?:Missing|Other) / Unknown$", str(r.iloc[0]))]
+            if idx and idx[-1] != len(rows) - 1:
+                misplaced.append(f)
+    out.append({"check": "Table 1 Missing / Unknown last in each block", "ok": t1 is not None and not misplaced,
+                "detail": "Table 1 not found" if t1 is None else ", ".join(misplaced)})
     _, s2 = _sheet(tabs, "Table S2")
     diff = []
     if t1 is not None and s2 is not None and len(s2):
@@ -437,7 +472,9 @@ def docx_checks(docx: str | Path, *, title: str = TITLE, params: dict | None = N
     3. every author and the review-board statement of ``params`` (the ``--manuscript-params`` file) are in the text;
     4. the table captions run Table 1, 2, ... and Table S1, S2, ... without a gap, and each has a Word table;
     5. the file's properties (creator, last modified by, company, custom properties) name no one in ``names`` (the private list of
-       site and institution names; never stored in the package) and not this computer's account name."""
+       site and institution names; never stored in the package) and not this computer's account name;
+    6. the review-board statement is not a generic fallback (``REVIEW_BOARD_FALLBACKS``);
+    7. no raw Typst markup (``TYPST_LEAKS``) in the text."""
     import getpass
     import zipfile
 
@@ -482,6 +519,10 @@ def docx_checks(docx: str | Path, *, title: str = TITLE, params: dict | None = N
         leak.append("this computer's account name")
     add("DOCX properties name no site or account", not leak and not custom,
         f"{len(leak)} name(s) in the properties" + ("; custom properties present" if custom else "") if leak or custom else "")
+    fallback = sorted({x for x in REVIEW_BOARD_FALLBACKS if x in flat.lower()})
+    add("DOCX review-board statement is not the generic fallback", not fallback, "; ".join(fallback))
+    typst = sorted({x for x in TYPST_LEAKS if x in flat})
+    add("DOCX has no raw Typst markup", not typst, "; ".join(typst))
     return out
 
 
