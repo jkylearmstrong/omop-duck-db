@@ -63,3 +63,27 @@ def test_template_text_follows_the_lab_decision():
     assert 'set last_labs = decisions.last_lab_values == "only"' in t
     assert "Last Value in the Index Stay" in t and "last available" in t
     assert "features.duplicate_ip_count" in t
+
+
+def test_kept_count_is_defined_and_live_render_gets_the_hemoglobin_flag():
+    # Kyle's 0.37.0 review: with prior_ip_count dropped, Section 2.2 must say what the kept
+    # "Prior Readmissions in Past 12 Months" feature counts; and run_study's live render must
+    # pass hemoglobin_from_hematocrit (it was only in the run record written afterwards)
+    import inspect
+
+    import jinja2
+
+    from omop_etl import study_run
+    from omop_etl.manuscript_text import template_dir
+
+    line = next(x for x in (template_dir("0.37.0") / "manuscript.md.j2").read_text(encoding="utf-8").splitlines()
+                if x.startswith("- Historical Healthcare Utilization"))
+    ref = {"lr": "Table 4", "shap": "Figure 2"}
+    one = jinja2.Template(line).render(features={"duplicate_ip_count": False}, ref=ref)
+    both = jinja2.Template(line).render(features={"duplicate_ip_count": True}, ref=ref)
+    assert "labelled prior readmissions in past 12 months in Table 4 and Figure 2" in one
+    assert "not only 30-day readmissions" in one and "the same count as prior inpatient stays" not in one
+    assert "the same count as prior inpatient stays" in both and "in Table 4 and Figure 2" not in both
+    src = inspect.getsource(study_run.run_study)
+    live = src[src.index("render_manuscript_document("):src.index("summary=res.get(\"summary\")")]
+    assert '"hemoglobin_from_hematocrit": hgb_from_hct' in live

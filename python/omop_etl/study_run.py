@@ -1048,6 +1048,7 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
                                        run={"n_sites": len(labels), "window": [start, end], "decisions": dec, "bootstraps": n_bootstraps,
                                             "random_state": random_state, "preset": preset, "environment": run_environment(),
                                             "cohort_params": c_params, "qualifying_stays": n_qualifying,
+                                            "hemoglobin_from_hematocrit": hgb_from_hct,  # the record has it; the live text needs it too (Kyle, 0.37.0 review)
                                             **({"random_draw_redrawn": redrawn_total} if pinned is not None else {}), "bmi_fill": bmi_fill_used,
                                             **({"sensitivity": sens_summary} if sens_summary else {}),
                                             # the text names the fixed SDI cut points and the observation-period cap (0.36.1); the

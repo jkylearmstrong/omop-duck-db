@@ -453,7 +453,7 @@ def manuscript_context(workbook: str | Path, *, run: Mapping[str, Any] | str | P
             if summ.get(k) is not None:
                 ctx["features"][k] = int(summ[k])
         # 0.37.0: the models saw one prior inpatient count (Kyle's item 16); earlier runs had both and the text says so
-        ctx["features"]["duplicate_ip_count"] = "model_duplicates_dropped" not in summ
+        ctx["features"]["duplicate_ip_count"] = "prior_ip_count" not in (summ.get("model_duplicates_dropped") or [])
         if summ.get("empty_columns"):
             ctx["features"]["n_empty"] = len(summ["empty_columns"])
             ctx["features"]["empty"] = list(dict.fromkeys(_empty_words(c) for c in summ["empty_columns"]))  # one name per measure
