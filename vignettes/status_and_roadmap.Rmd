@@ -72,7 +72,7 @@ Working notes on where the package came from, the decisions behind it, packaging
 ### Key decisions (and why)
 
 - **License: dual `GPL-3 | MIT`**, changed from plain MIT on 2026-08-05.
-- **Schema is generated, never hand-declared.** `inst/extdata/5.4/duckdb/*.sql` (from OHDSI's `CommonDataModel` R package) is the single source of truth for both ETL paths — this is why `kyle_out_zip`'s bridging script calls this package's real entrypoint instead of writing new mapping SQL; a hand-rolled alternative (`kyle_out_zip/omop_duckdb_gpu_server_integration_plan.md`) diverged from this and would have produced a broken database (wrong ID scheme, wrong glob paths, invented columns).
+- **Schema is generated, never hand-declared.** `inst/extdata/5.4/duckdb/*.sql` (from OHDSI's `CommonDataModel` R package) is the single source of truth for both ETL paths, so downstream scripts call this package's entry points instead of writing their own mapping SQL; a hand-rolled schema drifts (wrong ID scheme, wrong file paths, invented columns) and produces a broken database.
 - **Consortium Zero-Copy Federation:** Base table views (`CREATE OR REPLACE VIEW {tbl} AS SELECT * FROM v_{tbl}`) alongside prefixed `v_{tbl}` views allow standard ETL routines, scoring calculators, and measurement extractors to run transparently against attached multi-site consortia without bespoke SQL rewriting.
 
 ### Capability list (written at v0.6.1, updated through v0.36.0)
