@@ -240,6 +240,30 @@ def create_parser() -> argparse.ArgumentParser:
     rta.add_argument("--capacity", action="append", default=[], metavar="TIER=PER_PERIOD", help="Cases per period a tier's team can handle.")
     rta.add_argument("--periods", type=int, default=1, help="Days/weeks covered by the scores (for the capacity check).")
 
+    rg = subparsers.add_parser("registry", help="Champion-challenger model registry: register, check, promote, rollback, list, verify.")
+    rg_sub = rg.add_subparsers(dest="registry_command", required=True)
+    rgr = rg_sub.add_parser("register", help="Copy a model bundle into the registry as a challenger.")
+    rgr.add_argument("--registry", required=True); rgr.add_argument("--bundle", required=True); rgr.add_argument("--id", required=True)
+    rgr.add_argument("--by", required=True); rgr.add_argument("--reason", default="")
+    rgr.add_argument("--evaluation", help="JSON file with the model's evaluation record (benchmark metrics, hashes).")
+    rgc = rg_sub.add_parser("check", help="Promotion gate: challenger vs champion on the same stays; writes an evidence JSON.")
+    rgc.add_argument("--scores", required=True, help="Table (.parquet or .csv) with the outcome and both models' probabilities, one row per stay.")
+    rgc.add_argument("--outcome-col", default="outcome"); rgc.add_argument("--champion-col", default="p_champion")
+    rgc.add_argument("--challenger-col", default="p_challenger"); rgc.add_argument("--site-col")
+    rgc.add_argument("--subgroup-col", action="append", default=[], help="Column of subgroup labels (repeatable).")
+    rgc.add_argument("--criteria", help="JSON file overriding DEFAULT_CRITERIA.")
+    rgc.add_argument("--out", "-o", required=True, help="Evidence JSON to write (aggregate only).")
+    rgp = rg_sub.add_parser("promote", help="Make a challenger the champion (needs passing evidence, or --force with a reason).")
+    rgp.add_argument("--registry", required=True); rgp.add_argument("--id", required=True); rgp.add_argument("--by", required=True)
+    rgp.add_argument("--reason", required=True); rgp.add_argument("--evidence", help="Evidence JSON from 'registry check'.")
+    rgp.add_argument("--force", action="store_true")
+    rgb = rg_sub.add_parser("rollback", help="Restore the previous champion.")
+    rgb.add_argument("--registry", required=True); rgb.add_argument("--by", required=True); rgb.add_argument("--reason", required=True)
+    rgl = rg_sub.add_parser("list", help="Registered models and their status.")
+    rgl.add_argument("--registry", required=True)
+    rgv = rg_sub.add_parser("verify", help="Re-check every registered bundle; exit 1 if any fails.")
+    rgv.add_argument("--registry", required=True)
+
     ck = subparsers.add_parser("checkpoint", help="CHECKPOINT DuckDB files so they can be attached READ_ONLY (no .wal left).")
     ck.add_argument("db", nargs="+", help="DuckDB file(s) to checkpoint; no other process may have them open.")
 
@@ -628,6 +652,48 @@ def handle_export(args: argparse.Namespace) -> int:
         con.close()
 
 
+
+def handle_registry(args: argparse.Namespace) -> int:
+    from omop_etl import registry as R
+
+    cmd = args.registry_command
+    if cmd == "register":
+        rec = R.register(args.registry, args.bundle, model_id=args.id, by=args.by, reason=args.reason, evaluation=args.evaluation)
+        print(f"registered {args.id} as {rec['status']}")
+        return 0
+    if cmd == "check":
+        df = _read_table(args.scores)
+        crit = json.loads(Path(args.criteria).read_text(encoding="utf-8")) if args.criteria else None
+        res = R.check_promotion(df[args.outcome_col], df[args.champion_col], df[args.challenger_col],
+                                sites=df[args.site_col] if args.site_col else None,
+                                subgroups={c: df[c] for c in args.subgroup_col} or None, criteria=crit)
+        out = {"passed": res["passed"], "checks": res["checks"].to_dict(orient="records"), "criteria": res["criteria"], "n": res["n"]}
+        Path(args.out).write_text(json.dumps(out, indent=1, default=str), encoding="utf-8")
+        print(res["checks"].to_string(index=False))
+        print(f"\npromotion gate: {'PASSED' if res['passed'] else 'NOT PASSED'}")
+        return 0 if res["passed"] else 2
+    if cmd == "promote":
+        ev = json.loads(Path(args.evidence).read_text(encoding="utf-8")) if args.evidence else None
+        try:
+            R.promote(args.registry, args.id, by=args.by, reason=args.reason, evidence=ev, force=args.force)
+        except R.RegistryError as exc:
+            print(f"registry promote: {exc}", file=sys.stderr)
+            return 2
+        print(f"{args.id} is now the champion")
+        return 0
+    if cmd == "rollback":
+        reg = R.rollback(args.registry, by=args.by, reason=args.reason)
+        print(f"{reg['champion']} is the champion again")
+        return 0
+    if cmd == "list":
+        print(R.list_models(args.registry).to_string(index=False))
+        return 0
+    if cmd == "verify":
+        rep = R.verify(args.registry)
+        print(rep.to_string(index=False))
+        return 0 if rep["ok"].all() else 1
+    return 1
+
 def main(argv: list[str] | None = None) -> int:
     """Main CLI entrypoint."""
     parser = create_parser()
@@ -676,6 +742,8 @@ def main(argv: list[str] | None = None) -> int:
         return handle_unit_check(args)
     if args.command == "risk-tiers":
         return handle_risk_tiers(args)
+    if args.command == "registry":
+        return handle_registry(args)
     if args.command == "materialize-vocab":
         return handle_materialize_vocab(args)
     if args.command == "checkpoint":

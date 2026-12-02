@@ -1,0 +1,258 @@
+"""Champion-challenger model registry (deep-model plan, work item 3).
+
+A registry is a private directory::
+
+    registry.json            models {id: status, bundle path, manifest hash, registered, evaluation}, champion id, event log
+    models/<id>/             a copy of each registered bundle (see :mod:`omop_etl.model_bundle`)
+
+* :func:`register` copies a bundle in (it must load and verify), as a ``challenger``, with an optional evaluation record.
+* :func:`check_promotion` compares a challenger's predictions with the champion's on the same stays (for example the temporal
+  hold-out) against :data:`DEFAULT_CRITERIA`: paired-bootstrap AUROC gain, Brier, calibration slope and O/E, sensitivity when the
+  top 10% are flagged, the worst site and the worst subgroup. It returns aggregate rows only (check, value, threshold, pass).
+* :func:`promote` makes a challenger the champion. It refuses unless a passing :func:`check_promotion` result is given (or
+  ``force=True`` with a reason); the old champion becomes ``retired`` and stays in the registry.
+* :func:`rollback` restores the previous champion; :func:`verify` re-checks every bundle's hashes.
+
+Every change appends to the event log (who, when, what, why). Thresholds are the study team's to set: pass ``criteria=``.
+Bundles are fitted on patient data, so keep the registry private; ``registry.json`` itself holds no row-level value.
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import hashlib
+import json
+import re
+import shutil
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+import numpy as np
+import pandas as pd
+
+__all__ = ["DEFAULT_CRITERIA", "RegistryError", "register", "list_models", "champion", "check_promotion", "promote", "rollback",
+           "verify", "load_registry"]
+
+#: Proposed promotion thresholds (plan of 2026-12-02); the study team sets the final numbers.
+DEFAULT_CRITERIA: dict[str, Any] = {
+    "auroc_delta_lo_min": 0.0,      # lower 95% bound of challenger - champion AUROC must exceed this
+    "brier_delta_max": 0.002,       # challenger Brier may be worse by at most this
+    "slope_range": (0.9, 1.1),      # challenger calibration slope
+    "oe_range": (0.9, 1.1),         # challenger observed / expected
+    "top_fraction": 0.10,           # capacity for the sensitivity check
+    "sensitivity_delta_min": 0.0,   # challenger sensitivity at that capacity minus champion's
+    "site_auroc_drop_max": 0.02,    # worst site: champion AUROC - challenger AUROC at most this
+    "subgroup_auroc_drop_max": 0.02,  # worst subgroup, same rule
+    "min_group_events": 30,         # sites / subgroups with fewer events (or non-events) are not judged
+    "n_boot": 1000,
+    "seed": 42,
+}
+
+_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+class RegistryError(RuntimeError):
+    """A registry operation that would leave it inconsistent (unknown id, failed gate, tampered bundle)."""
+
+
+def _now() -> str:
+    return _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def _file_sha(p: Path) -> str:
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def load_registry(root: str | Path) -> dict[str, Any]:
+    p = Path(root) / "registry.json"
+    if not p.exists():
+        return {"schema": 1, "champion": None, "models": {}, "events": []}
+    return json.loads(p.read_text(encoding="utf-8"))
+
+
+def _save(root: Path, reg: Mapping[str, Any]) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    tmp = root / "registry.json.tmp"
+    tmp.write_text(json.dumps(reg, indent=1, default=str), encoding="utf-8")
+    tmp.replace(root / "registry.json")
+
+
+def _event(reg: dict[str, Any], action: str, model_id: str | None, by: str, reason: str, **extra: Any) -> None:
+    reg["events"].append({"at": _now(), "action": action, "model": model_id, "by": by, "reason": reason, **extra})
+
+
+def register(root: str | Path, bundle_dir: str | Path, *, model_id: str, by: str, reason: str = "",
+             evaluation: Mapping[str, Any] | str | Path | None = None) -> dict[str, Any]:
+    """Copy ``bundle_dir`` into the registry as challenger ``model_id``. The bundle must load with its hashes verified."""
+    from omop_etl.model_bundle import load_model_bundle
+
+    root = Path(root)
+    if not _ID.match(model_id):
+        raise ValueError("model_id: letters, digits, '.', '_' or '-', at most 64 characters.")
+    reg = load_registry(root)
+    if model_id in reg["models"]:
+        raise RegistryError(f"{model_id!r} is already registered.")
+    load_model_bundle(bundle_dir)  # raises BundleIntegrityError on a tampered or incomplete bundle
+    dest = root / "models" / model_id
+    if dest.exists():
+        raise RegistryError(f"{dest} exists but is not in registry.json: clean it up first.")
+    shutil.copytree(bundle_dir, dest)
+    ev = json.loads(Path(evaluation).read_text(encoding="utf-8")) if isinstance(evaluation, (str, Path)) else (dict(evaluation) if evaluation else None)
+    manifest = json.loads((dest / "manifest.json").read_text(encoding="utf-8"))
+    reg["models"][model_id] = {"status": "challenger", "path": f"models/{model_id}", "manifest_sha256": _file_sha(dest / "manifest.json"),
+                               "name": manifest.get("name"), "version": manifest.get("version"),
+                               "feature_spec_sha256": manifest.get("feature_spec_sha256"), "registered": _now(), "evaluation": ev}
+    _event(reg, "register", model_id, by, reason)
+    _save(root, reg)
+    return reg["models"][model_id]
+
+
+def list_models(root: str | Path) -> pd.DataFrame:
+    reg = load_registry(root)
+    rows = [{"model": k, "status": v["status"], "name": v.get("name"), "version": v.get("version"), "registered": v.get("registered")}
+            for k, v in reg["models"].items()]
+    return pd.DataFrame(rows, columns=["model", "status", "name", "version", "registered"])
+
+
+def champion(root: str | Path) -> str | None:
+    return load_registry(root).get("champion")
+
+
+def _auroc(y: np.ndarray, p: np.ndarray) -> float:
+    from omop_etl.model_ablation import _auroc as a
+
+    return float(a(y, p))
+
+
+def _enough(y: np.ndarray, k: int) -> bool:
+    return int(y.sum()) >= k and int(len(y) - y.sum()) >= k
+
+
+def check_promotion(y: Any, p_champion: Any, p_challenger: Any, *, sites: Any = None, subgroups: Mapping[str, Any] | None = None,
+                    criteria: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Judge a challenger against the champion on the same stays (rows aligned). ``sites``: a label per row for the worst-site check;
+    ``subgroups``: ``{name: labels per row}`` (sex, race/ethnicity, age band). Returns ``{"passed", "checks": DataFrame, "criteria"}``;
+    a check that cannot be judged (too few events) is reported with ``passed = None`` and does not block."""
+    from omop_etl.model_ablation import compare_model_runs
+    from omop_etl.monitoring import calibration_summary
+    from omop_etl.transport import evaluate_at_capacity
+
+    c = {**DEFAULT_CRITERIA, **dict(criteria or {})}
+    yv = np.asarray(y).astype(int)
+    pa, pb = np.asarray(p_champion, dtype=float), np.asarray(p_challenger, dtype=float)
+    if not (len(yv) == len(pa) == len(pb)):
+        raise ValueError("y, p_champion and p_challenger must have the same length.")
+    ids = np.arange(len(yv))
+    cmp_ = compare_model_runs(pd.DataFrame({"person_id": ids, "pred": pa, "outcome": yv}), pd.DataFrame({"person_id": ids, "pred": pb}),
+                              names=("champion", "challenger"), n_boot=int(c["n_boot"]), seed=int(c["seed"]),
+                              top_fraction=float(c["top_fraction"]))
+    d = cmp_["difference"].set_index("metric")
+    rows: list[dict[str, Any]] = []
+
+    def add(check: str, value: Any, threshold: str, ok: bool | None) -> None:
+        rows.append({"check": check, "value": value, "threshold": threshold, "passed": ok})
+
+    add("AUROC gain, lower 95% bound", float(d.loc["auroc", "delta_lo"]), f"> {c['auroc_delta_lo_min']}",
+        bool(d.loc["auroc", "delta_lo"] > c["auroc_delta_lo_min"]))
+    add("Brier change", float(d.loc["brier", "delta"]), f"<= {c['brier_delta_max']}", bool(d.loc["brier", "delta"] <= c["brier_delta_max"]))
+    cal = calibration_summary(yv, pb, min_events=int(c["min_group_events"]))
+    lo, hi = c["slope_range"]
+    add("Calibration slope", cal["slope"], f"{lo} to {hi}", None if cal["slope"] is None else bool(lo <= cal["slope"] <= hi))
+    lo, hi = c["oe_range"]
+    add("Observed / expected", cal["oe_ratio"], f"{lo} to {hi}", None if cal["oe_ratio"] is None else bool(lo <= cal["oe_ratio"] <= hi))
+    tf = float(c["top_fraction"])
+    sa, sb = evaluate_at_capacity(yv, pa, tf)["sensitivity"], evaluate_at_capacity(yv, pb, tf)["sensitivity"]
+    add(f"Sensitivity change, top {tf:.0%} flagged", float(sb - sa), f">= {c['sensitivity_delta_min']}", bool(sb - sa >= c["sensitivity_delta_min"]))
+
+    def worst(labels: Any, name: str, limit: float) -> None:
+        lab = np.asarray(labels)
+        if len(lab) != len(yv):
+            raise ValueError(f"{name}: one label per row.")
+        drops = {}
+        for g in pd.unique(lab):
+            m = lab == g
+            if _enough(yv[m], int(c["min_group_events"])):
+                drops[str(g)] = _auroc(yv[m], pa[m]) - _auroc(yv[m], pb[m])
+        if not drops:
+            add(f"Worst {name}: AUROC drop", None, f"<= {limit}", None)
+            return
+        g = max(drops, key=drops.get)
+        add(f"Worst {name}: AUROC drop ({g})", float(drops[g]), f"<= {limit}", bool(drops[g] <= limit))
+
+    if sites is not None:
+        worst(sites, "site", float(c["site_auroc_drop_max"]))
+    for name, labels in (subgroups or {}).items():
+        worst(labels, f"{name} group", float(c["subgroup_auroc_drop_max"]))
+    checks = pd.DataFrame(rows)
+    judged = checks["passed"].dropna()
+    return {"passed": bool(len(judged) and judged.all()), "checks": checks, "criteria": {k: v for k, v in c.items()},
+            "n": cmp_["n"]}
+
+
+def promote(root: str | Path, model_id: str, *, by: str, reason: str, evidence: Mapping[str, Any] | None = None,
+            force: bool = False) -> dict[str, Any]:
+    """Make ``model_id`` the champion. Needs ``evidence`` from :func:`check_promotion` with ``passed`` true, unless ``force=True``
+    (the reason is then required and the override is logged). The first champion of an empty registry needs no evidence."""
+    root = Path(root)
+    reg = load_registry(root)
+    if model_id not in reg["models"]:
+        raise RegistryError(f"{model_id!r} is not registered.")
+    if reg["models"][model_id]["status"] == "champion":
+        raise RegistryError(f"{model_id!r} is already the champion.")
+    first = reg.get("champion") is None
+    passed = bool(evidence and evidence.get("passed"))
+    if not (first or passed or force):
+        raise RegistryError("promotion needs a passing check_promotion() result (or force=True with a reason).")
+    if force and not reason.strip():
+        raise RegistryError("force=True needs a reason.")
+    _verify_one(root, model_id, reg["models"][model_id])
+    old = reg.get("champion")
+    if old:
+        reg["models"][old]["status"] = "retired"
+    reg["models"][model_id]["status"] = "champion"
+    reg["champion"] = model_id
+    checks = evidence.get("checks") if evidence else None
+    summary = checks.to_dict(orient="records") if isinstance(checks, pd.DataFrame) else checks
+    _event(reg, "promote", model_id, by, reason, previous=old, forced=bool(force and not passed and not first), evidence=summary)
+    _save(root, reg)
+    return reg
+
+
+def rollback(root: str | Path, *, by: str, reason: str) -> dict[str, Any]:
+    """Restore the champion before the current one (from the event log); the current one becomes ``retired``."""
+    root = Path(root)
+    reg = load_registry(root)
+    cur = reg.get("champion")
+    prev = next((e.get("previous") for e in reversed(reg["events"]) if e["action"] in ("promote", "rollback") and e["model"] == cur), None)
+    if not cur or not prev:
+        raise RegistryError("no earlier champion to roll back to.")
+    _verify_one(root, prev, reg["models"][prev])
+    reg["models"][cur]["status"] = "retired"
+    reg["models"][prev]["status"] = "champion"
+    reg["champion"] = prev
+    _event(reg, "rollback", prev, by, reason, previous=cur)
+    _save(root, reg)
+    return reg
+
+
+def _verify_one(root: Path, model_id: str, rec: Mapping[str, Any]) -> None:
+    from omop_etl.model_bundle import load_model_bundle
+
+    d = root / rec["path"]
+    load_model_bundle(d)
+    if _file_sha(d / "manifest.json") != rec["manifest_sha256"]:
+        raise RegistryError(f"{model_id}: manifest.json changed after registration.")
+
+
+def verify(root: str | Path) -> pd.DataFrame:
+    """Re-check every registered bundle (hashes, manifest unchanged). One row per model: ok / error."""
+    root = Path(root)
+    reg = load_registry(root)
+    rows = []
+    for k, rec in reg["models"].items():
+        try:
+            _verify_one(root, k, rec)
+            rows.append({"model": k, "status": rec["status"], "ok": True, "error": ""})
+        except Exception as exc:  # noqa: BLE001 - report every model
+            rows.append({"model": k, "status": rec["status"], "ok": False, "error": str(exc)})
+    return pd.DataFrame(rows, columns=["model", "status", "ok", "error"])
