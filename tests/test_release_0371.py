@@ -65,6 +65,19 @@ def test_privacy_scan_excuses_only_the_allowed_passages(tmp_path):
     assert {h[0] for h in hits} == {"Study_Other.qmd", "Study_Other.docx"}
 
 
+def test_xml_entities_in_an_allowed_passage_do_not_withhold_the_document(tmp_path):
+    # Kyle, PR 117: an affiliation with "&" is "&amp;" in word/document.xml (quotes "&quot;" / "&apos;"); the passage must still
+    # be taken out of both the XML part and the document text
+    affil = f"Section of Endocrinology, Diabetes & Metabolism, School of Medicine at {NAME}"
+    irb = f"The \"{NAME}\" review board's approval covers this study under a waiver of consent."
+    escaped = (affil + "\n" + irb).replace("&", "&amp;").replace('"', "&quot;").replace("'", "&apos;")
+    docx = _docx(tmp_path / "Study_Manuscript.docx", escaped)
+    assert scan_files([docx], [NAME], allowed_passages=[affil, irb])[0] == []
+    # the name outside the passages is still found
+    bad = _docx(tmp_path / "Study_Other.docx", f"{affil}\nSite A is {NAME}".replace("&", "&amp;"))
+    assert {h[0] for h in scan_files([bad], [NAME], allowed_passages=[affil])[0]} == {"Study_Other.docx"}
+
+
 def test_a_short_passage_never_excuses_the_name(tmp_path):
     f = tmp_path / "x.md"
     f.write_text(f"Site A ({NAME})\n", encoding="utf-8")
@@ -113,6 +126,9 @@ def test_gate_needs_the_feature_list_from_0371():
     # a record from 0.37.0 (C370) has no list and is not asked for one
     old = _record(environment={"omop-duck-db": "0.37.0"}, document={"missing": [], "text_missing": [], "cites_omop_duck_db": "0.37.0"})
     assert name not in {c["check"] for c in run_record_checks(old)}
+    # an expected list passed for such a record runs the check and fails it, never a silent pass (Kyle, PR 117)
+    by = {c["check"]: c for c in run_record_checks(old, expected_features=["fake_feature"])}
+    assert name in by and not by[name]["ok"]
 
 
 def test_run_writes_bmi_by_age_and_the_feature_list(tmp_path, monkeypatch):

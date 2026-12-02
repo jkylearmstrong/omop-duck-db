@@ -593,7 +593,9 @@ def run_record_checks(run_json: str | Path | dict, *, final: bool = False, min_b
     env = (r.get("environment") or {}).get("omop-duck-db")
     add("run: cites the version that ran", bool(env) and env == doc.get("cites_omop_duck_db"), f"ran {env}, cites {doc.get('cites_omop_duck_db')}")
     feats = r.get("model_features")
-    if feats is not None or _version(env) >= (0, 37, 1):  # recorded since 0.37.1; a record from an earlier release has no list
+    # recorded since 0.37.1; a record from an earlier release has no list, unless an expected list was passed: then the check
+    # always runs and an old record fails it, never a silent pass (Kyle, PR 117)
+    if feats is not None or expected_features is not None or _version(env) >= (0, 37, 1):
         bad = model_feature_problems(feats or [], r.get("decisions") or {}, expected=expected_features)
         add("run: model features recorded and follow the decisions", bool(feats) and not bad, "; ".join(bad) or "no model_features list")
     if final:

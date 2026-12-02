@@ -12,6 +12,7 @@ per-site counts can identify a site whatever its letter; this check does not loo
 """
 from __future__ import annotations
 
+import html
 import re
 import zipfile
 from pathlib import Path
@@ -56,7 +57,8 @@ def _xml_text(xml: str) -> str:
     """Element text and attribute values of an XML part, without tag names: a name split across Word runs in the markup is
     one string here, and the allowed passages can be taken out of it. Nothing a tag name holds is a site name."""
     attrs = " ".join(re.findall(r'="([^"]*)"', xml))
-    return re.sub(r"<[^>]+>", "", re.sub(r"</w:p>|</a:p>|<w:br/>|<w:tab/>", "\n", xml)) + "\n" + attrs
+    # entities decoded (Kyle, PR 117): "Diabetes &amp; Metabolism" in the XML is "Diabetes & Metabolism" in the allowed passage
+    return html.unescape(re.sub(r"<[^>]+>", "", re.sub(r"</w:p>|</a:p>|<w:br/>|<w:tab/>", "\n", xml)) + "\n" + attrs)
 
 
 def docx_text(path: str | Path) -> str:
@@ -68,7 +70,7 @@ def docx_text(path: str | Path) -> str:
                 continue
             xml = z.read(part).decode("utf-8", errors="ignore")
             xml = re.sub(r"</w:p>|</a:p>|<w:br/>|<w:tab/>", "\n", xml)
-            parts.append(re.sub(r"<[^>]+>", "", xml))
+            parts.append(html.unescape(re.sub(r"<[^>]+>", "", xml)))  # &amp; -> &, as the reader sees it (Kyle, PR 117)
     return "\n".join(parts)
 
 
