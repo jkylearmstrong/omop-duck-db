@@ -12,6 +12,7 @@ per-site counts can identify a site whatever its letter; this check does not loo
 """
 from __future__ import annotations
 
+import html
 import re
 import zipfile
 from pathlib import Path
@@ -19,6 +20,7 @@ from typing import Iterable, Sequence
 
 __all__ = ["TEXT_SUFFIXES", "ZIP_SUFFIXES", "read_names_file", "scan", "scan_files", "docx_text", "pdf_text", "png_text"]
 
+MIN_PASSAGE_WORDS = 6  # shortest allowed passage (see _passages)
 TEXT_SUFFIXES = {".csv", ".bib", ".tsv", ".json", ".md", ".txt", ".html", ".htm", ".log", ".yaml", ".yml", ".sql", ".py", ".r", ".qmd", ".rmd", ".xml", ".typ"}
 ZIP_SUFFIXES = {".xlsx", ".xlsm", ".docx", ".pptx", ".zip"}
 
@@ -32,8 +34,31 @@ def _pattern(names: Iterable[str]) -> list[re.Pattern]:
     return [re.compile(r"(?<![A-Za-z0-9])" + re.escape(n.strip()) + r"(?![A-Za-z0-9])", re.IGNORECASE) for n in names if n.strip()]
 
 
-def _hits(text: str, pats: Sequence[re.Pattern]) -> list[int]:
+def _hits(text: str, pats: Sequence[re.Pattern], allowed: Sequence[re.Pattern] = ()) -> list[int]:
+    for a in allowed:  # passages the study team may print (the review-board statement, affiliations) are taken out first
+        text = a.sub(" ", text)
     return [i + 1 for i, p in enumerate(pats) if p.search(text)]
+
+
+def _passages(passages: Iterable[str]) -> list[re.Pattern]:
+    """One pattern per allowed passage, matching its words in order across any line breaks, spaces or punctuation between them
+    (PDF text breaks lines inside a sentence). A passage with a hyphenated line break no longer matches, so the name is reported:
+    the scan fails closed. A passage of fewer than :data:`MIN_PASSAGE_WORDS` words is ignored: an affiliation that is only an
+    institution's name would otherwise excuse that name everywhere (in "Site A (name)" too)."""
+    out = []
+    for t in passages:
+        words = re.findall(r"\w+", str(t or ""))
+        if len(words) >= MIN_PASSAGE_WORDS:
+            out.append(re.compile(r"(?<!\w)" + r"\W*".join(map(re.escape, words)) + r"(?!\w)", re.IGNORECASE))
+    return out
+
+
+def _xml_text(xml: str) -> str:
+    """Element text and attribute values of an XML part, without tag names: a name split across Word runs in the markup is
+    one string here, and the allowed passages can be taken out of it. Nothing a tag name holds is a site name."""
+    attrs = " ".join(re.findall(r'="([^"]*)"', xml))
+    # entities decoded (Kyle, PR 117): "Diabetes &amp; Metabolism" in the XML is "Diabetes & Metabolism" in the allowed passage
+    return html.unescape(re.sub(r"<[^>]+>", "", re.sub(r"</w:p>|</a:p>|<w:br/>|<w:tab/>", "\n", xml)) + "\n" + attrs)
 
 
 def docx_text(path: str | Path) -> str:
@@ -45,7 +70,7 @@ def docx_text(path: str | Path) -> str:
                 continue
             xml = z.read(part).decode("utf-8", errors="ignore")
             xml = re.sub(r"</w:p>|</a:p>|<w:br/>|<w:tab/>", "\n", xml)
-            parts.append(re.sub(r"<[^>]+>", "", xml))
+            parts.append(html.unescape(re.sub(r"<[^>]+>", "", xml)))  # &amp; -> &, as the reader sees it (Kyle, PR 117)
     return "\n".join(parts)
 
 
@@ -137,21 +162,25 @@ def _scan_parquet(path: Path, pats: Sequence[re.Pattern]) -> list[tuple[int, str
     return out
 
 
-def _scan_one(p: Path, rel: str, pats: Sequence[re.Pattern]) -> tuple[list[tuple[str, int, str]], str | None]:
-    """Hits in one file's content, and the reason it was not scanned (None when it was)."""
+def _scan_one(p: Path, rel: str, pats: Sequence[re.Pattern], allowed: Sequence[re.Pattern] = ()) -> tuple[list[tuple[str, int, str]], str | None]:
+    """Hits in one file's content, and the reason it was not scanned (None when it was). ``allowed`` (patterns from
+    :func:`_passages`) are taken out of text, Markdown, PDF and Word text before the names are searched."""
     hits: list[tuple[str, int, str]] = []
     suf = p.suffix.lower()
     try:
         if suf in TEXT_SUFFIXES:
-            hits += [(rel, i, "content") for i in _hits(p.read_text(encoding="utf-8", errors="ignore"), pats)]
+            hits += [(rel, i, "content") for i in _hits(p.read_text(encoding="utf-8", errors="ignore"), pats, allowed)]
         elif suf in ZIP_SUFFIXES:
             with zipfile.ZipFile(p) as z:
                 for part in z.namelist():
-                    hits += [(rel, i, f"part {part}") for i in _hits(part + "\n" + _part_text(part, z.read(part)), pats)]
+                    txt = _part_text(part, z.read(part))
+                    if allowed and part.lower().endswith((".xml", ".rels")):
+                        txt = _xml_text(txt)
+                    hits += [(rel, i, f"part {part}") for i in _hits(part + "\n" + txt, pats, allowed)]
             if suf == ".docx":
-                hits += [(rel, i, "document text") for i in _hits(docx_text(p), pats)]
+                hits += [(rel, i, "document text") for i in _hits(docx_text(p), pats, allowed)]
         elif suf == ".pdf":
-            hits += [(rel, i, "PDF text or metadata") for i in _hits(pdf_text(p), pats)]
+            hits += [(rel, i, "PDF text or metadata") for i in _hits(pdf_text(p), pats, allowed)]
         elif suf == ".png":  # the text chunks are scanned; the pixels cannot be, so the file is still listed as not scanned
             hits += [(rel, i, "PNG text chunk") for i in _hits(png_text(p.read_bytes()), pats)]
             return hits, rel
@@ -166,9 +195,14 @@ def _scan_one(p: Path, rel: str, pats: Sequence[re.Pattern]) -> tuple[list[tuple
     return hits, None
 
 
-def scan_files(files: Iterable[str | Path], names: Sequence[str], root: str | Path | None = None) -> tuple[list[tuple[str, int, str]], list[str]]:
-    """Like :func:`scan` for a list of files: ``(hits, skipped)``, paths shown relative to ``root`` (default: file name only)."""
+def scan_files(files: Iterable[str | Path], names: Sequence[str], root: str | Path | None = None,
+               allowed_passages: Sequence[str] = ()) -> tuple[list[tuple[str, int, str]], list[str]]:
+    """Like :func:`scan` for a list of files: ``(hits, skipped)``, paths shown relative to ``root`` (default: file name only).
+    ``allowed_passages``: text the study team chose to print, such as the review-board statement and author affiliations (Dr. Rubin,
+    2026-11-18: an institution may be named there, never tied to a site letter or a count). Each passage is taken out of the file's
+    text before the names are searched, so a name anywhere else is still a hit. File names are never excused."""
     pats = _pattern(names)
+    allowed = _passages(allowed_passages)
     hits, skipped = [], []
     for f in files:
         p = Path(f)
@@ -176,7 +210,7 @@ def scan_files(files: Iterable[str | Path], names: Sequence[str], root: str | Pa
         hits += [(rel, i, "file or folder name") for i in _hits(rel, pats)]
         if not p.is_file():
             continue
-        h, s = _scan_one(p, rel, pats)
+        h, s = _scan_one(p, rel, pats, allowed)
         hits += h
         if s is not None:
             skipped.append(s)

@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 import pandas as pd
 
@@ -527,11 +527,54 @@ def docx_checks(docx: str | Path, *, title: str = TITLE, params: dict | None = N
     return out
 
 
-def run_record_checks(run_json: str | Path | dict, *, final: bool = False, min_bootstraps: int = 1000) -> list[dict[str, Any]]:
+def _version(v: Any) -> tuple[int, ...]:
+    m = re.match(r"(\d+)\.(\d+)\.(\d+)", str(v or ""))
+    return tuple(int(x) for x in m.groups()) if m else (0, 0, 0)
+
+
+def model_feature_problems(features: Sequence[str], decisions: Mapping[str, Any], *, expected: Sequence[str] | None = None) -> list[str]:
+    """What is wrong with a run's model columns (``model_features`` in the run record, 0.37.1): a raw OMOP concept id, an acute lab
+    the decisions dropped, a ``lab_*_last`` column next to the value it replaced, both prior inpatient counts, a repeated name, and,
+    when ``expected`` is given (a reviewed list for the release), every name missing from or added to it. Kyle, after C370 (96
+    features where 97 were expected): a count that moves must be explained by name, or the run fails."""
+    from omop_etl.study_report import MODEL_DUPLICATES
+    from omop_etl.study_run import ACUTE_LABS
+
+    f = [str(x) for x in features]
+    out = []
+    if len(set(f)) != len(f):
+        out.append("repeated: " + ", ".join(sorted({x for x in f if f.count(x) > 1})))
+    ids = [x for x in f if x.endswith("_concept_id")]
+    if ids:
+        out.append("raw concept ids: " + ", ".join(ids))
+    if decisions.get("acute_labs") == "drop":
+        acute = [x for x in f if any(x == a or x.startswith(a + "_") for a in ACUTE_LABS)]
+        if acute:
+            out.append("acute labs the decisions dropped: " + ", ".join(acute))
+    if decisions.get("last_lab_values") in ("only", "drop"):
+        last = [x for x in f if re.fullmatch(r"lab_.+_last", x)]
+        if last:
+            out.append("last-value columns next to the lab values: " + ", ".join(last))
+    both = [f"{a} and {b}" for a, b in MODEL_DUPLICATES.items() if a in f and b in f]
+    if both:
+        out.append("both duplicate counts: " + ", ".join(both))
+    if expected is not None:
+        exp = [str(x) for x in expected]
+        miss, extra = [x for x in exp if x not in f], [x for x in f if x not in exp]
+        if miss:
+            out.append(f"missing from the expected list ({len(miss)}): " + ", ".join(miss))
+        if extra:
+            out.append(f"not in the expected list ({len(extra)}): " + ", ".join(extra))
+    return out
+
+
+def run_record_checks(run_json: str | Path | dict, *, final: bool = False, min_bootstraps: int = 1000,
+                      expected_features: Sequence[str] | None = None) -> list[dict[str, Any]]:
     """Checks of ``<prefix>_run.json`` before the outputs leave the site: the cohort was drawn inside OMOP (no saved stay list); the
     privacy scan ran and found nothing; no unexpected data-check finding; the document lacks no format and no value; the
-    manuscript cites the omop-duck-db version that ran. ``final=True`` (the submission run) also needs at least ``min_bootstraps``
-    bootstrap replicates and an observation-period cap."""
+    manuscript cites the omop-duck-db version that ran; the model columns follow the decisions (:func:`model_feature_problems`, for
+    a record written by 0.37.1 or later, or any record with ``model_features``). ``final=True`` (the submission run) also needs at
+    least ``min_bootstraps`` bootstrap replicates and an observation-period cap."""
     import json
 
     r = run_json if isinstance(run_json, dict) else json.loads(Path(run_json).read_text(encoding="utf-8"))
@@ -549,6 +592,12 @@ def run_record_checks(run_json: str | Path | dict, *, final: bool = False, min_b
         f"missing = {doc.get('missing')}, text_missing = {doc.get('text_missing')}, withheld = {doc.get('withheld', False)}")
     env = (r.get("environment") or {}).get("omop-duck-db")
     add("run: cites the version that ran", bool(env) and env == doc.get("cites_omop_duck_db"), f"ran {env}, cites {doc.get('cites_omop_duck_db')}")
+    feats = r.get("model_features")
+    # recorded since 0.37.1; a record from an earlier release has no list, unless an expected list was passed: then the check
+    # always runs and an old record fails it, never a silent pass (Kyle, PR 117)
+    if feats is not None or expected_features is not None or _version(env) >= (0, 37, 1):
+        bad = model_feature_problems(feats or [], r.get("decisions") or {}, expected=expected_features)
+        add("run: model features recorded and follow the decisions", bool(feats) and not bad, "; ".join(bad) or "no model_features list")
     if final:
         add("run: final bootstraps", (r.get("bootstraps") or 0) >= min_bootstraps, f"{r.get('bootstraps')} < {min_bootstraps}")
         add("run: final observation-period cap", bool((r.get("observation_period_cap") or {}).get("cap")), "no cap")
@@ -582,7 +631,7 @@ def _footer_collisions(pdf: str | Path, gap: float) -> list[int]:
 
 def release_checks(pdf: str | Path, workbook: str | Path | None = None, *, docx: str | Path | None = None,
                    run_json: str | Path | None = None, final: bool = False, params: dict | None = None,
-                   names: Sequence[str] = ()) -> list[dict[str, Any]]:
+                   names: Sequence[str] = (), expected_features: Sequence[str] | None = None) -> list[dict[str, Any]]:
     """Every check that applies to the files given: :func:`final_draft_checks` on the PDF; with the workbook, :func:`workbook_checks`
     and :func:`pdf_workbook_checks`; with the Word file, :func:`docx_checks`; with the run record, :func:`run_record_checks`
     (``final`` for the submission run)."""
@@ -592,7 +641,7 @@ def release_checks(pdf: str | Path, workbook: str | Path | None = None, *, docx:
     if docx:
         res += docx_checks(docx, params=params, names=names)
     if run_json:
-        res += run_record_checks(run_json, final=final)
+        res += run_record_checks(run_json, final=final, expected_features=expected_features)
     if final:
         res.append(review_board_check(pdf))
     return res
@@ -640,11 +689,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--params", help="the --manuscript-params file (JSON or YAML: authors, review-board statement) the Word file must carry")
     ap.add_argument("--names", action="append", default=[],
                     help="private names the Word properties must not carry: a text file (one per line) or <prefix>_run_private.json; repeatable")
+    ap.add_argument("--expect-features", help="a reviewed list of the release's model columns (one per line, or a JSON list); the run "
+                    "record's model_features must equal it")
     a = ap.parse_args(list(sys.argv[1:] if argv is None else argv))
     from omop_etl.manuscript_text import load_params
 
     params = load_params(a.params) if a.params else None
-    res = release_checks(a.pdf, a.workbook, docx=a.docx, run_json=a.run_json, final=a.final, params=params, names=_names(a.names))
+    expected = None
+    if a.expect_features:
+        import json
+
+        txt = Path(a.expect_features).read_text(encoding="utf-8")
+        expected = json.loads(txt) if a.expect_features.lower().endswith(".json") else [x.strip() for x in txt.splitlines() if x.strip() and not x.startswith("#")]
+    res = release_checks(a.pdf, a.workbook, docx=a.docx, run_json=a.run_json, final=a.final, params=params, names=_names(a.names),
+                         expected_features=expected)
     for r in res:
         print(f"{'PASS' if r['ok'] else 'FAIL'}  {r['check']}" + (f"  ({r['detail']})" if r["detail"] and not r["ok"] else ""))
     print(f"{sum(r['ok'] for r in res)} of {len(res)} checks passed")
