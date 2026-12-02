@@ -1,3 +1,7 @@
+# omopduckdb (development)
+
+- **torch pinned** (deep-model groundwork): `config/reference_env.json` records torch 2.15.0 (the CPU wheel the v0.37.3 release image installed) and, under a new `dgx` block, the NGC 25.01 build (2.6.0). The Docker image and the live-db CI job install `torch==2.15.0` instead of `torch>=2.0`. `scripts/check_env.py` probes torch, treats it as optional (a site without the `[deep]` extra still passes) and takes `--dgx` to compare the DGX image against the NGC build; `dgx-build.yml` passes it.
+
 # omopduckdb 0.37.3
 
 Opt-in frozen model benchmark (2026-12-02), the first step of the deep-model and champion-challenger work. No default, model, cohort, feature, table or manuscript-text change (template stays v0.37.1), so a run on 0.37.3 must reproduce C372 on every printed value.
