@@ -15,6 +15,7 @@ import re
 import warnings
 import duckdb
 from omop_etl.paths import sanitize_sql_path, sql_path_literal
+from omop_etl._duckdb_compat import fetchone
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -222,7 +223,7 @@ def _audit_source_dates(con, source_name: str, cdm_table: str, view_name: str, i
 
     undated_cond = f"COALESCE({', '.join(all_exprs)}) IS NULL" if len(all_exprs) > 1 else f"({primary_expr}) IS NULL"
     select_parts.append(f"COUNT(*) FILTER (WHERE {undated_cond}) AS n_drop")
-    row = con.execute(f"SELECT {', '.join(select_parts)} FROM {rel}").fetchone()
+    row = fetchone(con.execute(f"SELECT {', '.join(select_parts)} FROM {rel}"))
     fb_map = {fb_names[i]: int(row[i]) for i in range(len(fb_names))}
     n_fb = sum(fb_map.values())
     n_drop = int(row[-1])
@@ -284,9 +285,9 @@ _CREATE_MACRO_RE = re.compile(r"\bCREATE\s+OR\s+REPLACE\s+MACRO\b", re.IGNORECAS
 
 def _connection_is_read_only(con):
     """True when the connection's current database is attached read-only."""
-    row = con.execute(
+    row = fetchone(con.execute(
         "SELECT readonly FROM duckdb_databases() WHERE database_name = current_database()"
-    ).fetchone()
+    ))
     return bool(row[0]) if row else False
 
 
@@ -365,9 +366,9 @@ def attach_central_vocabulary(con, vocab_db_path, temporary=True):
         "vocabulary", "relationship", "concept_class", "domain", "drug_strength"
     ]
     for tbl in vocab_tables:
-        has_tbl = con.execute(
+        has_tbl = fetchone(con.execute(
             f"SELECT 1 FROM information_schema.tables WHERE table_catalog = 'central_vocab' AND table_name = '{tbl}'"
-        ).fetchone()
+        ))
         if has_tbl:
             if temporary:
                 con.execute(f"CREATE OR REPLACE TEMPORARY VIEW {tbl} AS SELECT * FROM central_vocab.{tbl};")
@@ -391,15 +392,15 @@ def materialize_vocabulary(con, tables=VOCABULARY_TABLES, catalog="central_vocab
     for tbl in tables:
         if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", tbl):
             raise ValueError(f"Invalid table name {tbl!r}.")
-        kind = con.execute(
+        kind = fetchone(con.execute(
             "SELECT table_type FROM information_schema.tables WHERE table_name = ? "
-            "AND table_catalog IN (current_database(), 'temp') AND table_type = 'VIEW'", [tbl]).fetchone()
+            "AND table_catalog IN (current_database(), 'temp') AND table_type = 'VIEW'", [tbl]))
         if kind is None:
             continue
         con.execute(f"CREATE OR REPLACE TABLE {tbl}__mat AS SELECT * FROM {tbl};")
         con.execute(f"DROP VIEW IF EXISTS {tbl};")
         con.execute(f"ALTER TABLE {tbl}__mat RENAME TO {tbl};")
-        done[tbl] = int(con.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0])
+        done[tbl] = int(fetchone(con.execute(f"SELECT COUNT(*) FROM {tbl}"))[0])
     return done
 
 
@@ -818,7 +819,7 @@ def backfill_discharge_status(con, supplemental_csv=None, *, remap=True):
     source value the mapping does not know (it gives 0) leaves a concept already set alone, so a valid concept is never zeroed.
     Returns ``{"visits": n, "source_filled": n, "concept_changed": n}``. The connection must be writable; work on a copy."""
     bad = ", ".join(f"'{x}'" for x in UNINFORMATIVE_DISCHARGE_STATUS)
-    out = {"visits": int(con.execute("SELECT count(*) FROM visit_occurrence").fetchone()[0]), "source_filled": 0, "concept_changed": 0}
+    out = {"visits": int(fetchone(con.execute("SELECT count(*) FROM visit_occurrence"))[0]), "source_filled": 0, "concept_changed": 0}
     if supplemental_csv is not None:
         con.execute(f"""CREATE OR REPLACE TEMP TABLE _supp_dis AS
             SELECT TRIM(CAST(ENCOUNTERID AS VARCHAR)) AS eid, max(UPPER(TRIM(DISCHARGE_STATUS))) AS status
@@ -826,14 +827,14 @@ def backfill_discharge_status(con, supplemental_csv=None, *, remap=True):
             WHERE UPPER(TRIM(coalesce(DISCHARGE_STATUS, ''))) NOT IN ({bad})
             GROUP BY 1 HAVING count(DISTINCT UPPER(TRIM(DISCHARGE_STATUS))) = 1""")
         cond = (f"TRIM(v.visit_source_value) = s.eid AND UPPER(TRIM(coalesce(v.discharged_to_source_value, ''))) IN ({bad})")
-        out["source_filled"] = int(con.execute(f"SELECT count(*) FROM visit_occurrence v JOIN _supp_dis s ON {cond}").fetchone()[0])
+        out["source_filled"] = int(fetchone(con.execute(f"SELECT count(*) FROM visit_occurrence v JOIN _supp_dis s ON {cond}"))[0])
         con.execute(f"UPDATE visit_occurrence v SET discharged_to_source_value = s.status FROM _supp_dis s WHERE {cond}")
         con.execute("DROP TABLE _supp_dis")
     if remap:
         new = discharge_status_case("discharged_to_source_value")
         # a source value the mapping does not know (NULL, NI, a local label) never replaces a concept that is already set
         where = f"coalesce(discharged_to_concept_id, -1) <> {new} AND ({new} <> 0 OR discharged_to_concept_id IS NULL)"
-        out["concept_changed"] = int(con.execute(f"SELECT count(*) FROM visit_occurrence WHERE {where}").fetchone()[0])
+        out["concept_changed"] = int(fetchone(con.execute(f"SELECT count(*) FROM visit_occurrence WHERE {where}"))[0])
         con.execute(f"UPDATE visit_occurrence SET discharged_to_concept_id = {new} WHERE {where}")
     return out
 
@@ -859,8 +860,8 @@ def backfill_drug_concepts(con, *, dry_run: bool = False):
     ``drug_source_concept_id`` when that column is empty. Rows with no target or several are left as they are."""
     nonstd = """SELECT x.drug_concept_id AS src FROM drug_exposure x JOIN concept c ON c.concept_id = x.drug_concept_id
                 WHERE coalesce(x.drug_concept_id, 0) <> 0 AND (c.standard_concept IS DISTINCT FROM 'S' OR c.invalid_reason IS NOT NULL)"""
-    non_standard_before = int(con.execute(f"SELECT count(*) FROM ({nonstd})").fetchone()[0])
-    has_maps_to = con.execute("SELECT 1 FROM concept_relationship WHERE relationship_id = 'Maps to' LIMIT 1").fetchone()
+    non_standard_before = int(fetchone(con.execute(f"SELECT count(*) FROM ({nonstd})"))[0])
+    has_maps_to = fetchone(con.execute("SELECT 1 FROM concept_relationship WHERE relationship_id = 'Maps to' LIMIT 1"))
     if not has_maps_to:  # C16: the remap matched nothing at any site; an empty or site-local concept_relationship must not pass silently
         raise ValueError("backfill_drug_concepts: concept_relationship holds no 'Maps to' rows; attach the central vocabulary "
                          "(attach_central_vocabulary) so that concept and concept_relationship resolve to it.")
@@ -870,7 +871,7 @@ def backfill_drug_concepts(con, *, dry_run: bool = False):
         JOIN concept_relationship cr ON cr.concept_id_1 = s.src AND cr.relationship_id = 'Maps to' AND cr.invalid_reason IS NULL
         JOIN concept t ON t.concept_id = cr.concept_id_2 AND t.standard_concept = 'S' AND t.invalid_reason IS NULL
         GROUP BY 1 HAVING count(DISTINCT cr.concept_id_2) = 1""")
-    by_maps_to = int(con.execute("SELECT count(*) FROM drug_exposure x JOIN _dstd m ON x.drug_concept_id = m.src").fetchone()[0])
+    by_maps_to = int(fetchone(con.execute("SELECT count(*) FROM drug_exposure x JOIN _dstd m ON x.drug_concept_id = m.src"))[0])
     cols = {r[0] for r in con.execute("DESCRIBE drug_exposure").fetchall()}
     if not dry_run:
         if "drug_source_concept_id" in cols:
@@ -900,7 +901,7 @@ def backfill_drug_concepts(con, *, dry_run: bool = False):
         JOIN concept t ON t.concept_id = cand.ing AND t.concept_class_id = 'Ingredient' AND t.vocabulary_id IN ('RxNorm', 'RxNorm Extension')
          AND t.standard_concept = 'S' AND t.invalid_reason IS NULL
         GROUP BY 1 HAVING count(DISTINCT t.concept_id) = 1""")
-    by_ingredient = int(con.execute("SELECT count(*) FROM drug_exposure x JOIN _ding m ON x.drug_concept_id = m.src").fetchone()[0])
+    by_ingredient = int(fetchone(con.execute("SELECT count(*) FROM drug_exposure x JOIN _ding m ON x.drug_concept_id = m.src"))[0])
     if not dry_run:
         if "drug_source_concept_id" in cols:
             con.execute("""UPDATE drug_exposure SET drug_source_concept_id = drug_concept_id FROM _ding m
@@ -908,7 +909,7 @@ def backfill_drug_concepts(con, *, dry_run: bool = False):
         con.execute("UPDATE drug_exposure SET drug_concept_id = m.cid FROM _ding m WHERE drug_exposure.drug_concept_id = m.src")
     con.execute("DROP TABLE _dstd")
     con.execute("DROP TABLE _ding")
-    before = int(con.execute("SELECT count(*) FROM drug_exposure WHERE coalesce(drug_concept_id, 0) = 0").fetchone()[0])
+    before = int(fetchone(con.execute("SELECT count(*) FROM drug_exposure WHERE coalesce(drug_concept_id, 0) = 0"))[0])
     con.execute("""CREATE OR REPLACE TEMP TABLE _dsv AS
         SELECT DISTINCT drug_source_value AS sv, lower(trim(drug_source_value)) AS nm,
                CASE  -- a 10-digit NDC in its 4-4-2, 5-3-2 or 5-4-1 form is padded to the 11-digit 5-4-2 code
@@ -951,14 +952,14 @@ def backfill_drug_concepts(con, *, dry_run: bool = False):
     if not dry_run:
         con.execute("""UPDATE drug_exposure SET drug_concept_id = m.cid FROM _dmap m
                        WHERE drug_exposure.drug_source_value = m.sv AND coalesce(drug_exposure.drug_concept_id, 0) = 0""")
-        non_standard_after = int(con.execute(f"SELECT count(*) FROM ({nonstd})").fetchone()[0])
+        non_standard_after = int(fetchone(con.execute(f"SELECT count(*) FROM ({nonstd})"))[0])
     else:
-        mapped_nonstd = int(con.execute("""
+        mapped_nonstd = int(fetchone(con.execute("""
             SELECT count(*) FROM drug_exposure x JOIN _dmap m ON x.drug_source_value = m.sv
             LEFT JOIN concept c ON c.concept_id = m.cid
             WHERE coalesce(x.drug_concept_id, 0) = 0
               AND coalesce(m.cid, 0) <> 0
-              AND (c.standard_concept IS DISTINCT FROM 'S' OR c.invalid_reason IS NOT NULL)""").fetchone()[0])
+              AND (c.standard_concept IS DISTINCT FROM 'S' OR c.invalid_reason IS NOT NULL)"""))[0])
         non_standard_after = max(0, non_standard_before - by_maps_to - by_ingredient) + mapped_nonstd
     con.execute("DROP TABLE _dsv")
     con.execute("DROP TABLE _dmap")
@@ -985,7 +986,7 @@ def backfill_condition_concepts(con, *, add_rows=True, dry_run: bool = False):
 
     Returns ``{"non_standard_before": n, "by_maps_to": n, "rows_added": n, "other_domain": n, "no_target": n,
     "non_standard_after": n}`` (row counts). Raises ``ValueError`` when ``concept_relationship`` has no 'Maps to' row."""
-    if not con.execute("SELECT 1 FROM concept_relationship WHERE relationship_id = 'Maps to' LIMIT 1").fetchone():
+    if not fetchone(con.execute("SELECT 1 FROM concept_relationship WHERE relationship_id = 'Maps to' LIMIT 1")):
         raise ValueError("backfill_condition_concepts: concept_relationship holds no 'Maps to' rows; attach the central vocabulary "
                          "(attach_central_vocabulary) so that concept and concept_relationship resolve to it.")
     cols = {r[0].lower() for r in con.execute("DESCRIBE condition_occurrence").fetchall()}
@@ -1001,7 +1002,7 @@ def backfill_condition_concepts(con, *, add_rows=True, dry_run: bool = False):
                replace(upper(trim({sv})), '.', '') AS k, CAST(x.condition_start_date AS DATE) AS d
         FROM condition_occurrence x LEFT JOIN concept c ON c.concept_id = x.condition_concept_id
         WHERE {bad}""")
-    before = int(con.execute("SELECT count(*) FROM _cbf_rows").fetchone()[0])
+    before = int(fetchone(con.execute("SELECT count(*) FROM _cbf_rows"))[0])
     out = {"non_standard_before": before, "by_maps_to": 0, "rows_added": 0, "other_domain": 0, "no_target": 0, "non_standard_after": before}
     if not before:
         con.execute("DROP TABLE _cbf_rows")
@@ -1031,11 +1032,11 @@ def backfill_condition_concepts(con, *, add_rows=True, dry_run: bool = False):
         JOIN concept t ON t.concept_id = cand.tgt AND t.standard_concept = 'S' AND t.invalid_reason IS NULL""")
     con.execute("""CREATE OR REPLACE TEMP TABLE _cbf_map AS
         SELECT src, list(tgt ORDER BY tgt) AS tgts FROM (SELECT DISTINCT src, tgt FROM _cbf_targets WHERE in_domain) GROUP BY src""")
-    out["other_domain"] = int(con.execute("""SELECT count(*) FROM _cbf_rows r WHERE r.src IN (SELECT src FROM _cbf_targets)
-                                             AND r.src NOT IN (SELECT src FROM _cbf_map)""").fetchone()[0])
-    out["no_target"] = int(con.execute("SELECT count(*) FROM _cbf_rows r WHERE r.src IS NULL OR r.src NOT IN (SELECT src FROM _cbf_targets)").fetchone()[0])
+    out["other_domain"] = int(fetchone(con.execute("""SELECT count(*) FROM _cbf_rows r WHERE r.src IN (SELECT src FROM _cbf_targets)
+                                             AND r.src NOT IN (SELECT src FROM _cbf_map)"""))[0])
+    out["no_target"] = int(fetchone(con.execute("SELECT count(*) FROM _cbf_rows r WHERE r.src IS NULL OR r.src NOT IN (SELECT src FROM _cbf_targets)"))[0])
     if add_rows:
-        n_extra = int(con.execute("SELECT coalesce(sum(len(m.tgts) - 1), 0) FROM _cbf_rows r JOIN _cbf_map m USING (src)").fetchone()[0])
+        n_extra = int(fetchone(con.execute("SELECT coalesce(sum(len(m.tgts) - 1), 0) FROM _cbf_rows r JOIN _cbf_map m USING (src)"))[0])
         if n_extra:
             if not dry_run:
                 names = [r[0] for r in con.execute("DESCRIBE condition_occurrence").fetchall()]
@@ -1048,7 +1049,7 @@ def backfill_condition_concepts(con, *, add_rows=True, dry_run: bool = False):
                     SELECT {sel} FROM condition_occurrence x
                     JOIN (SELECT r.rid, r.src, unnest(m.tgts[2:]) AS tgt FROM _cbf_rows r JOIN _cbf_map m USING (src)) e ON e.rid = x.rowid""")
             out["rows_added"] = n_extra
-    out["by_maps_to"] = int(con.execute("SELECT count(*) FROM _cbf_rows r JOIN _cbf_map m USING (src)").fetchone()[0])
+    out["by_maps_to"] = int(fetchone(con.execute("SELECT count(*) FROM _cbf_rows r JOIN _cbf_map m USING (src)"))[0])
     if not dry_run:
         # one UPDATE: DuckDB rewrites a row whose indexed column changes as delete + insert, which gives it a new rowid, so a second
         # UPDATE keyed on the saved rowid would miss it (review of PR 107)
@@ -1056,8 +1057,8 @@ def backfill_condition_concepts(con, *, add_rows=True, dry_run: bool = False):
                    if "condition_source_concept_id" in cols else "")
         con.execute(f"""UPDATE condition_occurrence SET condition_concept_id = m.tgts[1]{src_set} FROM _cbf_rows r JOIN _cbf_map m USING (src)
                        WHERE condition_occurrence.rowid = r.rid""")
-        out["non_standard_after"] = int(con.execute(f"""SELECT count(*) FROM condition_occurrence x
-            LEFT JOIN concept c ON c.concept_id = x.condition_concept_id WHERE {bad}""").fetchone()[0])
+        out["non_standard_after"] = int(fetchone(con.execute(f"""SELECT count(*) FROM condition_occurrence x
+            LEFT JOIN concept c ON c.concept_id = x.condition_concept_id WHERE {bad}"""))[0])
     else:
         out["non_standard_after"] = max(0, before - out["by_maps_to"])
     for t in ("_cbf_rows", "_cbf_codes", "_cbf_targets", "_cbf_map"):
@@ -1080,9 +1081,9 @@ def _insert_mapped_cols(con, table_name: str, col_exprs: dict[str, str], from_wh
             select_exprs.append("0")
         else:
             select_exprs.append("NULL")
-    before = int(con.execute(f"SELECT count(*) FROM {table_name}").fetchone()[0])
+    before = int(fetchone(con.execute(f"SELECT count(*) FROM {table_name}"))[0])
     con.execute(f"INSERT INTO {table_name} ({', '.join(col_names)}) SELECT {', '.join(select_exprs)} {from_where_sql}")
-    return int(con.execute(f"SELECT count(*) FROM {table_name}").fetchone()[0]) - before
+    return int(fetchone(con.execute(f"SELECT count(*) FROM {table_name}"))[0]) - before
 
 
 def backfill_vital_tobacco(con, vital_path, *, dry_run: bool = False, crosswalk=None) -> dict:
@@ -1167,14 +1168,14 @@ def backfill_vital_tobacco(con, vital_path, *, dry_run: bool = False, crosswalk=
                   AND {pid_sql} IS NOT NULL AND {dt_sql} IS NOT NULL
                 {dedup}""")
 
-            n_cand = int(con.execute("SELECT count(*) FROM _bvt_cand").fetchone()[0])
+            n_cand = int(fetchone(con.execute("SELECT count(*) FROM _bvt_cand"))[0])
             con.execute(f"""CREATE OR REPLACE TEMP TABLE _bvt_new AS
                 SELECT c.* FROM _bvt_cand c
                 WHERE NOT EXISTS (
                     SELECT 1 FROM observation o
                     WHERE o.person_id = c.pid AND o.observation_concept_id = {CONCEPT_TOBACCO_SMOKING_STATUS}
                       AND o.observation_date = c.dt AND o.value_as_concept_id = c.vcid)""")
-            n_new = int(con.execute("SELECT count(*) FROM _bvt_new").fetchone()[0])
+            n_new = int(fetchone(con.execute("SELECT count(*) FROM _bvt_new"))[0])
             inserted = 0
             if n_new and not dry_run:
                 inserted = _insert_mapped_cols(
@@ -1311,7 +1312,7 @@ def backfill_med_admin(con, med_admin_path, *, dry_run: bool = False, crosswalk=
     from pathlib import Path
     from omop_etl.lab_text import _date_sql, _hhmm_sql, _open_raw_relation, _resolve_col
 
-    if not con.execute("SELECT 1 FROM concept_relationship WHERE relationship_id = 'Maps to' LIMIT 1").fetchone():
+    if not fetchone(con.execute("SELECT 1 FROM concept_relationship WHERE relationship_id = 'Maps to' LIMIT 1")):
         raise ValueError("backfill_med_admin: concept_relationship holds no 'Maps to' rows; attach the central vocabulary first.")
 
     out = {"source_rows": 0, "drug_exposure": 0, "device_exposure": 0, "procedure_occurrence": 0,
@@ -1329,7 +1330,7 @@ def backfill_med_admin(con, med_admin_path, *, dry_run: bool = False, crosswalk=
             if _tbl in tables_lower:
                 _tcols = {r[0].lower() for r in con.execute(f"DESCRIBE {_tbl}").fetchall()}
                 if _tcol in _tcols:
-                    existing += int(con.execute(f"SELECT count(*) FROM {_tbl} WHERE {_tcol} = {TYPE_CONCEPT_MED_ADMIN}").fetchone()[0])
+                    existing += int(fetchone(con.execute(f"SELECT count(*) FROM {_tbl} WHERE {_tcol} = {TYPE_CONCEPT_MED_ADMIN}"))[0])
                     if existing > 0:
                         out["already_loaded"] = True
                         return out
@@ -1433,7 +1434,7 @@ def backfill_med_admin(con, med_admin_path, *, dry_run: bool = False, crosswalk=
                 ) sub
                 WHERE pid IS NOT NULL AND sdt IS NOT NULL""")
 
-            out["source_rows"] = int(con.execute("SELECT count(*) FROM _bma_stg").fetchone()[0])
+            out["source_rows"] = int(fetchone(con.execute("SELECT count(*) FROM _bma_stg"))[0])
             if out["source_rows"] == 0:
                 return out
 
@@ -1564,7 +1565,7 @@ def backfill_med_admin(con, med_admin_path, *, dry_run: bool = False, crosswalk=
                 con.execute("UPDATE _bma_resolved SET tcid = CASE WHEN dom = 'Drug' THEN tcid ELSE 0 END, dom = 'Drug'")
 
             dom_counts = dict(con.execute("SELECT dom, count(*) FROM _bma_resolved GROUP BY 1").fetchall())
-            out["unmapped_drug"] = int(con.execute("SELECT count(*) FROM _bma_resolved WHERE dom = 'Drug' AND tcid = 0").fetchone()[0])
+            out["unmapped_drug"] = int(fetchone(con.execute("SELECT count(*) FROM _bma_resolved WHERE dom = 'Drug' AND tcid = 0"))[0])
 
             targets = [
                 ("Drug", "drug_exposure", {
@@ -1652,7 +1653,7 @@ def repair_routed_med_admin_values(con, *, dry_run: bool = False) -> dict:
         if type_col not in cols or "value_as_number" not in cols:
             continue
         cond = f"{type_col} = {TYPE_CONCEPT_MED_ADMIN} AND value_as_number IS NOT NULL"
-        n = int(con.execute(f"SELECT count(*) FROM {tbl} WHERE {cond}").fetchone()[0])
+        n = int(fetchone(con.execute(f"SELECT count(*) FROM {tbl} WHERE {cond}"))[0])
         out[key] = n
         if n and not dry_run:
             if "value_source_value" in cols:
@@ -2224,10 +2225,10 @@ def load_vital(con, source_dir, site_id=None, disambiguate_patids=False, derive_
             where_cond = f"{bmi_col} IS NULL AND {ht_col} > 0 AND {wt_col} > 0"
         if analyte in ranges:
             lo, hi = ranges[analyte]
-            bad = con.execute(f"SELECT COUNT(*) FROM _temp_vital WHERE {where_cond} AND NOT ({val_expr} BETWEEN {float(lo)} AND {float(hi)})").fetchone()[0]
+            bad = fetchone(con.execute(f"SELECT COUNT(*) FROM _temp_vital WHERE {where_cond} AND NOT ({val_expr} BETWEEN {float(lo)} AND {float(hi)})"))[0]
             summary["rows_dropped_implausible"][tag] = int(bad)
             where_cond += f" AND {val_expr} BETWEEN {float(lo)} AND {float(hi)}"
-        before = con.execute("SELECT COUNT(*) FROM measurement").fetchone()[0]
+        before = fetchone(con.execute("SELECT COUNT(*) FROM measurement"))[0]
         run_insert(con, f"MEASUREMENT (from VITAL - {tag})", f"""
             INSERT INTO measurement
             SELECT
@@ -2289,7 +2290,7 @@ def load_vital(con, source_dir, site_id=None, disambiguate_patids=False, derive_
               AND parse_omop_date(src.MEASURE_DATE) IS NOT NULL
             QUALIFY ROW_NUMBER() OVER (PARTITION BY src.VITALID, '{tag}') = 1;
         """)
-        summary["rows_loaded"][tag] = int(con.execute("SELECT COUNT(*) FROM measurement").fetchone()[0]) - int(before)
+        summary["rows_loaded"][tag] = int(fetchone(con.execute("SELECT COUNT(*) FROM measurement"))[0]) - int(before)
     # PCORnet VITAL.SMOKING -> OBSERVATION "Tobacco smoking status" (LOINC 72166-2, concept 43054909) with the
     # matching LOINC answer concept in value_as_concept_id. NI/UN/OT and unrecognized codes carry no status. When SMOKING has no
     # status, VITAL.TOBACCO is used (0.34.1; the legacy study read it): 01 current user -> "smoker, current status unknown",
@@ -2661,12 +2662,12 @@ def load_death(con, source_dir, site_id=None, disambiguate_patids=False):
           AND parse_omop_date(src.DEATH_DATE) IS NOT NULL
         QUALIFY ROW_NUMBER() OVER (PARTITION BY {patid_expr} ORDER BY parse_omop_date(src.DEATH_DATE) DESC) = 1;
     """)
-    d_drop = int(con.execute(f"""
+    d_drop = int(fetchone(con.execute(f"""
         SELECT COUNT(*) FILTER (WHERE max_d IS NULL) FROM (
             SELECT MAX(parse_omop_date(src.DEATH_DATE)) AS max_d
             FROM _temp_death src WHERE src.PATID IS NOT NULL GROUP BY {patid_expr}
         )
-    """).fetchone()[0])
+    """))[0])
     if d_drop:
         print(f"  -> [DEATH] date audit: 0 dated by fallback, {d_drop} dropped (no date)")
     con.execute("DROP VIEW IF EXISTS _temp_death;")
@@ -2694,7 +2695,7 @@ def resolve_max_date(con, max_date=None, min_date="1900-01-02"):
         return None
     if isinstance(max_date, str) and max_date.lower() == "auto":
         lo = _iso_date(min_date, "min_date")
-        row = con.execute(f"""
+        row = fetchone(con.execute(f"""
             SELECT MAX(d) FROM (
                 SELECT MAX(visit_start_date) d FROM visit_occurrence WHERE visit_start_date < CURRENT_DATE AND visit_start_date >= DATE '{lo}'
                 UNION ALL SELECT MAX(visit_end_date) FROM visit_occurrence WHERE visit_end_date < CURRENT_DATE AND visit_end_date >= DATE '{lo}'
@@ -2702,7 +2703,7 @@ def resolve_max_date(con, max_date=None, min_date="1900-01-02"):
                 UNION ALL SELECT MAX(procedure_date) FROM procedure_occurrence WHERE procedure_date < CURRENT_DATE AND procedure_date >= DATE '{lo}'
                 UNION ALL SELECT MAX(drug_exposure_start_date) FROM drug_exposure WHERE drug_exposure_start_date < CURRENT_DATE AND drug_exposure_start_date >= DATE '{lo}'
                 UNION ALL SELECT MAX(measurement_date) FROM measurement WHERE measurement_date < CURRENT_DATE AND measurement_date >= DATE '{lo}'
-            )""").fetchone()[0]
+            )"""))[0]
         return None if row is None else row.isoformat()
     return _iso_date(max_date, "max_date")
 
@@ -2722,9 +2723,9 @@ def cap_observation_period(con, cutoff, dry_run=False, by_end_date=False):
     (most common first, at most 20), for planning a cap before running it. It is filled only with ``dry_run=True`` (empty after a real run, which has already changed them).
     """
     hi = _iso_date(cutoff, "cutoff")
-    short = con.execute(f"""SELECT COUNT(*) FROM observation_period WHERE observation_period_start_date <= DATE '{hi}'
-                            AND observation_period_end_date > DATE '{hi}'""").fetchone()[0]
-    gone = con.execute(f"SELECT COUNT(*) FROM observation_period WHERE observation_period_start_date > DATE '{hi}'").fetchone()[0]
+    short = fetchone(con.execute(f"""SELECT COUNT(*) FROM observation_period WHERE observation_period_start_date <= DATE '{hi}'
+                            AND observation_period_end_date > DATE '{hi}'"""))[0]
+    gone = fetchone(con.execute(f"SELECT COUNT(*) FROM observation_period WHERE observation_period_start_date > DATE '{hi}'"))[0]
     if not dry_run:
         con.execute(f"DELETE FROM observation_period WHERE observation_period_start_date > DATE '{hi}'")
         con.execute(f"""UPDATE observation_period SET observation_period_end_date = DATE '{hi}'
@@ -2778,7 +2779,7 @@ def load_enrollment_spans(con, source_dir, site_id=None, disambiguate_patids=Fal
         SELECT person_id, MIN(s) AS start_date, MAX(e) AS end_date
         FROM grouped GROUP BY person_id, span_id;
     """)
-    n = con.execute("SELECT COUNT(*) FROM _enrollment_spans").fetchone()[0]
+    n = fetchone(con.execute("SELECT COUNT(*) FROM _enrollment_spans"))[0]
     print(f"  -> {n} enrolment spans from {os.path.basename(path)}")
     return int(n)
 
@@ -2855,9 +2856,9 @@ def build_observation_period(con, min_date="1900-01-02", max_date="auto", use_en
         {"WHERE person_id NOT IN (SELECT person_id FROM _enrollment_spans)" if use_enrollment else ""};
     """)
     if cutoff is None:
-        total, at_build = con.execute(
+        total, at_build = fetchone(con.execute(
             "SELECT COUNT(*), COUNT(*) FILTER (WHERE observation_period_end_date = CURRENT_DATE) "
-            "FROM observation_period").fetchone()
+            "FROM observation_period"))
         if at_build and at_build >= max(1, 0.01 * total):
             warnings.warn(
                 f"{at_build} of {total} observation periods end on the build date, which usually means "

@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 from omop_etl.paths import sql_path_literal
 from .build_omop_cdm import attach_central_vocabulary
+from omop_etl._duckdb_compat import fetchone
 
 FEDERATED_TABLES = [
     "person",
@@ -96,9 +97,9 @@ def create_federated_consortium(
         if site_id is None:
             # Try to infer site_id from attached care_site or person
             try:
-                row = con.execute(
+                row = fetchone(con.execute(
                     f"SELECT MIN(care_site_id) FROM {schema_alias}.care_site WHERE care_site_id IS NOT NULL"
-                ).fetchone()
+                ))
                 if row and row[0] is not None:
                     site_id = int(row[0])
             except Exception:
@@ -106,9 +107,9 @@ def create_federated_consortium(
 
         if site_id is None:
             try:
-                row = con.execute(
+                row = fetchone(con.execute(
                     f"SELECT MIN(care_site_id) FROM {schema_alias}.person WHERE care_site_id IS NOT NULL"
-                ).fetchone()
+                ))
                 if row and row[0] is not None:
                     site_id = int(row[0])
             except Exception:
@@ -135,9 +136,9 @@ def create_federated_consortium(
         first_schema = None
         for s_info in attached_sites:
             s_schema = s_info["schema"]
-            has_table = con.execute(
+            has_table = fetchone(con.execute(
                 f"SELECT 1 FROM information_schema.tables WHERE table_catalog = '{s_schema}' AND table_name = '{tbl}'"
-            ).fetchone()
+            ))
             if has_table:
                 if first_schema is None:
                     first_schema = s_schema
@@ -153,9 +154,9 @@ def create_federated_consortium(
 
         for s_info in attached_sites:
             s_schema = s_info["schema"]
-            has_table = con.execute(
+            has_table = fetchone(con.execute(
                 f"SELECT 1 FROM information_schema.tables WHERE table_catalog = '{s_schema}' AND table_name = '{tbl}'"
-            ).fetchone()
+            ))
             if has_table:
                 s_id = s_info["site_id"]
                 s_anon = s_info["site_anon"].replace("'", "''")
@@ -168,9 +169,9 @@ def create_federated_consortium(
             view_sql = f"CREATE OR REPLACE VIEW v_{tbl} AS\n{union_sql};"
             con.execute(view_sql)
             # Create base table view alias so functions expecting base CDM table names work seamlessly
-            has_tbl = con.execute(
+            has_tbl = fetchone(con.execute(
                 f"SELECT 1 FROM information_schema.tables WHERE table_catalog = current_database() AND table_schema = 'main' AND table_name = '{tbl}' AND table_type = 'BASE TABLE'"
-            ).fetchone()
+            ))
             if not has_tbl:
                 con.execute(f"CREATE OR REPLACE VIEW {tbl} AS SELECT * FROM v_{tbl};")
 
@@ -707,7 +708,7 @@ class FederatedConsortium:
         rows = []
         for site_name in self.sites:
             s_esc = str(site_name).replace("'", "''")
-            cnts = self.con.execute(f"""
+            cnts = fetchone(self.con.execute(f"""
                 SELECT
                     '{s_esc}' AS site,
                     (SELECT COUNT(DISTINCT person_id) FROM v_person WHERE site_anon = '{s_esc}') AS n_persons,
@@ -715,7 +716,7 @@ class FederatedConsortium:
                     (SELECT COUNT(*) FROM v_condition_occurrence WHERE site_anon = '{s_esc}') AS n_conditions,
                     (SELECT COUNT(*) FROM v_measurement WHERE site_anon = '{s_esc}') AS n_measurements,
                     (SELECT COUNT(*) FROM v_drug_exposure WHERE site_anon = '{s_esc}') AS n_drugs
-            """).fetchone()
+            """))
             rows.append({
                 "site": cnts[0],
                 "n_persons": cnts[1],
@@ -778,13 +779,13 @@ class FederatedConsortium:
 
         scores_lower = [s.lower() for s in scores]
         actual_table = cohort_table
-        has_table = self.con.execute(
+        has_table = fetchone(self.con.execute(
             f"SELECT 1 FROM information_schema.tables WHERE table_name = '{actual_table}'"
-        ).fetchone()
+        ))
         if not has_table:
-            has_v = self.con.execute(
+            has_v = fetchone(self.con.execute(
                 f"SELECT 1 FROM information_schema.tables WHERE table_name = 'v_{actual_table}'"
-            ).fetchone()
+            ))
             if has_v:
                 actual_table = f"v_{actual_table}"
 

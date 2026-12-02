@@ -15,6 +15,7 @@ from typing import Any, Mapping, Sequence
 
 import duckdb
 import pandas as pd
+from omop_etl._duckdb_compat import fetchone
 
 __all__ = [
     "DEFAULT_PHYSIOLOGIC_BOUNDS",
@@ -261,7 +262,7 @@ def harmonize_measurement_units(
         return pd.DataFrame(columns=["feature", "unit", "canonical_unit", "factor", "status", "n", "intercept"])
 
     mcols = {r[0].lower() for r in con.execute(f"DESCRIBE {measurement_table}").fetchall()}
-    has_concept = bool(con.execute("SELECT COUNT(*) FROM information_schema.tables WHERE table_name='concept'").fetchone()[0])
+    has_concept = bool(fetchone(con.execute("SELECT COUNT(*) FROM information_schema.tables WHERE table_name='concept'"))[0])
 
     # measurement_id -> feature, via LOINC concept or measurement_source_value or direct concept id
     seeds = pd.DataFrame([(f, str(c)) for f, codes in feats.items() for c in codes], columns=["feature", "code"])
@@ -377,7 +378,7 @@ def harmonize_anthropometrics(
         pd.DataFrame: Audit summary with counts of standardized heights, weights, and calculated/corrected BMIs.
     """
     mcols = {r[0].lower() for r in con.execute(f"DESCRIBE {measurement_table}").fetchall()}
-    has_concept = bool(con.execute("SELECT COUNT(*) FROM information_schema.tables WHERE table_name='concept'").fetchone()[0])
+    has_concept = bool(fetchone(con.execute("SELECT COUNT(*) FROM information_schema.tables WHERE table_name='concept'"))[0])
     if "measurement_datetime" in mcols and "measurement_date" in mcols:
         date_expr = "COALESCE(CAST(m.measurement_datetime AS DATE), CAST(m.measurement_date AS DATE))"
     elif "measurement_datetime" in mcols:
@@ -422,8 +423,8 @@ def harmonize_anthropometrics(
           AND m.value_as_number IS NOT NULL AND m.value_as_number > 0
     """
 
-    n_ht = con.execute(f"SELECT COUNT(*) FROM ({ht_sql})").fetchone()[0]
-    n_wt = con.execute(f"SELECT COUNT(*) FROM ({wt_sql})").fetchone()[0]
+    n_ht = fetchone(con.execute(f"SELECT COUNT(*) FROM ({ht_sql})"))[0]
+    n_wt = fetchone(con.execute(f"SELECT COUNT(*) FROM ({wt_sql})"))[0]
 
     calc_bmi_sql = f"""
         WITH hts AS (
@@ -446,7 +447,7 @@ def harmonize_anthropometrics(
         JOIN wts w ON w.person_id = h.person_id AND w.meas_date = h.meas_date
         WHERE (w.weight_kg / POWER(h.height_cm / 100.0, 2)) BETWEEN 5.0 AND 120.0
     """
-    n_calc = con.execute(f"SELECT COUNT(*) FROM ({calc_bmi_sql})").fetchone()[0]
+    n_calc = fetchone(con.execute(f"SELECT COUNT(*) FROM ({calc_bmi_sql})"))[0]
 
     if create_view:
         con.execute(f"CREATE OR REPLACE TEMPORARY VIEW _calc_bmis AS {calc_bmi_sql}")

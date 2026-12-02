@@ -21,6 +21,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 from omop_etl.sqlsafe import check_ident
+from omop_etl._duckdb_compat import fetchone
 
 
 def ensure_cohort_tables(con: duckdb.DuckDBPyConnection) -> None:
@@ -364,7 +365,7 @@ def create_cohort(
         WHERE "{subj_col}" IS NOT NULL AND "{start_col}" IS NOT NULL;
     """
     con.execute(insert_sql)
-    n = con.execute(f"SELECT COUNT(*) FROM cohort WHERE cohort_definition_id = {int(cohort_id)};").fetchone()[0]
+    n = fetchone(con.execute(f"SELECT COUNT(*) FROM cohort WHERE cohort_definition_id = {int(cohort_id)};"))[0]
     return n
 
 
@@ -406,12 +407,12 @@ def compute_attrition(
         cols_info = con.execute("DESCRIBE _step_current").fetchall()
         actual_cols = {c[0].upper(): c[0] for c in cols_info}
         subj_col = actual_cols.get("SUBJECT_ID", actual_cols.get("PERSON_ID", actual_cols.get("PATID", cols_info[0][0])))
-        current_count = con.execute(f'SELECT COUNT(DISTINCT "{subj_col}") FROM _step_current').fetchone()[0]
+        current_count = fetchone(con.execute(f'SELECT COUNT(DISTINCT "{subj_col}") FROM _step_current'))[0]
 
         stays = None
         if count_stays and "VISIT_OCCURRENCE_ID" in actual_cols:
-            stays = con.execute(
-                f'SELECT COUNT(DISTINCT "{actual_cols["VISIT_OCCURRENCE_ID"]}") FROM _step_current').fetchone()[0]
+            stays = fetchone(con.execute(
+                f'SELECT COUNT(DISTINCT "{actual_cols["VISIT_OCCURRENCE_ID"]}") FROM _step_current'))[0]
 
         if i == 1:
             initial_count = current_count
@@ -658,7 +659,7 @@ def _resolve_diabetes_drug_rule(con, rule: Any, cuis: Any, schema: str | None) -
         raise ValueError(f"diabetes_drug_rule={rule!r} needs a vocabulary with concept_ancestor on this connection "
                          "(load or attach it, e.g. omop_connect()).")
     if rule == "atc_a10":
-        if con.execute(f"SELECT 1 FROM {ca} WHERE ancestor_concept_id = {_ATC_A10_CONCEPT} LIMIT 1").fetchone() is None:
+        if fetchone(con.execute(f"SELECT 1 FROM {ca} WHERE ancestor_concept_id = {_ATC_A10_CONCEPT} LIMIT 1")) is None:
             raise ValueError("concept_ancestor has no descendants of ATC A10 (concept 21600712); the ATC vocabulary is missing.")
         return (_ATC_A10_CONCEPT,), ca
     if cuis is None:
@@ -699,13 +700,13 @@ def _warn_unmapped_transfer_discharge(con, spec: "_StudySpec") -> None:
         return
     vo = _tbl(spec, "visit_occurrence")
     try:
-        hit = con.execute(
-            f"SELECT 1 FROM {vo} WHERE discharged_to_concept_id IN ({_int_list(spec.transfer_ids)}) LIMIT 1").fetchone()
+        hit = fetchone(con.execute(
+            f"SELECT 1 FROM {vo} WHERE discharged_to_concept_id IN ({_int_list(spec.transfer_ids)}) LIMIT 1"))
         if hit is not None:
             return
-        unmapped = con.execute(
+        unmapped = fetchone(con.execute(
             f"SELECT 1 FROM {vo} WHERE COALESCE(discharged_to_concept_id, 0) = 0 "
-            "AND UPPER(TRIM(discharged_to_source_value)) = 'IP' LIMIT 1").fetchone()
+            "AND UPPER(TRIM(discharged_to_source_value)) = 'IP' LIMIT 1"))
     except duckdb.Error:
         return
     if unmapped is not None:
@@ -730,7 +731,7 @@ def check_observation_period_ends(con: duckdb.DuckDBPyConnection, warn: bool = T
     a database without ``observation_period`` returns ``{"flagged": False}``.
     """
     try:
-        total = con.execute("SELECT COUNT(*) FROM observation_period").fetchone()[0]
+        total = fetchone(con.execute("SELECT COUNT(*) FROM observation_period"))[0]
         rows = con.execute("""SELECT observation_period_end_date d, COUNT(*) n FROM observation_period
                               WHERE observation_period_end_date IS NOT NULL GROUP BY 1 ORDER BY 1 DESC LIMIT 31""").fetchall()
     except duckdb.Error:
@@ -767,7 +768,7 @@ def remap_discharge_status(con: duckdb.DuckDBPyConnection, schema: str | None = 
     """
     vo = f"{schema}.visit_occurrence" if schema else "visit_occurrence"
     where = ("COALESCE(discharged_to_concept_id, 0) = 0 AND UPPER(TRIM(discharged_to_source_value)) = 'IP'")
-    n = con.execute(f"SELECT COUNT(*) FROM {vo} WHERE {where}").fetchone()[0]
+    n = fetchone(con.execute(f"SELECT COUNT(*) FROM {vo} WHERE {where}"))[0]
     if as_view:
         if dry_run:
             return int(n)
@@ -776,7 +777,7 @@ def remap_discharge_status(con: duckdb.DuckDBPyConnection, schema: str | None = 
         if schema:
             base = vo
         else:    # fully qualified, so a view named visit_occurrence does not refer to itself
-            cat, sch = con.execute("SELECT current_database(), current_schema()").fetchone()
+            cat, sch = fetchone(con.execute("SELECT current_database(), current_schema()"))
             base = f'"{cat}"."{sch}".visit_occurrence'
         con.execute(f"""CREATE OR REPLACE TEMP VIEW {view_name} AS
                         SELECT * REPLACE (CASE WHEN {where} THEN {int(concept_id)} ELSE discharged_to_concept_id END
@@ -1308,9 +1309,9 @@ def _database_is_read_only(con: duckdb.DuckDBPyConnection, schema: str | None) -
     """True when the database that holds the cohort tables was opened read-only."""
     catalog = schema.split(".")[0] if schema is not None and "." in schema else None
     if catalog is None:
-        row = con.execute("SELECT readonly FROM duckdb_databases() WHERE database_name = current_database()").fetchone()
+        row = fetchone(con.execute("SELECT readonly FROM duckdb_databases() WHERE database_name = current_database()"))
     else:
-        row = con.execute("SELECT readonly FROM duckdb_databases() WHERE database_name = ?", [catalog]).fetchone()
+        row = fetchone(con.execute("SELECT readonly FROM duckdb_databases() WHERE database_name = ?", [catalog]))
     return bool(row and row[0])
 
 
@@ -1456,7 +1457,7 @@ def persist_index_visits(con: duckdb.DuckDBPyConnection, cohort_table: str = "co
         JOIN visit_occurrence v ON v.person_id = c.subject_id
          AND COALESCE(v.visit_end_date, v.visit_start_date) = c.cohort_start_date
         {where}""")
-    return int(con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+    return int(fetchone(con.execute(f"SELECT COUNT(*) FROM {table}"))[0])
 
 
 def define_study_cohort(

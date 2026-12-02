@@ -32,6 +32,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 import duckdb
 import pandas as pd
+from omop_etl._duckdb_compat import fetchone
 
 __all__ = ["CONCEPT_SET_VERSION", "CONCEPT_SET_DOMAINS", "concept_set_dir", "list_concept_sets", "load_concept_set",
            "load_concept_sets", "concept_set_manifest", "concept_set_codes", "concept_set_ids", "codes_by_name", "ancestor_specs", "concept_set_from_codes", "concept_set_from_ids", "resolve_concept_set",
@@ -140,7 +141,7 @@ def concept_set_from_ids(ids: Iterable[int], *, include_descendants: bool = True
 
 def _has(con, table: str) -> bool:
     try:
-        return con.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None
+        return fetchone(con.execute(f"SELECT 1 FROM {table} LIMIT 1")) is not None
     except (duckdb.CatalogException, duckdb.BinderException):
         return False
 
@@ -190,7 +191,7 @@ def resolve_concept_sets(con, sets: Mapping[str, Mapping[str, Any]], *, concept_
                         SELECT DISTINCT i.name, COALESCE(c.concept_id, {idk}) AS concept_id, i.code, i.descendants, i.mapped, i.excluded
                         FROM _cs_items i {lookup}""")
         missing = [tuple(r) for r in con.execute("SELECT DISTINCT name, code FROM _cs_base WHERE concept_id IS NULL ORDER BY 1, 2").fetchall()]
-        need_ca = bool(con.execute("SELECT count(*) FROM _cs_base WHERE descendants AND concept_id IS NOT NULL").fetchone()[0])
+        need_ca = bool(fetchone(con.execute("SELECT count(*) FROM _cs_base WHERE descendants AND concept_id IS NOT NULL"))[0])
         desc = (f"UNION SELECT b.name, ca.descendant_concept_id, b.mapped, b.excluded FROM _cs_base b "
                 f"JOIN {concept_ancestor} ca ON ca.ancestor_concept_id = b.concept_id WHERE b.descendants")
         expanded = ("SELECT name, concept_id, mapped, excluded FROM _cs_base WHERE concept_id IS NOT NULL "
@@ -230,8 +231,8 @@ def resolve_concept_set(con, expression: Mapping[str, Any], **kw) -> list[int]:
 def _parts_available(con) -> bool:
     if not (_has(con, "concept") and _has(con, "concept_relationship")):
         return False
-    n = con.execute("SELECT count(DISTINCT relationship_id) FROM concept_relationship WHERE relationship_id IN ('Has component', "
-                    "'Has property', 'Has scale type', 'Has system')").fetchone()[0]
+    n = fetchone(con.execute("SELECT count(DISTINCT relationship_id) FROM concept_relationship WHERE relationship_id IN ('Has component', "
+                    "'Has property', 'Has scale type', 'Has system')"))[0]
     return int(n) == 4
 
 

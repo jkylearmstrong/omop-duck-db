@@ -49,6 +49,7 @@ from typing import Any, Sequence
 
 import duckdb
 import pandas as pd
+from omop_etl._duckdb_compat import fetchone
 
 __all__ = [
     "EmbeddedPostgres",
@@ -211,7 +212,7 @@ class EmbeddedPostgres:
             conn.autocommit = True
             with conn.cursor() as cur:
                 cur.execute("SELECT 1 FROM pg_database WHERE datname = %s", (self.database,))
-                if cur.fetchone() is None:
+                if fetchone(cur) is None:
                     cur.execute(f'CREATE DATABASE "{self.database}"')
         finally:
             conn.close()
@@ -530,7 +531,7 @@ def sample_site(src, dest, *, rows: int = 10_000, tables: Sequence[str] | str = 
         if missing:
             raise LookupError(f"Not in the DuckDB file: {missing}")
         for t in names:
-            n = con.execute(f'SELECT count(*) FROM src."{t}"').fetchone()[0]
+            n = fetchone(con.execute(f'SELECT count(*) FROM src."{t}"'))[0]
             sampled = n > rows
             pick = f" USING SAMPLE reservoir({int(rows)} ROWS) REPEATABLE ({int(seed)})" if sampled else ""
             con.execute(f'CREATE TABLE main."{t}" AS SELECT * FROM src."{t}"{pick}')
@@ -561,8 +562,8 @@ def compare_duckdb(a, b, *, tables: Sequence[str] | None = None, ignore_empty_ex
         names = list(tables) if tables else sorted(set(ta) | set(tb))
         out = []
         for t in names:
-            ra = con.execute(f'SELECT count(*) FROM da."{t}"').fetchone()[0] if t in ta else None
-            rb = con.execute(f'SELECT count(*) FROM db."{t}"').fetchone()[0] if t in tb else None
+            ra = fetchone(con.execute(f'SELECT count(*) FROM da."{t}"'))[0] if t in ta else None
+            rb = fetchone(con.execute(f'SELECT count(*) FROM db."{t}"'))[0] if t in tb else None
             if ra is None or rb is None:
                 if ignore_empty_extra and ra is None and rb == 0:
                     continue
@@ -578,8 +579,8 @@ def compare_duckdb(a, b, *, tables: Sequence[str] | None = None, ignore_empty_ex
                 continue
             sel_a = ", ".join(f'"{c}"' for c, *_ in cols_a)
             sel_b = ", ".join(f'CAST("{c}" AS {ty}) AS "{c}"' for c, ty, *_ in cols_a)
-            oa = con.execute(f'SELECT count(*) FROM (SELECT {sel_a} FROM da."{t}" EXCEPT ALL SELECT {sel_b} FROM db."{t}")').fetchone()[0]
-            ob = con.execute(f'SELECT count(*) FROM (SELECT {sel_b} FROM db."{t}" EXCEPT ALL SELECT {sel_a} FROM da."{t}")').fetchone()[0]
+            oa = fetchone(con.execute(f'SELECT count(*) FROM (SELECT {sel_a} FROM da."{t}" EXCEPT ALL SELECT {sel_b} FROM db."{t}")'))[0]
+            ob = fetchone(con.execute(f'SELECT count(*) FROM (SELECT {sel_b} FROM db."{t}" EXCEPT ALL SELECT {sel_a} FROM da."{t}")'))[0]
             out.append({"table": t, "rows_a": ra, "rows_b": rb, "only_in_a": oa, "only_in_b": ob, "match": ra == rb and oa == 0 and ob == 0,
                         "note": ""})
     finally:
@@ -588,7 +589,7 @@ def compare_duckdb(a, b, *, tables: Sequence[str] | None = None, ignore_empty_ex
 
 
 def _sniff(con: duckdb.DuckDBPyConnection, path: Path) -> dict[str, str]:
-    row = con.execute("SELECT Delimiter, Quote, Escape FROM sniff_csv(?)", [path.as_posix()]).fetchone()
+    row = fetchone(con.execute("SELECT Delimiter, Quote, Escape FROM sniff_csv(?)", [path.as_posix()]))
 
     def one(v, default):  # the sniffer reports "(empty)" when a file has no quoted field; both readers then use the CSV default
         return v if isinstance(v, str) and len(v) == 1 else default
@@ -726,7 +727,7 @@ def _fingerprints(cur, schema: str, tables: Sequence[str] | None = None) -> dict
     for t in tables if tables is not None else _schema_tables(cur, schema):
         cur.execute(f"SELECT count(*), coalesce(sum(('x' || substr(md5(r::text), 1, 16))::bit(64)::bigint::numeric), 0)::text "
                     f'FROM "{schema}"."{t}" AS r')
-        n, fp = cur.fetchone()
+        n, fp = fetchone(cur)
         out[t] = (int(n), fp)
     return out
 
@@ -742,7 +743,7 @@ def _package_version() -> str:
 
 def _duckdb_signature(path: Path, con: duckdb.DuckDBPyConnection) -> str:
     st = path.stat()
-    counts = {t: con.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0] for t in _base_tables(con)}
+    counts = {t: fetchone(con.execute(f'SELECT count(*) FROM "{t}"'))[0] for t in _base_tables(con)}
     blob = json.dumps({"size": st.st_size, "mtime_ns": st.st_mtime_ns, "tables": counts}, sort_keys=True)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
@@ -767,7 +768,7 @@ def _other_schemas(con: duckdb.DuckDBPyConnection) -> list[str]:
 def _manifest_row(cur, schema: str):
     cur.execute(f'SELECT kind, label, source_signature, views, created_at, verified_at FROM "{BACKUP_SCHEMA}".backups '
                 "WHERE schema_name = %s", (schema,))
-    return cur.fetchone()
+    return fetchone(cur)
 
 
 def _stored_signature(pg, schema: str) -> str | None:
@@ -775,7 +776,7 @@ def _stored_signature(pg, schema: str) -> str | None:
     try:
         with conn.cursor() as cur:
             cur.execute("SELECT to_regclass(%s)", (f"{BACKUP_SCHEMA}.backups",))
-            if cur.fetchone()[0] is None:
+            if fetchone(cur)[0] is None:
                 return None
             row = _manifest_row(cur, schema)
             return None if row is None else row[2]
@@ -803,7 +804,7 @@ def _swap_in(pg, schema: str, *, kind: str, label: str | None, signature: str, v
             _ensure_manifest(cur)
             fps = _fingerprints(cur, stage)
             cur.execute("SELECT 1 FROM information_schema.schemata WHERE schema_name = %s", (schema,))
-            existed = cur.fetchone() is not None
+            existed = fetchone(cur) is not None
             cur.execute(f'DROP SCHEMA IF EXISTS "{schema}{_OLD}" CASCADE')
             if existed:
                 cur.execute(f'ALTER SCHEMA "{schema}" RENAME TO "{schema}{_OLD}"')
@@ -965,7 +966,7 @@ def backup_status(pg) -> pd.DataFrame:
     try:
         with conn.cursor() as cur:
             cur.execute("SELECT to_regclass(%s)", (f"{BACKUP_SCHEMA}.backups",))
-            if cur.fetchone()[0] is None:
+            if fetchone(cur)[0] is None:
                 return pd.DataFrame(columns=cols)
             cur.execute(f'''SELECT b.schema_name, b.kind, b.label, (SELECT count(*) FROM "{BACKUP_SCHEMA}".backup_tables t
                             WHERE t.schema_name = b.schema_name), jsonb_array_length(b.views), b.created_at, b.verified_at,
@@ -993,7 +994,7 @@ def verify_backup(pg, schema: str | None = None, *, against=None, content: bool 
     try:
         with conn.cursor() as cur:
             cur.execute("SELECT to_regclass(%s)", (f"{BACKUP_SCHEMA}.backups",))
-            if cur.fetchone()[0] is None:
+            if fetchone(cur)[0] is None:
                 raise LookupError("No backups recorded in this database.")
             cur.execute(f'SELECT schema_name, kind, selection FROM "{BACKUP_SCHEMA}".backups' + (" WHERE schema_name = %s" if schema else "")
                         + " ORDER BY 1", (schema,) if schema else None)
@@ -1081,7 +1082,7 @@ def restore_site(pg, schema: str, out, *, verify: bool = True) -> pd.DataFrame:
     try:
         with conn.cursor() as cur:
             cur.execute("SELECT to_regclass(%s)", (f"{BACKUP_SCHEMA}.backups",))
-            row = _manifest_row(cur, schema) if cur.fetchone()[0] is not None else None
+            row = _manifest_row(cur, schema) if fetchone(cur)[0] is not None else None
             if row is None:
                 raise LookupError(f"No backup recorded for schema {schema!r}.")
             if row[0] != "duckdb":
@@ -1112,7 +1113,7 @@ def restore_site(pg, schema: str, out, *, verify: bool = True) -> pd.DataFrame:
         rep = verify_transfer(con, list(want), url, schema=schema, content=True) if verify else pd.DataFrame(columns=["table", "match"])
         ok_by_table = rep.groupby("table")["match"].all().to_dict()
         for t, n in want.items():
-            got = con.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0]
+            got = fetchone(con.execute(f'SELECT count(*) FROM "{t}"'))[0]
             if got != n:
                 res.append({"table": t, "match": False, "note": "row count differs from the backup record"})
             elif verify and not ok_by_table.get(t, False):
@@ -1140,7 +1141,7 @@ def restore_raw_files(pg, schema: str, out_dir) -> pd.DataFrame:
     try:
         with conn.cursor() as cur:
             cur.execute("SELECT to_regclass(%s)", (f"{BACKUP_SCHEMA}.backups",))
-            row = _manifest_row(cur, schema) if cur.fetchone()[0] is not None else None
+            row = _manifest_row(cur, schema) if fetchone(cur)[0] is not None else None
             if row is None:
                 raise LookupError(f"No backup recorded for schema {schema!r}.")
             cur.execute(f'SELECT table_name, n_rows FROM "{BACKUP_SCHEMA}".backup_tables WHERE schema_name = %s ORDER BY 1', (schema,))
@@ -1168,7 +1169,7 @@ def drop_backup(pg, schema: str) -> None:
         with conn.cursor() as cur:
             cur.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
             cur.execute("SELECT to_regclass(%s)", (f"{BACKUP_SCHEMA}.backups",))
-            if cur.fetchone()[0] is not None:
+            if fetchone(cur)[0] is not None:
                 cur.execute(f'DELETE FROM "{BACKUP_SCHEMA}".backup_tables WHERE schema_name = %s', (schema,))
                 cur.execute(f'DELETE FROM "{BACKUP_SCHEMA}".backups WHERE schema_name = %s', (schema,))
         conn.commit()

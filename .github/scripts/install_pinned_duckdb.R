@@ -1,7 +1,7 @@
 # Install the R duckdb package below 2.0 and fail if the library ends up with 2.x.
 #
-# Python pins duckdb>=1.0,<2.0 (pyproject.toml) because duckdb 2.x breaks the geography features; DESCRIPTION
-# carries the same bound for R. CRAN's current duckdb is 2.x, so CI takes it from a dated Posit Package Manager
+# Python pins duckdb>=1.0,<2.0 (pyproject.toml) to keep the paper's duckdb 1.5.6 runs reproducible until it is out;
+# DESCRIPTION carries the same bound for R. CRAN's current duckdb is 2.x, so CI takes it from a dated Posit Package Manager
 # snapshot taken before duckdb 2.0 was released. Keep DUCKDB_SNAPSHOT in step with the `extra-repositories` lines
 # in .github/workflows/*.yml and the Dockerfile (tests/test_duckdb_pin.py checks they agree).
 #

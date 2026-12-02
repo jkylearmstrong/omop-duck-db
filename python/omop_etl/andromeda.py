@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Sequence
 import duckdb
 import pandas as pd
+from omop_etl._duckdb_compat import fetchone
 
 sqlite3.register_adapter(decimal.Decimal, float)
 
@@ -77,7 +78,7 @@ def export_to_andromeda(
                 col_names = [d[0] for d in desc]
                 
                 # Fetch row count
-                total_rows = con.execute(f"SELECT COUNT(*) FROM {tbl};").fetchone()[0]
+                total_rows = fetchone(con.execute(f"SELECT COUNT(*) FROM {tbl};"))[0]
                 
                 # Create table in SQLite
                 col_defs = ", ".join(f'"{col}"' for col in col_names)
@@ -173,7 +174,7 @@ class AndromedaAdapter:
         conn = sqlite3.connect(str(self.sqlite_path))
         try:
             for tbl in self.tables:
-                cnt = conn.execute(f'SELECT COUNT(*) FROM "{tbl}";').fetchone()[0]
+                cnt = fetchone(conn.execute(f'SELECT COUNT(*) FROM "{tbl}";'))[0]
                 res[tbl] = int(cnt)
             return res
         finally:

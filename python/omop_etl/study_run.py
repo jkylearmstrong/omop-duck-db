@@ -20,6 +20,7 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
+from omop_etl._duckdb_compat import fetchone
 
 __all__ = ["assign_site_labels", "load_site_labels", "save_site_labels", "validate_site_labels", "RunPrivacyError", "run_environment", "run_study", "PROTOCOL_COHORT_PARAMS", "pin_stays", "figure1_attrition", "redraw_cohort_flowchart", "mark_random_draw", "drop_last_lab_values", "use_last_lab_values", "drop_acute_labs", "apply_lab_decisions", "ACUTE_LABS", "drop_duplicate_predictors", "hemoglobin_is_hematocrit", "DUPLICATE_PREDICTORS", "STUDY_DECISIONS", "STUDY_PRESETS", "resolve_decisions"]
 
@@ -355,8 +356,8 @@ def _site_frame(db_dir: Path, site: str, *, start: str, end: str, params: Mappin
             from omop_etl.cohort import check_observation_period_ends
 
             raw = check_observation_period_ends(con, warn=False)
-            tot, short = con.execute(f"SELECT count(*), count(*) FILTER (WHERE observation_period_end_date > DATE '{observation_period_cap}') "
-                                     "FROM observation_period").fetchone()
+            tot, short = fetchone(con.execute(f"SELECT count(*), count(*) FILTER (WHERE observation_period_end_date > DATE '{observation_period_cap}') "
+                                     "FROM observation_period"))
             meta["observation_period_cap"] = {"cap": observation_period_cap, "share_shortened": round(short / tot, 4) if tot else None,
                                               "spike_before_cap": bool(raw.get("flagged"))}
             # CASE, not least(): least() ignores NULL and would give an open period the cap as its end date
@@ -483,8 +484,8 @@ def _check_coverage_of_window(con: Any, start: str, end: str, params: Mapping[st
 
     types = [int(x) for x in (params.get("visit_type") or (9201, 262))] if not isinstance(params.get("visit_type"), int) else [int(params["visit_type"])]
     try:
-        lo, hi = con.execute(f"SELECT min(CAST(visit_start_date AS DATE)), max(CAST(visit_start_date AS DATE)) FROM visit_occurrence "
-                             f"WHERE visit_concept_id IN ({', '.join(map(str, types))})").fetchone()
+        lo, hi = fetchone(con.execute(f"SELECT min(CAST(visit_start_date AS DATE)), max(CAST(visit_start_date AS DATE)) FROM visit_occurrence "
+                             f"WHERE visit_concept_id IN ({', '.join(map(str, types))})"))
     except duckdb.Error:
         return
     s, e = pd.Timestamp(start), pd.Timestamp(end)

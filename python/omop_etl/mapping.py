@@ -4,6 +4,7 @@ import csv
 import os
 
 from omop_etl.paths import sql_path_literal
+from omop_etl._duckdb_compat import fetchone
 
 def sql_str(value):
     """Single-quoted SQL string literal with embedded quotes doubled."""
@@ -101,9 +102,9 @@ def import_source_to_concept_map(con, csv_path, default_vocabulary_id="Local"):
             WHERE {source_code} IS NOT NULL
               AND TRY_CAST({target_concept_id} AS INTEGER) IS NOT NULL;
         """
-        before = con.execute("SELECT COUNT(*) FROM source_to_concept_map").fetchone()[0]
+        before = fetchone(con.execute("SELECT COUNT(*) FROM source_to_concept_map"))[0]
         con.execute(sql)
-        after = con.execute("SELECT COUNT(*) FROM source_to_concept_map").fetchone()[0]
+        after = fetchone(con.execute("SELECT COUNT(*) FROM source_to_concept_map"))[0]
         return after - before
     finally:
         con.execute("DROP VIEW IF EXISTS _stcm_raw;")
@@ -159,9 +160,9 @@ def import_usagi_mappings(con, usagi_csv_path, source_vocabulary_id="Custom", ap
             ) = 1;
         """
         count_sql = f"SELECT COUNT(*) FROM source_to_concept_map WHERE source_vocabulary_id = {vocab_lit}"
-        before = con.execute(count_sql).fetchone()[0]
+        before = fetchone(con.execute(count_sql))[0]
         con.execute(sql)
-        return con.execute(count_sql).fetchone()[0] - before
+        return fetchone(con.execute(count_sql))[0] - before
     finally:
         con.execute("DROP VIEW IF EXISTS _usagi_raw;")
 

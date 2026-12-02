@@ -28,6 +28,7 @@ from omop_etl.export_targets import (
     snowflake_load_script,
     sqlserver_load_script,
 )
+from omop_etl._duckdb_compat import fetchone
 
 
 ALL_CDM_TABLES = [
@@ -91,9 +92,9 @@ def export_cdm(
         # Discover existing CDM tables
         existing_tables = []
         for tbl in ALL_CDM_TABLES:
-            cnt = con.execute(f"SELECT COUNT(*) FROM information_schema.tables WHERE lower(table_name) = '{tbl.lower()}';").fetchone()[0]
+            cnt = fetchone(con.execute(f"SELECT COUNT(*) FROM information_schema.tables WHERE lower(table_name) = '{tbl.lower()}';"))[0]
             if cnt > 0:
-                row_cnt = con.execute(f"SELECT COUNT(*) FROM {tbl};").fetchone()[0]
+                row_cnt = fetchone(con.execute(f"SELECT COUNT(*) FROM {tbl};"))[0]
                 if row_cnt > 0:
                     existing_tables.append(tbl)
         tables = existing_tables or ALL_CDM_TABLES

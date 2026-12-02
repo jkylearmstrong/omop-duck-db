@@ -26,6 +26,7 @@ import pandas as pd
 
 from omop_etl.concept_sets import ancestor_specs, codes_by_name, concept_set_from_codes, load_concept_set, load_concept_sets, loinc_coverage, resolve_concept_sets
 from omop_etl.data_gaps import DataGapWarning
+from omop_etl._duckdb_compat import fetchone
 
 __all__ = ["extract_benchmark_features", "ederri_disposition_level", "extract_protocol_history_features", "DEFAULT_DISPOSITION_MAP", "BENCHMARK_LAB_LOINCS", "BENCHMARK_VITAL_LOINCS", "BENCHMARK_LAB_CONCEPT_SETS", "BENCHMARK_VITAL_CONCEPT_SETS",
            "DEFAULT_BOUNDS", "DEFAULT_RESCALE", "DEFAULT_UNIT_CONVERSIONS", "EDERRI_MEDICATION_SPECS"]
@@ -137,7 +138,7 @@ def _default_medication_specs() -> dict[str, dict[str, list[int]]]:
 
 def _vocab_reachable(con) -> bool:
     try:
-        return con.execute("SELECT 1 FROM concept_ancestor LIMIT 1").fetchone() is not None
+        return fetchone(con.execute("SELECT 1 FROM concept_ancestor LIMIT 1")) is not None
     except (duckdb.CatalogException, duckdb.BinderException):
         return False
 
@@ -207,7 +208,7 @@ def _concept_map(con, loincs: Mapping[str, Sequence[str]] | None, overrides: Map
         rows += [(name, int(i)) for i in ids]
     exprs = dict(sets) if sets is not None else {n: concept_set_from_codes(cs) for n, cs in (loincs or {}).items() if cs}
     exprs = {n: e for n, e in exprs.items() if n not in (overrides or {})}
-    if exprs and bool(con.execute("SELECT count(*) FROM information_schema.tables WHERE table_name = 'concept'").fetchone()[0]):
+    if exprs and bool(fetchone(con.execute("SELECT count(*) FROM information_schema.tables WHERE table_name = 'concept'"))[0]):
         got = resolve_concept_sets(con, exprs, warn=False)
         rows += [(n, int(i)) for n, i in got.itertuples(index=False)]
     return pd.DataFrame(rows, columns=["name", "concept_id"]).drop_duplicates()

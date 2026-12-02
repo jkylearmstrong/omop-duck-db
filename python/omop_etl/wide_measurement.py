@@ -23,6 +23,7 @@ import pandas as pd
 
 from omop_etl.datetime_utils import vectorized_strptime
 from omop_etl.paths import sql_path_literal
+from omop_etl._duckdb_compat import fetchone
 
 __all__ = [
     "DEFAULT_VITAL_CONCEPT_MAPPING",
@@ -100,12 +101,12 @@ def _normalize_mapping(con, concept_mapping: Mapping[str, Any]) -> dict[str, dic
             found = None
             if loinc:
                 try:
-                    row = con.execute(
+                    row = fetchone(con.execute(
                         "SELECT COALESCE(MIN(cr.concept_id_2), MIN(CASE WHEN c.standard_concept = 'S' "
                         "THEN c.concept_id END)) FROM concept c LEFT JOIN concept_relationship cr "
                         "ON cr.concept_id_1 = c.concept_id AND cr.relationship_id = 'Maps to' "
                         "WHERE c.vocabulary_id = 'LOINC' AND c.concept_code = ?", [loinc]
-                    ).fetchone()
+                    ))
                     found = row[0] if row else None
                 except Exception:
                     found = None
@@ -309,14 +310,14 @@ def load_wide_measurement(
         )
 
     def count_sql(col: str) -> tuple[int, int, int]:
-        non_null, kept = con.execute(
+        non_null, kept = fetchone(con.execute(
             f"SELECT COUNT(*) FILTER (WHERE {raw_non_null(col)}), "
             f"COUNT(*) FILTER (WHERE ({value_expr(col, 's')}) IS NOT NULL) FROM {staged} s"
-        ).fetchone()
-        matched = con.execute(
+        ))
+        matched = fetchone(con.execute(
             f"SELECT COUNT(*) FROM {staged} s JOIN person p ON {person_join} "
             f"WHERE ({value_expr(col, 's')}) IS NOT NULL"
-        ).fetchone()[0]
+        ))[0]
         return int(non_null), int(kept), int(matched)
 
     report = []
@@ -326,8 +327,8 @@ def load_wide_measurement(
             con.execute("BEGIN TRANSACTION")
         for col in mapping:
             if col in primary_of:
-                nn = int(con.execute(
-                    f"SELECT COUNT({value_cols[col]}) FROM {staged}").fetchone()[0])
+                nn = int(fetchone(con.execute(
+                    f"SELECT COUNT({value_cols[col]}) FROM {staged}"))[0])
                 report.append({
                     "source_column": col, "concept_id": mapping[col]["concept_id"], "rows_non_null": nn,
                     "rows_out_of_range": 0, "rows_unmatched_person": 0, "rows_inserted": 0,
@@ -335,14 +336,14 @@ def load_wide_measurement(
                 })
                 continue
             non_null, kept, matched = count_sql(col)
-            before = int(con.execute(f"SELECT COUNT(*) FROM {target}").fetchone()[0])
-            max_id = int(con.execute(f"SELECT COALESCE(MAX(measurement_id), 0) FROM {target}").fetchone()[0])
+            before = int(fetchone(con.execute(f"SELECT COUNT(*) FROM {target}"))[0])
+            max_id = int(fetchone(con.execute(f"SELECT COALESCE(MAX(measurement_id), 0) FROM {target}"))[0])
             if not single:
                 con.execute("BEGIN TRANSACTION")
             con.execute(pass_sql(col, str(max_id)))
             if not single:
                 con.execute("COMMIT")
-            after = int(con.execute(f"SELECT COUNT(*) FROM {target}").fetchone()[0])
+            after = int(fetchone(con.execute(f"SELECT COUNT(*) FROM {target}"))[0])
             report.append({
                 "source_column": col,
                 "concept_id": mapping[col]["concept_id"],

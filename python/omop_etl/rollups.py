@@ -24,6 +24,7 @@ from omop_etl.integrity import (
     DEFAULT_PRESCRIBED_TYPE_CONCEPT_IDS,
 )
 from omop_etl.build_omop_cdm import _resource_path
+from omop_etl._duckdb_compat import fetchone
 
 __all__ = [
     "ConceptPattern",
@@ -112,7 +113,7 @@ def _resolve_vocab_table(con: duckdb.DuckDBPyConnection | Any, name: str, vocab_
     candidates.extend([name, f"central_vocab.main.{name}", f"central_vocab.{name}"])
     for ref in candidates:
         try:
-            if con.execute(f"SELECT 1 FROM {ref} LIMIT 1").fetchone() is not None:
+            if fetchone(con.execute(f"SELECT 1 FROM {ref} LIMIT 1")) is not None:
                 return ref
         except (duckdb.CatalogException, duckdb.BinderException):
             continue

@@ -30,6 +30,7 @@ from omop_etl.integrity import (
 )
 from omop_etl.paths import read_csv_sql
 from omop_etl.sqlsafe import check_ident
+from omop_etl._duckdb_compat import fetchone
 
 __all__ = [
     "extract_medication_classes",
@@ -83,7 +84,7 @@ def _resolve_table(con, name: str, vocab_schema: str | None = None, vocab_db: st
     candidates.extend([name, f"central_vocab.main.{name}", f"central_vocab.{name}"])
     for ref in candidates:
         try:
-            if con.execute(f"SELECT 1 FROM {ref} LIMIT 1").fetchone() is not None:
+            if fetchone(con.execute(f"SELECT 1 FROM {ref} LIMIT 1")) is not None:
                 return ref
         except (duckdb.CatalogException, duckdb.BinderException):
             continue
@@ -208,7 +209,7 @@ def audit_combination_products(
     FROM patient_flags;
     """
 
-    res = con.execute(summary_sql).fetchone()
+    res = fetchone(con.execute(summary_sql))
     tot_pts = int(res[0] or 0)
     plain_pts = int(res[1] or 0)
     combo_pts = int(res[2] or 0)

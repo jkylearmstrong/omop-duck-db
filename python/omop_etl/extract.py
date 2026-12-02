@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import duckdb
+from omop_etl._duckdb_compat import fetchone
 
 __all__ = ["from_sql", "import_omop", "resolve_url", "CDM_STUDY_TABLES", "CDM_VOCAB_TABLES"]
 
@@ -338,7 +339,7 @@ def import_omop(
                 if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(t)):
                     raise ValueError(f"Refusing unsafe table name: {t!r}")
                 target_cols = {r[1].lower(): r[1] for r in con.execute(f"PRAGMA table_info('{t}')").fetchall()} \
-                    if con.execute("SELECT count(*) FROM information_schema.tables WHERE table_name = ?", [t]).fetchone()[0] else {}
+                    if fetchone(con.execute("SELECT count(*) FROM information_schema.tables WHERE table_name = ?", [t]))[0] else {}
                 if not target_cols:
                     report.append({"table": t, "rows": None, "skipped": "no such table in CDM v5.4 DDL"})
                     continue
@@ -349,7 +350,7 @@ def import_omop(
                     f'INSERT INTO {t} ({col_sql}) SELECT {", ".join(chr(34) + c + chr(34) for c in cols)} '
                     f"FROM read_parquet('{Path(item['file']).as_posix()}')"
                 )
-                n = con.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
+                n = fetchone(con.execute(f"SELECT count(*) FROM {t}"))[0]
                 dropped = [c for c in item["columns"] if c not in target_cols]
                 report.append({"table": t, "rows": n, "source_rows": item["rows"], "dropped_columns": dropped})
             con.execute("COMMIT")

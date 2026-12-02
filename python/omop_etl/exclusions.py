@@ -34,6 +34,7 @@ import duckdb
 import pandas as pd
 
 from omop_etl.comorbidity import _resolve_concept_ancestor
+from omop_etl._duckdb_compat import fetchone
 
 __all__ = ["PCOS_SETS", "find_metformin_only_prediabetes_pcos", "resolve_concept_ancestor_ref", "metformin_only_sql"]
 
@@ -53,7 +54,7 @@ def resolve_concept_ancestor_ref(con: duckdb.DuckDBPyConnection, schema: str | N
     """A reachable, non-empty ``concept_ancestor`` (the given schema first), or None."""
     if schema:
         try:
-            if con.execute(f"SELECT 1 FROM {schema}.concept_ancestor LIMIT 1").fetchone() is not None:
+            if fetchone(con.execute(f"SELECT 1 FROM {schema}.concept_ancestor LIMIT 1")) is not None:
                 return f"{schema}.concept_ancestor"
         except (duckdb.CatalogException, duckdb.BinderException):
             pass

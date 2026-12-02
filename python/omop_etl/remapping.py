@@ -1,4 +1,5 @@
 """Retroactive concept remapping and vocabulary migration helpers for OMOP CDM in DuckDB."""
+from omop_etl._duckdb_compat import fetchone
 
 TABLE_REMAP_CONFIG = {
     "condition_occurrence": {
@@ -134,7 +135,7 @@ def remap_cdm_table(con, table_name, dry_run=False):
     con.execute(resolution_view)
 
     # Calculate metrics
-    stats = con.execute(f"""
+    stats = fetchone(con.execute(f"""
         WITH target_rows AS (
             SELECT 
                 t.{id_col},
@@ -156,7 +157,7 @@ def remap_cdm_table(con, table_name, dry_run=False):
             COUNT(*) AS eligible_rows,
             COUNT(CASE WHEN resolved_concept_id IS NOT NULL THEN 1 END) AS remappable_rows
         FROM target_rows;
-    """).fetchone()
+    """))
 
     total_rows, eligible_rows, remappable_rows = stats
 
@@ -272,14 +273,14 @@ def auto_remap_unmapped(
     """
     con.execute(diag_sql)
 
-    counts = con.execute(f"""
+    counts = fetchone(con.execute(f"""
         SELECT 
             (SELECT COUNT(*) FROM {tbl} WHERE {concept_col} = 0) AS total_unmapped,
             COUNT(t.{concept_col}) AS remappable_rows
         FROM {tbl} t
         JOIN _heuristic_remap_{tbl} m ON t.{src_val_col} = m.raw_source_val
         WHERE t.{concept_col} = 0;
-    """).fetchone()
+    """))
 
     total_unmapped, remappable_rows = counts[0], counts[1]
 

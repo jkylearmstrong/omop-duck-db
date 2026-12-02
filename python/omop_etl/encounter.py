@@ -21,6 +21,7 @@ import pandas as pd
 from omop_etl.model_bundle import ModelBundle, explain_rows, load_model_bundle, score_cohort
 from omop_etl.risk_tiers import map_risk_tiers
 from omop_etl.velocity import VELOCITY_CONCEPTS, derive_labs, engineer_clinical_features, extract_velocity_features
+from omop_etl._duckdb_compat import fetchone
 
 __all__ = ["score_encounter"]
 
@@ -55,8 +56,8 @@ def score_encounter(con: duckdb.DuckDBPyConnection, visit_occurrence_id: int, bu
         ``validation`` (the feature-contract summary).
     """
     vid = int(visit_occurrence_id)
-    row = con.execute("SELECT person_id, visit_start_date, visit_end_date FROM visit_occurrence WHERE visit_occurrence_id = ?",
-                      [vid]).fetchone()
+    row = fetchone(con.execute("SELECT person_id, visit_start_date, visit_end_date FROM visit_occurrence WHERE visit_occurrence_id = ?",
+                      [vid]))
     if row is None:
         raise ValueError(f"visit_occurrence_id {vid} not found.")
     person_id, start, end = row
@@ -120,11 +121,11 @@ def _latest_measurements(con, person_id, start, cutoff, concepts) -> dict[str, t
         ids = [int(c) for c in concepts.get(feat, ())]
         if not ids or not all(re.fullmatch(r"-?\d+", str(c)) for c in ids):
             continue
-        r = con.execute(
+        r = fetchone(con.execute(
             f"SELECT value_as_number, measurement_date FROM measurement WHERE person_id = ? "
             f"AND measurement_concept_id IN ({', '.join(map(str, ids))}) AND value_as_number IS NOT NULL "
             f"AND measurement_date BETWEEN ? AND ? ORDER BY {when} DESC, measurement_id DESC LIMIT 1",
-            [person_id, start.date(), cutoff.date()]).fetchone()
+            [person_id, start.date(), cutoff.date()]))
         if r is not None:
             out[feat] = (float(r[0]), pd.Timestamp(r[1]))
     return out

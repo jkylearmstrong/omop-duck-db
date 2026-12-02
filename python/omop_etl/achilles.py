@@ -18,6 +18,7 @@ from typing import Any, Sequence
 
 import duckdb
 import pandas as pd
+from omop_etl._duckdb_compat import fetchone
 
 __all__ = ["ACHILLES_ANALYSES", "AchillesAnalysis", "run_achilles", "achilles_analysis_catalog"]
 
@@ -190,5 +191,5 @@ def run_achilles(con: duckdb.DuckDBPyConnection, analysis_ids: Sequence[int] | N
         con.execute(f"INSERT INTO {analysis_table} VALUES ({aid}, ?, {int(an.dist)})", [an.name])
         ran.append(aid)
     return {"run": ran, "skipped": skipped,
-            "n_rows": con.execute(f"SELECT count(*) FROM {results_table}").fetchone()[0],
-            "n_dist_rows": con.execute(f"SELECT count(*) FROM {dist_table}").fetchone()[0]}
+            "n_rows": fetchone(con.execute(f"SELECT count(*) FROM {results_table}"))[0],
+            "n_dist_rows": fetchone(con.execute(f"SELECT count(*) FROM {dist_table}"))[0]}

@@ -14,6 +14,7 @@ from typing import Any, Mapping, Sequence
 import duckdb
 
 from omop_etl.paths import sql_path_literal
+from omop_etl._duckdb_compat import fetchone
 
 __all__ = ["split_by_date", "DEFAULT_SPLIT_DATE_COLUMNS"]
 
@@ -44,7 +45,7 @@ def _checksum(con: duckdb.DuckDBPyConnection, qualified: str) -> tuple[int, int]
     """(row count, order-independent checksum over all columns)."""
     cols = [r[0] for r in con.execute(f"DESCRIBE SELECT * FROM {qualified}").fetchall()]
     row_hash = "hash(" + ", ".join(f'"{c}"' for c in cols) + ")" if cols else "0"
-    n, ck = con.execute(f"SELECT count(*), COALESCE(sum({row_hash}::HUGEINT), 0)::HUGEINT FROM {qualified}").fetchone()
+    n, ck = fetchone(con.execute(f"SELECT count(*), COALESCE(sum({row_hash}::HUGEINT), 0)::HUGEINT FROM {qualified}"))
     return int(n), int(ck)
 
 

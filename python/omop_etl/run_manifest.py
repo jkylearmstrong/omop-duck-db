@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from omop_etl.jsonio import strict_dumps  # noqa: E402
+from omop_etl._duckdb_compat import fetchone
 
 __all__ = ["RunManifest", "ManifestVerificationError", "verify_manifest", "file_sha256", "vocabulary_info"]
 
@@ -79,7 +80,7 @@ def vocabulary_info(con: Any) -> dict[str, Any]:
     except Exception:
         pass
     try:
-        info["n_concepts"] = int(con.execute("SELECT COUNT(*) FROM concept").fetchone()[0])
+        info["n_concepts"] = int(fetchone(con.execute("SELECT COUNT(*) FROM concept"))[0])
     except Exception:
         pass
     return info
