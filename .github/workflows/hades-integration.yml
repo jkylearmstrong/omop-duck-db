@@ -31,11 +31,17 @@ jobs:
       - uses: r-lib/actions/setup-r@v2
         with:
           use-public-rspm: true
+          # duckdb < 2.0 (DESCRIPTION): CRAN's current duckdb is 2.x, so pak takes 1.x from this dated snapshot.
+          # Same date as .github/scripts/install_pinned_duckdb.R (tests/test_duckdb_pin.py checks it).
+          extra-repositories: https://packagemanager.posit.co/cran/2026-10-15
 
       - uses: r-lib/actions/setup-r-dependencies@v2
         with:
           extra-packages: any::testthat, any::CohortGenerator, any::DatabaseConnector, any::SqlRender, any::duckdb
           needs: check
+
+      - name: Check R duckdb is pinned below 2.0
+        run: Rscript .github/scripts/install_pinned_duckdb.R --check
 
       - name: Run CohortGenerator on the DuckDB fixture
         run: |

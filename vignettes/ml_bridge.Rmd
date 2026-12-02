@@ -85,7 +85,7 @@ from omop_learn.utils.config import Config
 from omop_etl import DuckDBBackend, default_features, cohort_from_parquet
 
 backend = DuckDBBackend(con=con)
-dataset = OMOPDataset(name="temple", config=Config({"cdm_schema": "main"}),
+dataset = OMOPDataset(name="site_a", config=Config({"cdm_schema": "main"}),
                       cohort=cohort_from_parquet(con, cohort), features=default_features(),
                       backend=backend, data_dir=Path("datasets"))
 torch_ds = dataset.to_torch()      # omop-learn's own datasets and models from here on

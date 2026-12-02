@@ -141,7 +141,7 @@ test_that("extract_clinical_sequence_tokens exports HuggingFace-compatible clini
 test_that("federated_meta_analysis calculates DerSimonian-Laird pooled estimates and heterogeneity", {
   estimates <- c(0.45, 0.38, 0.52, 0.40, 0.49)
   std_errors <- c(0.08, 0.10, 0.09, 0.07, 0.11)
-  sites <- c("Temple", "PSU", "UPMC", "Hopkins", "Geisinger")
+  sites <- c("Site A", "Site B", "Site C", "Site D", "Site E")
 
   res <- federated_meta_analysis(
     estimates = estimates,

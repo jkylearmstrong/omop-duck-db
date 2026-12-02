@@ -11,7 +11,7 @@ whole omop-learn stack (``Cohort``, ``Feature``, ``OMOPDataset`` -> ``to_torch``
 
     backend = DuckDBBackend(con=con)                       # or DuckDBBackend(Config({"path": "site.duckdb"}))
     cohort = cohort_from_parquet(con, "ederri_features_site1.parquet")
-    dataset = OMOPDataset(name="temple", config=Config({"cdm_schema": "main"}), cohort=cohort,
+    dataset = OMOPDataset(name="site_a", config=Config({"cdm_schema": "main"}), cohort=cohort,
                           features=default_features(), backend=backend, data_dir=Path("datasets"))
 
 What differs from the Postgres backend:
