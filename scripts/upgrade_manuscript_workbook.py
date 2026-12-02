@@ -42,7 +42,7 @@ def main(argv=None) -> int:
         print("not exactly roundable without the raw estimate:", c)
     names = [f"{prefix}_run.json", f"{prefix}_summary.json", f"{prefix}_Table_SHAP_Top_Predictors.csv", f"{prefix}_Missingness.csv",
              f"{prefix}_BMI_by_Age.csv", f"{prefix}_Sensitivity.csv", f"{prefix}_CONSORT_Attrition.csv", f"{prefix}_Table1.csv"]
-    figs = sorted(src.parent.glob(f"{prefix}_*.png"))
+    figs = run_figures(src.parent, prefix)
     written = [out / src.name]
     for f in [src.parent / n for n in names] + figs:
         if f.exists():
@@ -77,6 +77,14 @@ def main(argv=None) -> int:
         return 1
     _deliver(written + [Path(f) for f in doc["files"].values()], a.suffix, out, prefix)
     return 0 if not doc["missing"] else 1
+
+
+def run_figures(folder: Path, prefix: str) -> list[Path]:
+    """The run's own figures (``<prefix>_*.png``) in ``folder``, without the labelled copies an earlier ``--suffix`` wrote next to
+    them (``<name>_C370.png`` beside ``<name>.png``): re-rendering a C370 folder as C371 must not deliver ``<name>_C370_C371.png``."""
+    pngs = sorted(folder.glob(f"{prefix}_*.png"))
+    stems = {f.stem for f in pngs}
+    return [f for f in pngs if not ("_" in f.stem and f.stem.rsplit("_", 1)[0] in stems)]
 
 
 def _deliver(files, suffix, out: Path, prefix: str) -> None:

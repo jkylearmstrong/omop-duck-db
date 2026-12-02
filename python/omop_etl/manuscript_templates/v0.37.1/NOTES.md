@@ -1,12 +1,13 @@
 # Manuscript template v0.37.1
 
-v0.37.1 is v0.37.0 with one wording fix from Kyle's review of C370 (2026-12-01).
+v0.37.1 is v0.37.0 with one wording fix from Kyle's review of C370 (2026-12-01). No model, table or number changes; a C370 run is
+re-rendered with `scripts/upgrade_manuscript_workbook.py`.
 
-| Section | v0.37.0 | v0.37.1 |
+| Was (C370) | Now | Why |
 |---|---|---|
-| 3.1 | "blood pressure, BMI are the mean ..." when laboratory values are last values (the conditional dropped the "and") | "blood pressure and BMI are the mean ..."; the mean-lab wording is unchanged |
+| Section 3.1: "Each value describes the index admission: blood pressure, BMI are the mean ..." when laboratory values are the last value | "blood pressure and BMI are the mean ..." (a mean-lab run still reads "blood pressure, BMI and laboratory values are the mean ...") | The `and` sat inside the mean-lab branch, so the last-value text lost it (Kyle's review, item 1) |
 
-## v0.37.0
+## Template v0.37.0
 
 v0.37.0 is v0.36.1 for the final model run (C370): Dr. Rubin's settled laboratory decisions and Kyle's model-matrix items 16 and 17.
 The text follows the run's decisions, so a run with the earlier decisions still renders as v0.36.1 described it.
