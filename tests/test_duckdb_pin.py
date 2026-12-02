@@ -55,10 +55,9 @@ def test_every_r_install_in_ci_honours_the_pin():
         if "install.packages(" in text and "Rscript" in text:
             assert "install_pinned_duckdb.R" in text, f"{wf.name} installs R packages without the duckdb pin"
         if "setup-r-dependencies" in text:
-            # pak resolves DESCRIPTION's duckdb (< 2.0.0) from the dated snapshot, then the job checks the result.
-            n_setup_r = text.count("r-lib/actions/setup-r@v2")
-            n_extra = text.count(f"extra-repositories: https://packagemanager.posit.co/cran/{date}")
-            assert n_extra >= 1 and n_extra <= n_setup_r, wf.name
+            # pak only looks at the first repository that has a package, so the pak jobs take their R packages from
+            # the dated snapshot (RSPM) to satisfy DESCRIPTION's duckdb (< 2.0.0); then the job checks the result.
+            assert re.search(r"RSPM: .*packagemanager\.posit\.co/cran/(?:__linux__/\w+/)?" + date, text), wf.name
             assert "install_pinned_duckdb.R --check" in text, wf.name
         for other in re.findall(r"packagemanager\.posit\.co/cran/(?:__linux__/\w+/)?(\d{4}-\d{2}-\d{2})", text):
             assert other == date, f"{wf.name} uses snapshot {other}, expected {date}"
