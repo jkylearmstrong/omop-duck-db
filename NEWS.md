@@ -1,3 +1,13 @@
+# omopduckdb 0.37.2
+
+Maintenance release on top of 0.37.1 (2026-12-02): pins, tests and DuckDB 2.x readiness. No model, cohort, feature, table or manuscript-text change (template stays v0.37.1), so a run on 0.37.2 must reproduce C370 cell for cell.
+
+- **R duckdb pinned below 2.0** (`DESCRIPTION`, CI and the Docker image install it from the Posit Package Manager snapshot of 2026-10-15, R duckdb 1.5.6), matching the Python `duckdb<2.0` pin the paper's runs used. CI picks the snapshot's binaries for the runner's own Ubuntu release, and the pak jobs take their R packages from the same snapshot.
+- **New CI job `schema-keys-numeric`**: builds with primary/foreign keys and indexes on, and checks that `NUMERIC` source columns arrive as `DOUBLE` without losing precision.
+- **R ETL takes today's date from R** instead of SQL `CURRENT_DATE` (R duckdb 1.x does not bundle the icu extension).
+- **DuckDB 2.x readiness**: on DuckDB 2.x a half-read result (`.fetchone()` without draining it) blocks a later `register()` / `sql()` on the same connection. Every package read now goes through `omop_etl._duckdb_compat.fetchone`, a no-op on 1.x, so outputs are unchanged. A non-blocking CI job (`python-duckdb-next`) runs the suite on DuckDB 2.x; the `<2.0` pin stays for reproducibility.
+- **Docs**: no private working-file names and no links to unrelated repositories.
+
 # omopduckdb 0.37.1
 
 Kyle's review of the C370 deliverable (2026-12-01); manuscript template v0.37.1. No model, cohort, feature or table change, so a C370 run is re-rendered (`scripts/upgrade_manuscript_workbook.py`), not refitted.
