@@ -1,7 +1,7 @@
 """duckdb is pinned below 2.0 in both languages, and CI installs a version that honours the pin.
 
-duckdb 2.x breaks the geography features (``python/omop_etl/study_features.py``), so ``pyproject.toml`` pins
-``duckdb>=1.0,<2.0``. R carries the same bound in DESCRIPTION. CRAN's current R duckdb is 2.x, so every CI job that
+The paper's runs (C370/C371) used duckdb 1.5.6, so ``pyproject.toml`` pins ``duckdb>=1.0,<2.0`` to keep them
+reproducible until the paper is out. The package itself also works on 2.x (CI job ``python-duckdb-next``). R carries the same bound in DESCRIPTION. CRAN's current R duckdb is 2.x, so every CI job that
 installs R packages takes duckdb from one dated Posit Package Manager snapshot taken before duckdb 2.0; this test
 keeps that date the same everywhere it appears.
 """
