@@ -258,7 +258,7 @@ def test_federated_meta_analysis():
     # 5 hospital sites with log odds ratios and standard errors
     estimates = [0.45, 0.38, 0.52, 0.40, 0.49]
     std_errors = [0.08, 0.10, 0.09, 0.07, 0.11]
-    sites = ["Temple", "PSU", "UPMC", "Hopkins", "Geisinger"]
+    sites = ["Site A", "Site B", "Site C", "Site D", "Site E"]
 
     res = federated_meta_analysis(
         estimates=estimates,
@@ -281,12 +281,12 @@ def test_federated_meta_analysis():
     # Test summary DataFrame
     df = res.to_dataframe()
     assert len(df) == 6  # 5 sites + 1 pooled
-    assert "Temple" in df["site"].values
+    assert "Site A" in df["site"].values
     assert "Pooled (Random)" in df["site"].values
 
     # Test forest text representation
     forest_txt = res.to_forest_text()
-    assert "Temple" in forest_txt
+    assert "Site A" in forest_txt
     assert "POOLED" in forest_txt
     assert "Heterogeneity:" in forest_txt
 

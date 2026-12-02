@@ -20,7 +20,7 @@ def make_cohort(n=1200, seed=0, stays_per_patient=1):
     n_pat = n
     rows = []
     for pid in range(n_pat):
-        site = ["PSU", "Temple", "Hopkins", "Geisinger", "PITT"][pid % 5]
+        site = ["Hospital 1", "Hospital 2", "Hospital 3", "Hospital 4", "Hospital 5"][pid % 5]
         for k in range(stays_per_patient):
             age, los = rng.normal(65, 12), rng.gamma(2.0, 2.0) + 1
             prior = int(rng.poisson(0.8))

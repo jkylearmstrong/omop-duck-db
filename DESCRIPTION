@@ -18,7 +18,7 @@ Depends:
 Imports:
     DBI,
     digest,
-    duckdb,
+    duckdb (< 2.0.0),
     jsonlite,
     methods,
     parallel,

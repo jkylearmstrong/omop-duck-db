@@ -1661,6 +1661,11 @@ load_drug_exposure <- function(con, source_dir, site_id = NULL, disambiguate_pat
   invisible(list(source = "DEATH", cdm_table = "death", dated_by_fallback = 0L, fallback_by_column = list(), dropped_undated = d_drop))
 }
 
+# Today's date as a SQL literal, taken from R. DuckDB's CURRENT_DATE lives in the icu extension, which the R duckdb
+# 1.x binaries do not bundle and cannot always autoinstall (offline sites, some CI runners); this keeps the ETL free of
+# extension downloads. Same value as CURRENT_DATE in the session's local time zone.
+.today_sql <- function() sprintf("DATE '%s'", format(Sys.Date(), "%Y-%m-%d"))
+
 # Resolves the data cutoff for observation periods (N2): NULL keeps today; "auto" is the latest clinical event dated
 # before today (so build-date placeholders do not extend periods); otherwise an ISO date. Returns an ISO string or NULL.
 .resolve_max_date <- function(con, max_date = NULL, min_date = "1900-01-02") {
@@ -1671,7 +1676,7 @@ load_drug_exposure <- function(con, source_dir, site_id = NULL, disambiguate_pat
                  procedure_occurrence = "procedure_date", drug_exposure = "drug_exposure_start_date",
                  measurement = "measurement_date")
     parts <- unlist(lapply(names(cols), function(t) sprintf(
-      "SELECT MAX(%1$s) AS d FROM %2$s WHERE %1$s < CURRENT_DATE AND %1$s >= DATE '%3$s'", cols[[t]], t, lo)))
+      "SELECT MAX(%1$s) AS d FROM %2$s WHERE %1$s < %4$s AND %1$s >= DATE '%3$s'", cols[[t]], t, lo, .today_sql())))
     d <- DBI::dbGetQuery(con, sprintf("SELECT MAX(d) AS d FROM (%s)", paste(parts, collapse = " UNION ALL ")))$d
     return(if (is.na(d)) NULL else format(as.Date(d), "%Y-%m-%d"))
   }
@@ -1744,7 +1749,7 @@ build_observation_period <- function(con, min_date = "1900-01-02", max_date = "a
   }
   lo <- as_iso(min_date, "min_date")
   cutoff <- .resolve_max_date(con, max_date, min_date)
-  hi <- if (is.null(cutoff)) "CURRENT_DATE" else sprintf("DATE '%s'", cutoff)
+  hi <- if (is.null(cutoff)) .today_sql() else sprintf("DATE '%s'", cutoff)
   DBI::dbExecute(con, "DELETE FROM observation_period;")
   if (isTRUE(use_enrollment)) {
     run_insert(con, "OBSERVATION_PERIOD (enrolment spans)", sprintf("
@@ -1799,7 +1804,7 @@ build_observation_period <- function(con, min_date = "1900-01-02", max_date = "a
     %s;
   ", lo, hi, if (isTRUE(use_enrollment)) "WHERE person_id NOT IN (SELECT person_id FROM _enrollment_spans)" else ""))
   if (is.null(cutoff)) {
-    chk <- DBI::dbGetQuery(con, "SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE observation_period_end_date = CURRENT_DATE) AS at_build FROM observation_period")
+    chk <- DBI::dbGetQuery(con, paste0("SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE observation_period_end_date = ", .today_sql(), ") AS at_build FROM observation_period"))
     if (chk$at_build > 0 && chk$at_build >= max(1, 0.01 * chk$total)) {
       warning(chk$at_build, " of ", chk$total, " observation periods end on the build date, which usually means source ",
               "events were filled with the extraction date. Pass data_cutoff = 'auto' (or an ISO date) to cap period ends ",
@@ -1834,7 +1839,7 @@ load_enrollment_spans <- function(con, source_dir, site_id = NULL, disambiguate_
     format(d, "%Y-%m-%d")
   }
   lo <- as_iso(min_date, "min_date")
-  hi <- if (is.null(max_date)) "CURRENT_DATE" else sprintf("DATE '%s'", as_iso(max_date, "max_date"))
+  hi <- if (is.null(max_date)) .today_sql() else sprintf("DATE '%s'", as_iso(max_date, "max_date"))
   open_hi <- if (is.null(open_end)) hi else sprintf("DATE '%s'", as_iso(open_end, "open_end"))
   prepare_source_view(con, "_temp_enrollment", path, c("PATID", "ENR_START_DATE", "ENR_END_DATE"))
   patid_expr <- if (isTRUE(disambiguate_patids) && !is.null(site_id)) sprintf("src.PATID || '-%s'", site_id) else "src.PATID"
