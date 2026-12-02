@@ -110,28 +110,6 @@ jobs:
       - name: Run pytest (parity test should skip, not fail)
         run: pytest tests/ -v
 
-  python-duckdb-next:
-    # Early warning for the next DuckDB major. The package stays pinned to duckdb<2.0 until the paper is out (its runs used
-    # 1.5.6); this job installs the newest 2.x over the pin and runs the suite. Non-blocking: a red result here is a
-    # heads-up, not a failed build.
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install Python package (+ dev extras), then DuckDB 2.x over the <2.0 pin
-        run: |
-          pip install -e ".[dev]"
-          pip install "duckdb>=2.0,<3.0"
-          python -c "import duckdb; print('duckdb', duckdb.__version__)"
-
-      - name: Run pytest on DuckDB 2.x
-        run: pytest tests/ -v
-
   docker-build:
     # Docker isn't available the same way on windows-latest/macos-latest
     # runners; this validates the containerized path on Linux only.
@@ -169,3 +147,26 @@ jobs:
 
       - name: Smoke test inside the image (${{ matrix.arch }})
         run: docker run --rm omopduckdb:ci python scripts/container_smoke_test.py
+
+  python-duckdb-next:
+    # Early warning for the next DuckDB major. The package stays pinned to duckdb<2.0 until the paper is out (its runs used
+    # 1.5.6); this job installs the newest 2.x over the pin and runs the suite. Non-blocking: a red result here is a
+    # heads-up, not a failed build.
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python package (+ dev extras), then DuckDB 2.x over the <2.0 pin
+        run: |
+          pip install -e ".[dev]"
+          pip install "duckdb>=2.0,<3.0"
+          python -c "import duckdb; print('duckdb', duckdb.__version__)"
+
+      - name: Run pytest on DuckDB 2.x
+        # test_installed_python_duckdb_is_below_2 (tests/test_duckdb_pin.py) asserts the pin, which this job overrides on purpose.
+        run: pytest tests/ -v -k "not test_installed_python_duckdb_is_below_2"
