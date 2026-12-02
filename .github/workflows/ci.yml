@@ -41,6 +41,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Take R packages from the pre-duckdb-2.0 snapshot
+        # duckdb < 2.0 (DESCRIPTION): CRAN's current duckdb is 2.x, and pak only looks at the first repository that has
+        # a package, so this job's R packages come from a dated snapshot taken before duckdb 2.0 (binaries for this
+        # runner's own Ubuntu release). Same date as .github/scripts/install_pinned_duckdb.R (tests/test_duckdb_pin.py).
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            echo "RSPM=https://packagemanager.posit.co/cran/__linux__/$(lsb_release -cs)/2026-10-15" >> "$GITHUB_ENV"
+          else
+            echo "RSPM=https://packagemanager.posit.co/cran/2026-10-15" >> "$GITHUB_ENV"
+          fi
+          # The CRAN entry too: with only RSPM pinned, pak on Windows still could not pick duckdb 1.x.
+          echo "CRAN=https://packagemanager.posit.co/cran/2026-10-15" >> "$GITHUB_ENV"
+
       - uses: r-lib/actions/setup-r@v2
         with:
           use-public-rspm: true
@@ -49,6 +63,9 @@ jobs:
         with:
           extra-packages: any::rcmdcheck
           needs: check
+
+      - name: Check R duckdb is pinned below 2.0
+        run: Rscript .github/scripts/install_pinned_duckdb.R --check
 
       - uses: r-lib/actions/check-r-package@v2
         with:
@@ -78,7 +95,7 @@ jobs:
           use-public-rspm: true
 
       - name: Install R package + its hard dependencies
-        run: Rscript -e "install.packages(c('DBI','duckdb','stringr','yaml','digest','jsonlite')); install.packages('.', repos = NULL, type = 'source')"
+        run: Rscript .github/scripts/install_pinned_duckdb.R && Rscript -e "install.packages(c('DBI','stringr','yaml','digest','jsonlite')); install.packages('.', repos = NULL, type = 'source')"
 
       - name: Install Python package (+ dev extras)
         run: pip install -e ".[dev]"
@@ -109,6 +126,40 @@ jobs:
 
       - name: Run pytest (parity test should skip, not fail)
         run: pytest tests/ -v
+
+  schema-keys-numeric:
+    # build_schema() builds tables only by default. This job exercises the opt-in path, keys = TRUE / keys=True, in
+    # both languages: every CDM primary key and index applied before and after a PCORnet load, keyed and unkeyed
+    # builds holding identical rows, and the NUMERIC -> DOUBLE rewrite keeping measurement values exactly.
+    # It also checks that duckdb is below 2.0 in both languages.
+    runs-on: ubuntu-latest
+    env:
+      RENV_CONFIG_AUTOLOADER_ENABLED: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          use-public-rspm: true
+
+      - name: Install R package (duckdb < 2.0) + testthat
+        run: Rscript .github/scripts/install_pinned_duckdb.R && Rscript -e "install.packages(c('DBI','stringr','yaml','digest','jsonlite','testthat')); install.packages('.', repos = NULL, type = 'source')"
+
+      - name: Install Python package (+ dev extras)
+        run: pip install -e ".[dev]"
+
+      - name: Python -- keys on, NUMERIC -> DOUBLE, duckdb pin
+        run: pytest tests/test_schema_keys_numeric.py tests/test_duckdb_pin.py -v
+
+      - name: R -- keys on, NUMERIC -> DOUBLE
+        run: >-
+          Rscript -e 'res <- testthat::test_file("tests/testthat/test-schema-keys-numeric.R", package = "omopduckdb",
+          load_package = "installed", reporter = "summary", stop_on_failure = TRUE);
+          df <- as.data.frame(res); stopifnot(sum(df$failed) == 0, sum(df$skipped) == 0, sum(df$passed) >= 10)'
 
   docker-build:
     # Docker isn't available the same way on windows-latest/macos-latest

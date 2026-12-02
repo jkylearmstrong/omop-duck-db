@@ -133,6 +133,6 @@ def test_cli_evaluate_and_error_exit_code(site_db, bundle, tmp_path, capsys):
     out = tmp_path / "telemetry_packet.json"
     assert cli_main(["evaluate", "--bundle", str(bundle), "--db", str(site_db), "--site-id", "S09", "--out", str(out)]) == 0
     assert json.loads(out.read_text())["site_id"] == "S09" and (tmp_path / "run_manifest.json").exists()
-    assert cli_main(["evaluate", "--bundle", str(bundle), "--db", str(site_db), "--site-id", "Temple University",
+    assert cli_main(["evaluate", "--bundle", str(bundle), "--db", str(site_db), "--site-id", "Example University",
                      "--out", str(tmp_path / "x.json")]) == 1
     assert "opaque code" in capsys.readouterr().err and not (tmp_path / "x.json").exists()

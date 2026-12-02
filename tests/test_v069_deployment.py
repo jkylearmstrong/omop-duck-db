@@ -174,7 +174,7 @@ def test_packet_is_aggregate_only_and_valid(tmp_path):
     t = {x["top_fraction"]: x for x in pk["tiers"]}
     assert t[0.05]["nns"] >= 1 and t[0.05]["ppv"] > pk["prevalence"]
     with pytest.raises(ValueError, match="site_id"):
-        site_telemetry(p, y, "Temple University Hospital")
+        site_telemetry(p, y, "Example University Hospital")
     bad = dict(pk, patient_ids=[1, 2])
     with pytest.raises(ValueError, match="patient_ids"):
         validate_packet(bad)

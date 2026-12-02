@@ -76,7 +76,7 @@ test_that("telemetry metrics match brute force and packets are aggregate-only", 
   pk <- site_telemetry(s$p, s$y, "S01", output = file.path(dir, "S01.json"))
   expect_length(pk$deciles, 10)
   expect_gt(pk$metrics$auroc, 0.7)
-  expect_error(site_telemetry(s$p, s$y, "Temple University Hospital"), "site_id")
+  expect_error(site_telemetry(s$p, s$y, "Example University Hospital"), "site_id")
   bad <- c(pk, list(patient_ids = list(1, 2)))
   expect_error(validate_packet(bad), "patient_ids")
   t60 <- site(60, 4, 0.05)

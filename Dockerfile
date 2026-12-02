@@ -33,7 +33,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Install R packages into a dedicated library
-RUN mkdir -p /rlib && Rscript -e 'install.packages(c("bigrquery", "CommonDataModel", "DBI", "digest", "duckdb", "googledrive", "quarto", "stringr", "testthat", "usethis", "yaml", "Matrix", "arrow", "jsonlite", "dplyr", "withr", "rmarkdown", "knitr"), repos = "https://packagemanager.posit.co/cran/__linux__/noble/latest", lib = "/rlib")'
+RUN mkdir -p /rlib && Rscript -e 'install.packages(c("bigrquery", "CommonDataModel", "DBI", "digest", "googledrive", "quarto", "stringr", "testthat", "usethis", "yaml", "Matrix", "arrow", "jsonlite", "dplyr", "withr", "rmarkdown", "knitr"), repos = "https://packagemanager.posit.co/cran/__linux__/noble/latest", lib = "/rlib")'
+# duckdb < 2.0 (DESCRIPTION; Python pins the same): CRAN's current duckdb is 2.x, so take it from a dated snapshot
+# taken before duckdb 2.0. Same date as .github/scripts/install_pinned_duckdb.R (tests/test_duckdb_pin.py checks it).
+RUN Rscript -e 'install.packages("duckdb", repos = "https://packagemanager.posit.co/cran/__linux__/noble/2026-10-15", lib = "/rlib"); v <- packageVersion("duckdb", lib.loc = "/rlib"); message("R duckdb ", v); stopifnot(v < "2.0.0")'
 
 # Build + test both packages in the builder stage, so a failing test fails
 # the image build, not just a later `docker run`.
