@@ -68,6 +68,8 @@ def main(argv=None) -> int:
     p.add_argument("--concept-sets", choices=list(STUDY_DECISIONS["concept_sets"]["options"]),
                    help="lab and vital definitions: bundled (this release), legacy_2026_11_11 (the pre-0.29.0 LOINC lists; the delivered_2026_11_11 preset pins them) or an exact bundled version")
     p.add_argument("--age-method", choices=["completed_years", "year_difference"], help="age calculation method in cohort definition")
+    p.add_argument("--save-benchmark", action="store_true",
+                   help="also write the frozen model benchmark (row-level out-of-fold predictions, fold ids, manifest) to <private-dir>/benchmark")
     p.add_argument("--private-dir", help="folder for the per-site intermediates that carry site names (default <out>_private; never share it)")
     p.add_argument("--no-document", action="store_true", help="skip <prefix>_Manuscript.docx / .pdf (the workbook is always written)")
     p.add_argument("--document-formats", nargs="+", default=["docx", "pdf"], choices=["docx", "pdf"])
@@ -129,7 +131,7 @@ def main(argv=None) -> int:
                       sheet_site_labels=({"Table S1": dict(zip(labels.values(), a.s1_s3_labels)), "Table S3": dict(zip(labels.values(), a.s1_s3_labels))}
                                          if a.s1_s3_labels and isinstance(labels, dict) else None), preset=a.preset,
                       manuscript_profile=a.manuscript_profile, manuscript_params=a.manuscript_params,
-                      private_dir=a.private_dir, document=not a.no_document, document_formats=a.document_formats, document_title=a.doc_title,
+                      private_dir=a.private_dir, save_benchmark=a.save_benchmark, document=not a.no_document, document_formats=a.document_formats, document_title=a.doc_title,
                       document_author=a.doc_author, site_names=names, privacy_check=not a.no_privacy_check,
                       document_cache_dir=a.quarto_cache_dir, allow_data_gaps=a.allow_data_gaps, data_gap_threshold=a.data_gap_threshold, check_only=a.check_data,
                       known_source_gaps=a.known_source_gaps, observation_period_cap=a.observation_period_cap,
@@ -154,6 +156,10 @@ def main(argv=None) -> int:
     pc = r["privacy_check"]
     print(f"privacy check: {pc['hits']} hit(s) for {pc['n_names']} name(s)" if pc.get("checked") else "privacy check: no names to scan for (give --names-file)")
     print(f"per-site intermediates (private, do not share): {r['private_dir']}")
+    if r.get("benchmark"):
+        b = r["benchmark"]
+        print(f"frozen benchmark (private, row-level): {r['private_dir']}/benchmark  N={b['n']:,}  features={b['n_features']}  "
+              f"feature_spec_sha256={b['feature_spec_sha256'][:12]}")
     print("address table used: " + (", ".join(f"{k}: {v}" for k, v in sorted(r["address_table"].items())) or "none (SDI / RUCA off)"))
     # unexpected findings first (ETL mapping gaps and anything unexplained), then the expected ones (confirmed source gaps and
     # intentional concept-set exclusions, each listed once)

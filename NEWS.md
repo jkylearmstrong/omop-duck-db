@@ -1,3 +1,10 @@
+# omopduckdb 0.37.3
+
+Opt-in frozen model benchmark (2026-12-02), the first step of the deep-model and champion-challenger work. No default, model, cohort, feature, table or manuscript-text change (template stays v0.37.1), so a run on 0.37.3 must reproduce C372 on every printed value.
+
+- **`save_benchmark=True`** in `run_study()` / **`--save-benchmark`** in `scripts/reproduce_study.py` / **`benchmark_dir=`** in `build_study_tables()`: writes the out-of-fold predictions of every model configuration the grid scored, the leave-one-site-out predictions, the fold of each stay and a manifest (N, ordered feature list and its SHA-256, fold settings, selected configurations, package version, file hashes) to `<private_dir>/benchmark`. These files are row-level: they never go to the shareable output folder, rows are keyed by `person_id`, `visit_occurrence_id` and the anonymous `site_anon` only, and `site_source` is never written. A later deep or shallow challenger is compared on exactly these stays and folds (`study_folds`, `model_ablation.compare_model_runs`).
+- New `study_report.write_benchmark_predictions()` for the same thing outside `run_study`.
+
 # omopduckdb 0.37.2
 
 Maintenance release on top of 0.37.1 (2026-12-02): pins, tests and DuckDB 2.x readiness. No model, cohort, feature, table or manuscript-text change (template stays v0.37.1), so a run on 0.37.2 must reproduce C370 cell for cell.

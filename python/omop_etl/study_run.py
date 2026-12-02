@@ -732,7 +732,7 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
               data_gap_threshold: float = 0.95, run_args: Mapping[str, Any] | None = None, check_only: bool = False,
               manuscript_profile: str | None = None, manuscript_params: Mapping[str, Any] | str | Path | None = None,
               known_source_gaps: Mapping[str, str] | Sequence[str] | str | Path | None = None, observation_period_cap: str | None = None,
-              sensitivity: bool = False, sensitivity_seeds: Sequence[int] = tuple(range(1, 11))) -> dict[str, Any]:
+              sensitivity: bool = False, sensitivity_seeds: Sequence[int] = tuple(range(1, 11)), save_benchmark: bool = False) -> dict[str, Any]:
     """Runs the whole study; returns ``{"data": pooled DataFrame, "tables": {...}, "workbook": Path, "files": [...], "comparison": (summary, differences) | None}``.
 
     ``db_dir`` holds ``omop_<site>.duckdb`` per site (and, optionally, ``central_vocabulary.duckdb``). ``site_labels`` maps site to the
@@ -749,6 +749,9 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
     cohort build per site). ``table5`` / ``sdi_missing_term``: see :func:`omop_etl.manuscript_tables.manuscript_workbook`.
     ``sheet_site_labels``: ``{"Table S1": {label: other label}, "Table S3": {...}}`` relabels the sites of those sheets only (see
     :func:`omop_etl.manuscript_tables.manuscript_workbook`).
+    ``save_benchmark=True`` (0.37.3, off by default) freezes the model benchmark in ``<private_dir>/benchmark``: row-level out-of-fold
+    and leave-one-site-out predictions, fold ids and a manifest (:func:`omop_etl.study_report.write_benchmark_predictions`), so later
+    models are compared on the same stays and folds. It changes no table.
     **Anonymity and sharing.** ``out_dir`` holds only shareable, anonymous outputs. The per-site intermediates (``features_<site>.parquet``,
     ``cohort_<site>.parquet``, ``attrition_<site>.csv``) carry the site key in their name and a ``site_source`` column, so they go to
     ``private_dir`` (default ``<out_dir>_private`` next to ``out_dir``; keep it unshared). Every site must have its own label
@@ -1006,7 +1009,8 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
     n_qualifying = sum(qualifying) if qualifying and all(q is not None for q in qualifying) else None
     t_tab = time.time()
     res = build_study_tables(pooled, out, prefix=prefix, n_bootstraps=n_bootstraps, loso=loso, attrition=first, figures=figures, workbook=False,
-                             window=(start, end), min_cell=min_cell, random_state=random_state)
+                             window=(start, end), min_cell=min_cell, random_state=random_state,
+                             benchmark_dir=(priv / "benchmark") if save_benchmark else None)
     timings["tables_figures"] = round(time.time() - t_tab, 1)
     wb = manuscript_workbook(pooled, res["tables"], out / f"{prefix}_Manuscript_Tables.xlsx", attrition=attrition, site_labels=labels, min_cell=min_cell,
                              title=document_title or f"{prefix} manuscript tables", byline=f"Authors: {document_author}" if document_author else "",
@@ -1152,4 +1156,5 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
         raise RunPrivacyError(f"{len(hits)} privacy finding(s) in the study outputs, reported by file only: {where}. "
                               "The manuscript DOCX/PDF were not written to the output folder. Do not share the folder until this is fixed.")
     return {"data": pooled, "tables": res["tables"], "workbook": wb["path"], "files": files, "comparison": comparison, "summary": res["summary"], "timings": timings,
-            "document": doc_record, "privacy_check": privacy, "private_dir": priv, "data_checks": findings, "address_table": address_used}
+            "document": doc_record, "privacy_check": privacy, "private_dir": priv, "data_checks": findings, "address_table": address_used,
+            "benchmark": res.get("benchmark")}

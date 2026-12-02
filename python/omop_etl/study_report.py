@@ -40,6 +40,7 @@ __all__ = [
     "export_workbook", "build_study_tables", "DEFAULT_ID_COLUMNS", "plot_cohort_flowchart", "explain_models", "shap_ranking",
     "plot_shap_beeswarm", "plot_shap_panels", "table_one", "logistic_regression_table", "missingness_table", "LR_DROP_COLUMNS", "study_folds", "balanced_training_indices",
     "performance_from_predictions", "encode_concept_ids", "drop_model_duplicates", "MODEL_DUPLICATES",
+    "write_benchmark_predictions", "BENCHMARK_ID_COLUMNS",
 ]
 
 DEFAULT_ID_COLUMNS = (
@@ -1129,6 +1130,73 @@ def _tuned_fit_predict(model: str, config: str, random_state: int) -> Callable:
     fit_predict.__name__ = f"{model}: {config}"
     return fit_predict
 
+
+# ------------------------------------------------------------------ frozen benchmark (0.37.3)
+#: Row keys written next to the benchmark predictions. ``site_source`` (the real site name) is never written.
+BENCHMARK_ID_COLUMNS = ("person_id", "visit_occurrence_id", "site_anon")
+
+
+def _sha256_bytes(b: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha256(b).hexdigest()
+
+
+def write_benchmark_predictions(out_dir: str | Path, df: pd.DataFrame, X: pd.DataFrame, y: pd.Series | np.ndarray, tuned: Mapping[str, Any], *,
+                                prefix: str = "Study", n_splits: int = 5, random_state: int = 42, loso_predictions: pd.DataFrame | None = None,
+                                loso_model: str | None = None) -> dict[str, Any]:
+    """Freeze the shallow-model benchmark so later models (deep or shallow challengers) are scored on exactly the same stays and folds.
+
+    Writes to ``out_dir`` (row-level: keep it with the other private intermediates, never share it):
+
+    * ``<prefix>_benchmark_oof.parquet`` - one row per stay: ``row``, the :data:`BENCHMARK_ID_COLUMNS` present in ``df``, ``y``,
+      ``fold`` (the validation fold of :func:`study_folds` with the same ``n_splits`` / ``random_state``) and one ``oof::<model>::<config>``
+      column per configuration :func:`tune_models` scored (``tuned`` must come from ``tune_models(keep_oof=True)``).
+    * ``<prefix>_benchmark_loso.parquet`` - the leave-one-site-out predictions (``site``, ``y``, ``p_raw``, ``p``...), when given.
+    * ``<prefix>_benchmark_manifest.json`` - N, readmission count, ordered feature list and its SHA-256, fold settings, the selected
+      configurations, package version and the SHA-256 of each parquet file.
+
+    Returns the manifest dict."""
+    if "oof" not in tuned:
+        raise ValueError("tuned has no 'oof': call tune_models(..., keep_oof=True).")
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    yv = np.asarray(y).astype(int)
+    if len(yv) != len(df) or len(X) != len(df):
+        raise ValueError("df, X and y must have the same rows in the same order.")
+    fold = np.full(len(yv), -1, dtype=np.int16)
+    for k, (_tr, va) in enumerate(study_folds(yv, n_splits=n_splits, random_state=random_state)):
+        fold[va] = k
+    frame = pd.DataFrame({"row": np.arange(len(yv), dtype=np.int64)})
+    for c in BENCHMARK_ID_COLUMNS:
+        if c in df.columns:
+            frame[c] = df[c].to_numpy()
+    frame["y"] = yv
+    frame["fold"] = fold
+    for (model, config), p in tuned["oof"].items():
+        frame[f"oof::{model}::{config}"] = np.asarray(p, dtype=float)
+    files: dict[str, str] = {}
+    f = out / f"{prefix}_benchmark_oof.parquet"
+    frame.to_parquet(f, index=False)
+    files[f.name] = _sha256_bytes(f.read_bytes())
+    if loso_predictions is not None:
+        lp = loso_predictions.drop(columns=[c for c in ("site_source",) if c in loso_predictions.columns])
+        f = out / f"{prefix}_benchmark_loso.parquet"
+        lp.to_parquet(f, index=False)
+        files[f.name] = _sha256_bytes(f.read_bytes())
+    features = [{"name": str(c), "dtype": str(X[c].dtype)} for c in X.columns]
+    try:
+        from omop_etl import __version__ as version
+    except Exception:  # pragma: no cover - partial import during packaging
+        version = "unknown"
+    manifest = {"n": int(len(yv)), "n_events": int(yv.sum()), "n_features": len(features), "features": features,
+                "feature_spec_sha256": _sha256_bytes(json.dumps(features, sort_keys=True).encode("utf-8")),
+                "folds": {"function": "study_folds", "n_splits": int(n_splits), "random_state": int(random_state), "balanced_training": True},
+                "selected": tuned.get("summary", {}), "loso_model": loso_model, "package_version": version, "files": files}
+    (out / f"{prefix}_benchmark_manifest.json").write_text(json.dumps(manifest, indent=1, default=str), encoding="utf-8")
+    return manifest
+
+
 # ------------------------------------------------------------------ driver
 def build_study_tables(df: pd.DataFrame, out_dir: str | Path, *, prefix: str = "Study", label_col: str = "readmitted_30d",
                        site_col: str = "site_anon", los_col: str = "index_los_days", first_stay_col: str | None = "prior_ip_count",
@@ -1137,7 +1205,8 @@ def build_study_tables(df: pd.DataFrame, out_dir: str | Path, *, prefix: str = "
                        figures: bool = False, shap_sample_n: int = 2000, shap_top: int = 10,
                        descriptive: bool = True, lr_drop_cols: Sequence[str] = LR_DROP_COLUMNS, extra_tables: Mapping[str, pd.DataFrame] | None = None,
                        first_box: str = "All patients with an inpatient or emergency-to-inpatient stay",
-                       final_box: str = "one randomly drawn stay per patient", loso_model: str = "tuned_xgboost") -> dict[str, Any]:
+                       final_box: str = "one randomly drawn stay per patient", loso_model: str = "tuned_xgboost",
+                       benchmark_dir: str | Path | None = None) -> dict[str, Any]:
     """Runs the model benchmark, tuning comparison, stay-type split, length of stay, dates and (optionally) leave-one-site-out
     on ``df`` (one row per patient) and writes ``<prefix>_*.csv`` (plus an .xlsx workbook) to ``out_dir``.
 
@@ -1155,8 +1224,16 @@ def build_study_tables(df: pd.DataFrame, out_dir: str | Path, *, prefix: str = "
     ``Missingness`` (:func:`missingness_table`; the regression leaves out ``lr_drop_cols``, composites such as the Van Walraven score); ``attrition`` also becomes a ``CONSORT_Attrition`` table. ``extra_tables``
     (``{name: DataFrame}``) are written as further CSVs and workbook sheets.
 
-    Returns ``{"tables": {name: DataFrame}, "files": [paths], "summary": {...}}``."""
+    ``benchmark_dir`` (0.37.3, off by default) also freezes the benchmark with :func:`write_benchmark_predictions`: row-level
+    out-of-fold and leave-one-site-out predictions, fold ids and a manifest. It must not be ``out_dir`` (the shareable folder).
+    No table changes.
+
+    Returns ``{"tables": {name: DataFrame}, "files": [paths], "summary": {...}}`` (plus ``"benchmark"``, the manifest, when written)."""
     out = Path(out_dir)
+    if benchmark_dir is not None and Path(benchmark_dir).resolve() == out.resolve():
+        raise ValueError("benchmark_dir must not be out_dir: the benchmark files are row-level.")
+    loso_preds: pd.DataFrame | None = None
+    loso_label: str | None = None
     out.mkdir(parents=True, exist_ok=True)
     X, y = prepare_model_matrix(df, label_col=label_col)
     tuned = tune_models(X, y, n_bootstraps=n_bootstraps, random_state=random_state, keep_oof=True)
@@ -1191,6 +1268,8 @@ def build_study_tables(df: pd.DataFrame, out_dir: str | Path, *, prefix: str = "
         # the delivered Table 5 trains on the same 50/50 upsampled sample as Tables 2 to 4, whichever model scores the held-out site
         res = evaluate_loso_transport(feats, site_col=site_col, model_type=model_type, label_col="__y", n_bootstraps=n_bootstraps,
                                       random_state=random_state, keep_predictions=True, balance_method="upsample")
+        loso_preds = res.predictions
+        loso_label = getattr(model_type, "__name__", str(model_type))
         per = res.per_site.copy()
         # the uncalibrated view a manuscript usually reports: balanced-trained scores at the 0.5 threshold on the natural held-out site
         extra = []
@@ -1240,4 +1319,8 @@ def build_study_tables(df: pd.DataFrame, out_dir: str | Path, *, prefix: str = "
     if workbook:
         files.append(str(export_workbook([(n[:31], n.replace("_", " "), t) for n, t in tables.items()], out / f"{prefix}_Tables.xlsx",
                                          title=f"{prefix} tables", subtitle=f"N = {len(y):,}; aggregate results only")))
-    return {"tables": tables, "files": files, "summary": summary}
+    result: dict[str, Any] = {"tables": tables, "files": files, "summary": summary}
+    if benchmark_dir is not None:
+        result["benchmark"] = write_benchmark_predictions(benchmark_dir, df, X, y, tuned, prefix=prefix, random_state=random_state,
+                                                          loso_predictions=loso_preds, loso_model=loso_label)
+    return result
