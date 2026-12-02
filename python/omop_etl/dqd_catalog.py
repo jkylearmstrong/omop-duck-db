@@ -32,6 +32,7 @@ import duckdb
 from omop_etl.dqd import _sanitize_bundled_limits, _sanitize_limits_cte, run_dqd
 from omop_etl.export_targets import load_cdm_schema
 from omop_etl.jsonio import strict_dumps
+from omop_etl._duckdb_compat import fetchone
 
 __all__ = ["run_dqd_catalog", "run_dqd_full", "DQD_CATALOG_CHECKS"]
 
@@ -142,7 +143,7 @@ def run_dqd_catalog(con: duckdb.DuckDBPyConnection, output_json: str | Path | No
                         "check_description": desc, "num_violated_rows": int(viol), "pct_violated_rows": round(pct, 4),
                         "num_denominator_rows": int(denom), "threshold_value": thr, "execution_status": status, "failed": failed})
 
-    concept_rows = con.execute("SELECT count(*) FROM concept").fetchone()[0] if "concept" in present else 0
+    concept_rows = fetchone(con.execute("SELECT count(*) FROM concept"))[0] if "concept" in present else 0
     death_ok = "death" in present and {"person_id", "death_date"} <= set(present["death"])
     person_ok = "person" in present and "year_of_birth" in present["person"]
     for tbl, cols in schema.items():
@@ -156,12 +157,12 @@ def run_dqd_catalog(con: duckdb.DuckDBPyConnection, output_json: str | Path | No
         for c in cols:
             add("cdmField", tbl, c.name, f"Column {tbl}.{c.name} exists.", 0 if c.name in have else 1, 1, 0.0)
         usable = [c for c in cols if c.name in have]
-        n = con.execute(f"SELECT count(*) FROM {_q(tbl)}").fetchone()[0]
+        n = fetchone(con.execute(f"SELECT count(*) FROM {_q(tbl)}"))[0]
         aggs = []
         for c in usable:
             aggs.append(f"count(*) FILTER (WHERE {_q(c.name)} IS NULL)")
             aggs.append(f"count(*) FILTER (WHERE {_q(c.name)} = 0)" if c.name.endswith("_concept_id") else "0")
-        row = con.execute(f"SELECT {', '.join(aggs)} FROM {_q(tbl)}").fetchone() if usable else ()
+        row = fetchone(con.execute(f"SELECT {', '.join(aggs)} FROM {_q(tbl)}")) if usable else ()
         pk = _PK.get(tbl, f"{tbl}_id")
         for i, c in enumerate(usable):
             nulls, zeros = row[2 * i], row[2 * i + 1]
@@ -181,73 +182,73 @@ def run_dqd_catalog(con: duckdb.DuckDBPyConnection, output_json: str | Path | No
                 lo, hi = bounds[0], (today.year if bounds[1] == "year" else bounds[1])
                 nn = n - nulls
                 if lo is not None:
-                    v = con.execute(f"SELECT count(*) FROM {_q(tbl)} WHERE {_q(c.name)} < {lo}").fetchone()[0]
+                    v = fetchone(con.execute(f"SELECT count(*) FROM {_q(tbl)} WHERE {_q(c.name)} < {lo}"))[0]
                     add("plausibleValueLow", tbl, c.name, f"{tbl}.{c.name} is at least {lo}.", v, nn, threshold_pct)
                 if hi is not None:
-                    v = con.execute(f"SELECT count(*) FROM {_q(tbl)} WHERE {_q(c.name)} > {hi}").fetchone()[0]
+                    v = fetchone(con.execute(f"SELECT count(*) FROM {_q(tbl)} WHERE {_q(c.name)} > {hi}"))[0]
                     add("plausibleValueHigh", tbl, c.name, f"{tbl}.{c.name} is at most {hi}.", v, nn, threshold_pct)
             if concept_rows and n and (tbl, c.name) in _CLASS and "concept_class_id" in present.get("concept", {}):
                 lst = ", ".join("'" + a + "'" for a in _CLASS[(tbl, c.name)])
-                v = con.execute(f"SELECT count(*) FROM {_q(tbl)} t JOIN concept r ON r.concept_id = t.{_q(c.name)} "
-                                f"WHERE t.{_q(c.name)} <> 0 AND r.concept_class_id NOT IN ({lst})").fetchone()[0]
+                v = fetchone(con.execute(f"SELECT count(*) FROM {_q(tbl)} t JOIN concept r ON r.concept_id = t.{_q(c.name)} "
+                                f"WHERE t.{_q(c.name)} <> 0 AND r.concept_class_id NOT IN ({lst})"))[0]
                 add("fkClass", tbl, c.name, f"The concept of {tbl}.{c.name} has class {'/'.join(_CLASS[(tbl, c.name)])}.", v, n, threshold_pct)
             if c.name == pk and n:
                 # like the official DQD: every row whose key occurs more than once (not only the surplus copies)
-                dup = con.execute(f"SELECT count(*) FROM (SELECT count(*) OVER (PARTITION BY {_q(pk)}) AS k FROM {_q(tbl)}) WHERE k > 1").fetchone()[0]
+                dup = fetchone(con.execute(f"SELECT count(*) FROM (SELECT count(*) OVER (PARTITION BY {_q(pk)}) AS k FROM {_q(tbl)}) WHERE k > 1"))[0]
                 add("isPrimaryKey", tbl, pk, f"{tbl}.{pk} is unique.", dup, n, threshold_pct)
             ref = _FK.get(c.name)
             if ref and ref != tbl and ref in present and n:
                 rid = f"{ref}_id" if c.name != "preceding_visit_occurrence_id" else "visit_occurrence_id"
                 if rid in present[ref]:
-                    v = con.execute(f"SELECT count(*) FROM {_q(tbl)} t WHERE t.{_q(c.name)} IS NOT NULL AND NOT EXISTS "
-                                    f"(SELECT 1 FROM {_q(ref)} r WHERE r.{_q(rid)} = t.{_q(c.name)})").fetchone()[0]
+                    v = fetchone(con.execute(f"SELECT count(*) FROM {_q(tbl)} t WHERE t.{_q(c.name)} IS NOT NULL AND NOT EXISTS "
+                                    f"(SELECT 1 FROM {_q(ref)} r WHERE r.{_q(rid)} = t.{_q(c.name)})"))[0]
                     add("isForeignKey", tbl, c.name, f"{tbl}.{c.name} resolves in {ref}.{rid}.", v, n, threshold_pct)
                     if ref == "visit_occurrence" and c.name == "visit_occurrence_id" and "person_id" in have and "person_id" in present[ref]:
-                        v = con.execute(f"SELECT count(*) FROM {_q(tbl)} t JOIN {_q(ref)} r ON r.{_q(rid)} = t.{_q(c.name)} "
-                                        f"WHERE t.person_id IS NOT NULL AND r.person_id <> t.person_id").fetchone()[0]
+                        v = fetchone(con.execute(f"SELECT count(*) FROM {_q(tbl)} t JOIN {_q(ref)} r ON r.{_q(rid)} = t.{_q(c.name)} "
+                                        f"WHERE t.person_id IS NOT NULL AND r.person_id <> t.person_id"))[0]
                         add("visitPersonMatch", tbl, c.name, f"{tbl}.person_id equals the person of its visit_occurrence.", v, n, threshold_pct)
             elif c.name.endswith("_concept_id") and concept_rows and tbl != "concept" and n:
-                v = con.execute(f"SELECT count(*) FROM {_q(tbl)} t WHERE t.{_q(c.name)} IS NOT NULL AND t.{_q(c.name)} <> 0 AND NOT EXISTS "
-                                f"(SELECT 1 FROM concept r WHERE r.concept_id = t.{_q(c.name)})").fetchone()[0]
+                v = fetchone(con.execute(f"SELECT count(*) FROM {_q(tbl)} t WHERE t.{_q(c.name)} IS NOT NULL AND t.{_q(c.name)} <> 0 AND NOT EXISTS "
+                                f"(SELECT 1 FROM concept r WHERE r.concept_id = t.{_q(c.name)})"))[0]
                 add("isForeignKey", tbl, c.name, f"{tbl}.{c.name} resolves in concept.concept_id.", v, n, threshold_pct)
             if concept_rows and tbl != "concept" and n and c.name in _DOMAIN and "domain_id" in present.get("concept", {}):
                 allowed = _DOMAIN[c.name] + (("Observation", "Measurement") if (c.name in ("measurement_concept_id", "observation_concept_id") and not strict_domains) else ())
                 lst = ", ".join("'" + a + "'" for a in allowed)
-                v = con.execute(f"SELECT count(*) FROM {_q(tbl)} t JOIN concept r ON r.concept_id = t.{_q(c.name)} "
-                                f"WHERE t.{_q(c.name)} <> 0 AND r.domain_id NOT IN ({lst})").fetchone()[0]
+                v = fetchone(con.execute(f"SELECT count(*) FROM {_q(tbl)} t JOIN concept r ON r.concept_id = t.{_q(c.name)} "
+                                f"WHERE t.{_q(c.name)} <> 0 AND r.domain_id NOT IN ({lst})"))[0]
                 add("fkDomain", tbl, c.name, f"The concept of {tbl}.{c.name} is in the {'/'.join(allowed)} domain.", v, n, threshold_pct)
             if (concept_rows and tbl != "concept" and n and c.name in _STANDARD
                     and {"standard_concept", "invalid_reason"} <= set(present.get("concept", {}))):
-                v = con.execute(f"SELECT count(*) FROM {_q(tbl)} t JOIN concept r ON r.concept_id = t.{_q(c.name)} "
-                                f"WHERE t.{_q(c.name)} <> 0 AND (r.standard_concept IS DISTINCT FROM 'S' OR r.invalid_reason IS NOT NULL)").fetchone()[0]
+                v = fetchone(con.execute(f"SELECT count(*) FROM {_q(tbl)} t JOIN concept r ON r.concept_id = t.{_q(c.name)} "
+                                f"WHERE t.{_q(c.name)} <> 0 AND (r.standard_concept IS DISTINCT FROM 'S' OR r.invalid_reason IS NOT NULL)"))[0]
                 add("isStandardValidConcept", tbl, c.name, f"The concept of {tbl}.{c.name} is standard and valid.", v, n, threshold_pct)
 
         if tbl in _PERSON_TABLES and n and "person_id" in have and "person" in present and "person_id" in present["person"]:
-            people = con.execute("SELECT count(*) FROM person").fetchone()[0]
-            miss = con.execute(f"SELECT count(*) FROM person p WHERE NOT EXISTS (SELECT 1 FROM {_q(tbl)} t WHERE t.person_id = p.person_id)").fetchone()[0]
+            people = fetchone(con.execute("SELECT count(*) FROM person"))[0]
+            miss = fetchone(con.execute(f"SELECT count(*) FROM person p WHERE NOT EXISTS (SELECT 1 FROM {_q(tbl)} t WHERE t.person_id = p.person_id)"))[0]
             add("measurePersonCompleteness", tbl, None, f"Share of persons with no row in {tbl}.", miss, people,
                 person_completeness_threshold_pct, level="TABLE", cmp="ge")
         if tbl == "condition_era" and "condition_occurrence" in present and "person_id" in have and "person_id" in present["condition_occurrence"]:
-            miss = con.execute("SELECT count(DISTINCT person_id) FROM condition_occurrence o WHERE NOT EXISTS "
-                               "(SELECT 1 FROM condition_era e WHERE e.person_id = o.person_id)").fetchone()[0]
-            den = con.execute("SELECT count(DISTINCT person_id) FROM condition_occurrence").fetchone()[0]
+            miss = fetchone(con.execute("SELECT count(DISTINCT person_id) FROM condition_occurrence o WHERE NOT EXISTS "
+                               "(SELECT 1 FROM condition_era e WHERE e.person_id = o.person_id)"))[0]
+            den = fetchone(con.execute("SELECT count(DISTINCT person_id) FROM condition_occurrence"))[0]
             add("measureConditionEraCompleteness", tbl, None, "Share of persons with a condition_occurrence but no condition_era.",
                 miss, den, threshold_pct, level="TABLE")
         if tbl == "observation_period" and n and {"observation_period_id", "person_id", "observation_period_start_date",
                                                   "observation_period_end_date"} <= set(have):
             # a self-join, not a correlated EXISTS: DuckDB returned 0 for the EXISTS form on overlapping rows
-            v = con.execute("SELECT count(DISTINCT a.observation_period_id) FROM observation_period a JOIN observation_period b ON "
+            v = fetchone(con.execute("SELECT count(DISTINCT a.observation_period_id) FROM observation_period a JOIN observation_period b ON "
                             "b.person_id = a.person_id AND b.observation_period_id <> a.observation_period_id AND "
                             "b.observation_period_start_date <= a.observation_period_end_date AND "
-                            "b.observation_period_end_date >= a.observation_period_start_date").fetchone()[0]
+                            "b.observation_period_end_date >= a.observation_period_start_date"))[0]
             add("measureObservationPeriodOverlap", tbl, "observation_period_start_date", "Observation periods of one person do not overlap.",
                 v, n, threshold_pct)
         if tbl == "measurement" and n and {"measurement_concept_id", "unit_concept_id", "value_as_number"} <= set(have):
             lim = _sanitize_limits_cte(_sanitize_bundled_limits())
-            lo, hi, den = con.execute(
+            lo, hi, den = fetchone(con.execute(
                 f"WITH {lim} SELECT count(*) FILTER (WHERE m.value_as_number < l.min_value), count(*) FILTER (WHERE m.value_as_number > l.max_value), "
                 "count(*) FROM measurement m JOIN lim l ON l.concept_id = m.measurement_concept_id AND l.unit_concept_id = m.unit_concept_id "
-                "WHERE m.value_as_number IS NOT NULL").fetchone()
+                "WHERE m.value_as_number IS NOT NULL"))
             add("plausibleValueLow", tbl, "value_as_number", "measurement.value_as_number is not below the bundled physiologic minimum "
                 "(rows whose unit matches a limit).", lo, den, threshold_pct)
             add("plausibleValueHigh", tbl, "value_as_number", "measurement.value_as_number is not above the bundled physiologic maximum "
@@ -259,20 +260,20 @@ def run_dqd_catalog(con: duckdb.DuckDBPyConnection, output_json: str | Path | No
         for sd in [d for d in dates if d.endswith(("_start_date", "_start_datetime"))]:
             ed = sd.replace("_start_date", "_end_date")
             if ed in dates:
-                v = con.execute(f"SELECT count(*) FROM {_q(tbl)} WHERE {_q(ed)} < {_q(sd)}").fetchone()[0]
-                nn = con.execute(f"SELECT count(*) FROM {_q(tbl)} WHERE {_q(ed)} IS NOT NULL AND {_q(sd)} IS NOT NULL").fetchone()[0]
+                v = fetchone(con.execute(f"SELECT count(*) FROM {_q(tbl)} WHERE {_q(ed)} < {_q(sd)}"))[0]
+                nn = fetchone(con.execute(f"SELECT count(*) FROM {_q(tbl)} WHERE {_q(ed)} IS NOT NULL AND {_q(sd)} IS NOT NULL"))[0]
                 add("plausibleStartBeforeEnd", tbl, sd, f"{tbl}.{ed} is not before {sd}.", v, nn, threshold_pct)
         for d in dates:
-            nn = con.execute(f"SELECT count(*) FROM {_q(tbl)} WHERE {_q(d)} IS NOT NULL").fetchone()[0]
+            nn = fetchone(con.execute(f"SELECT count(*) FROM {_q(tbl)} WHERE {_q(d)} IS NOT NULL"))[0]
             if person_ok:
-                v = con.execute(f"SELECT count(*) FROM {_q(tbl)} t JOIN person p ON p.person_id = t.person_id "
-                                f"WHERE t.{_q(d)} IS NOT NULL AND p.year_of_birth IS NOT NULL AND year(t.{_q(d)}) < p.year_of_birth").fetchone()[0]
+                v = fetchone(con.execute(f"SELECT count(*) FROM {_q(tbl)} t JOIN person p ON p.person_id = t.person_id "
+                                f"WHERE t.{_q(d)} IS NOT NULL AND p.year_of_birth IS NOT NULL AND year(t.{_q(d)}) < p.year_of_birth"))[0]
                 add("plausibleAfterBirth", tbl, d, f"{tbl}.{d} is not before the person's birth year.", v, nn, threshold_pct)
             if death_ok and tbl != "death":
-                v = con.execute(f"SELECT count(*) FROM {_q(tbl)} t JOIN (SELECT person_id, min(death_date) AS dd FROM death GROUP BY 1) x "
-                                f"ON x.person_id = t.person_id WHERE t.{_q(d)} > x.dd + INTERVAL '{int(death_grace_days)}' DAY").fetchone()[0]
+                v = fetchone(con.execute(f"SELECT count(*) FROM {_q(tbl)} t JOIN (SELECT person_id, min(death_date) AS dd FROM death GROUP BY 1) x "
+                                f"ON x.person_id = t.person_id WHERE t.{_q(d)} > x.dd + INTERVAL '{int(death_grace_days)}' DAY"))[0]
                 add("plausibleBeforeDeath", tbl, d, f"{tbl}.{d} is within {int(death_grace_days)} days after death at most.", v, nn, threshold_pct)
-            v = con.execute(f"SELECT count(*) FROM {_q(tbl)} WHERE CAST({_q(d)} AS DATE) > DATE '{today.isoformat()}'").fetchone()[0]
+            v = fetchone(con.execute(f"SELECT count(*) FROM {_q(tbl)} WHERE CAST({_q(d)} AS DATE) > DATE '{today.isoformat()}'"))[0]
             add("plausibleFutureDate", tbl, d, f"{tbl}.{d} is not after {today.isoformat()}.", v, nn, threshold_pct)
 
     return _package(results, cdm_version, output_json)

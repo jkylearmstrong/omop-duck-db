@@ -27,6 +27,7 @@ import duckdb
 import pandas as pd
 
 from omop_etl.extract import _make_engine, _masked, _sa, _scrub, resolve_url
+from omop_etl._duckdb_compat import fetchone
 
 __all__ = ["to_sql", "verify_transfer"]
 
@@ -240,7 +241,7 @@ def to_sql(con: duckdb.DuckDBPyConnection, tables: Sequence[str] | Mapping[str, 
             uni_len = {}
             for c in names:
                 if is_uni[c] and dialect == "oracle" and types[c].upper().startswith("VARCHAR"):
-                    uni_len[c] = _unicode_text_length(con.execute(f'SELECT max(length("{c}")) FROM {frm}').fetchone()[0], varchar_length)
+                    uni_len[c] = _unicode_text_length(fetchone(con.execute(f'SELECT max(length("{c}")) FROM {frm}'))[0], varchar_length)
             cols = [sa.Column(_server_name(c, dialect), _sa_type(sa, types[c], dialect, uni_len.get(c, varchar_length), unicode_text=is_uni[c])) for c in names]
             check = [c for c in names if codec and types[c].upper().startswith("VARCHAR") and not is_uni[c]]
             bad: dict[str, int] = {}
@@ -305,7 +306,7 @@ def verify_transfer(con: duckdb.DuckDBPyConnection, tables: Sequence[str] | Mapp
                 src, kind = _source_sql(source)
                 frm = src if kind == "table" else f"{src} AS q"
                 desc = con.execute(f"DESCRIBE SELECT * FROM {frm}").fetchall()
-                n_local = con.execute(f"SELECT count(*) FROM {frm}").fetchone()[0]
+                n_local = fetchone(con.execute(f"SELECT count(*) FROM {frm}"))[0]
                 prep = engine.dialect.identifier_preparer   # quotes reserved words (note_nlp.offset) and nothing else
                 qname = (f"{prep.quote_schema(schema)}." if schema else "") + prep.quote(_server_name(target, dialect))
                 n_remote = conn.execute(sa.text(f"SELECT count(*) FROM {qname}")).scalar()
@@ -315,8 +316,8 @@ def verify_transfer(con: duckdb.DuckDBPyConnection, tables: Sequence[str] | Mapp
                     rc = prep.quote(_server_name(name, dialect))
                     q_local = f'count("{name}")' + (f', sum("{name}"), min("{name}"), max("{name}")' if numeric else "")
                     q_remote = f"count(CASE WHEN {rc} IS NOT NULL THEN 1 END)" + (f", sum({rc}), min({rc}), max({rc})" if numeric else "")   # count(<LOB column>) is an error on Oracle
-                    a = con.execute(f"SELECT {q_local} FROM {frm}").fetchone()
-                    b = conn.execute(sa.text(f"SELECT {q_remote} FROM {qname}")).fetchone()
+                    a = fetchone(con.execute(f"SELECT {q_local} FROM {frm}"))
+                    b = fetchone(conn.execute(sa.text(f"SELECT {q_remote} FROM {qname}")))
                     for label, x, y in zip(("non_null", "sum", "min", "max"), a, b):
                         fx = None if x is None else float(x)
                         fy = None if y is None else float(y)

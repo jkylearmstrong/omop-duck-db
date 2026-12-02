@@ -15,6 +15,7 @@ from typing import Any, Mapping
 
 import duckdb
 import pandas as pd
+from omop_etl._duckdb_compat import fetchone
 
 __all__ = ["write_custom_covariates", "write_custom_features", "register_custom_concepts", "custom_concept_registry",
            "export_custom_concept_registry", "check_custom_concepts", "DERIVED_VALUE_TYPE_CONCEPT_ID", "LOCAL_CONCEPT_MIN"]
@@ -25,8 +26,8 @@ CUSTOM_VOCABULARY = "omop-duck-db"
 
 
 def _has_table(con: duckdb.DuckDBPyConnection, name: str) -> bool:
-    return bool(con.execute("SELECT count(*) FROM information_schema.tables WHERE lower(table_name) = ? AND table_catalog = current_database() "
-                            "AND table_schema = current_schema()", [name]).fetchone()[0])
+    return bool(fetchone(con.execute("SELECT count(*) FROM information_schema.tables WHERE lower(table_name) = ? AND table_catalog = current_database() "
+                            "AND table_schema = current_schema()", [name]))[0])
 
 
 def write_custom_covariates(
@@ -70,7 +71,7 @@ def write_custom_covariates(
         raise ValueError(f"two features share one concept id: {dict(concepts)}")
     if _has_table(con, "concept"):
         for key, (cid, _) in concepts.items():
-            row = con.execute("SELECT concept_code, vocabulary_id FROM concept WHERE concept_id = ?", [int(cid)]).fetchone()
+            row = fetchone(con.execute("SELECT concept_code, vocabulary_id FROM concept WHERE concept_id = ?", [int(cid)]))
             if row and (row[0], row[1]) != (key, CUSTOM_VOCABULARY):
                 raise ValueError(f"concept id {cid} for feature {key} is already used by {row[0]} ({row[1]}); "
                                  "use register_custom_concepts() to pick ids that do not collide")
@@ -79,7 +80,7 @@ def write_custom_covariates(
         ids = ", ".join(str(int(v[0])) for v in concepts.values())
         con.execute(f"DELETE FROM measurement WHERE measurement_concept_id IN ({ids}) "
                     "AND person_id IN (SELECT person_id FROM _custom_cov)")
-        start = con.execute("SELECT COALESCE(MAX(measurement_id), 0) FROM measurement").fetchone()[0]
+        start = fetchone(con.execute("SELECT COALESCE(MAX(measurement_id), 0) FROM measurement"))[0]
         con.execute(f"""
             INSERT INTO measurement (measurement_id, person_id, measurement_concept_id, measurement_date, measurement_datetime,
                                      measurement_type_concept_id, value_as_number, unit_concept_id, visit_occurrence_id, measurement_source_value)
@@ -91,7 +92,7 @@ def write_custom_covariates(
         con.unregister("_custom_cov")
     if register_concepts and _has_table(con, "concept"):
         for key, (cid, name) in concepts.items():
-            if not con.execute("SELECT count(*) FROM concept WHERE concept_id = ?", [int(cid)]).fetchone()[0]:
+            if not fetchone(con.execute("SELECT count(*) FROM concept WHERE concept_id = ?", [int(cid)]))[0]:
                 con.execute("INSERT INTO concept (concept_id, concept_name, domain_id, vocabulary_id, concept_class_id, standard_concept, "
                             "concept_code, valid_start_date, valid_end_date) VALUES (?, ?, 'Measurement', 'omop-duck-db', 'Custom covariate', 'S', ?, "
                             "DATE '1970-01-01', DATE '2099-12-31')", [int(cid), name, key])

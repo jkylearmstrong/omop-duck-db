@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from omop_etl.paths import sanitize_sql_path
+from omop_etl._duckdb_compat import fetchone
 
 __all__ = ["ResourceConfig", "detect_system_ram", "pick_spill_directory", "configure_resources"]
 
@@ -221,7 +222,7 @@ def configure_resources(
         con.execute(f"SET memory_limit = '{mb}MB'")
         limit = f"{mb}MB"
     else:
-        limit = str(con.execute("SELECT current_setting('memory_limit')").fetchone()[0])
+        limit = str(fetchone(con.execute("SELECT current_setting('memory_limit')"))[0])
         notes.append("Physical RAM could not be detected; left DuckDB's default memory_limit in place.")
 
     if temp_directory is None:

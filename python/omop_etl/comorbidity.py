@@ -35,6 +35,7 @@ import duckdb
 
 from omop_etl._arrow import to_arrow_table
 from omop_etl.build_omop_cdm import _resource_path
+from omop_etl._duckdb_compat import fetchone
 
 _CSV_HEADER = ["index", "domain", "column", "label", "weight", "code_system", "code", "note"]
 _ICD_SYSTEMS = ("ICD10CM", "ICD9CM")
@@ -228,7 +229,7 @@ def _resolve_concept_ancestor(con) -> tuple[str | None, str]:
             candidates.append(ref)
     for ref in candidates:
         try:
-            row = con.execute(f"SELECT ancestor_concept_id, descendant_concept_id FROM {ref} LIMIT 1").fetchone()
+            row = fetchone(con.execute(f"SELECT ancestor_concept_id, descendant_concept_id FROM {ref} LIMIT 1"))
         except (duckdb.CatalogException, duckdb.BinderException):
             continue
         if row is not None:
@@ -422,10 +423,10 @@ def _profile(con, spec: _Spec, fn: str, cohort_table, cohort_id, person_col, ind
                 "column; every row of the table is profiled.", UserWarning, stacklevel=3)
         else:
             cohort_where = f"c.{_quote_ident(cdef)} = {cohort}"
-    null_rows = con.execute(
+    null_rows = fetchone(con.execute(
         f"SELECT count(*) FROM {qualified} AS c WHERE (c.{_quote_ident(person)} IS NULL "
         f"OR c.{_quote_ident(index_col)} IS NULL)" + (f" AND {cohort_where}" if cohort_where else "")
-    ).fetchone()[0]
+    ))[0]
     if null_rows:
         raise ValueError(
             f"{cohort_table!r} has {null_rows} row(s) with a NULL {person_col} or {index_date_col}; "

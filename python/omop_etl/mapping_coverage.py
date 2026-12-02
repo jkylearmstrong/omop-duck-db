@@ -22,6 +22,7 @@ import numpy as np
 import pandas as pd
 
 from omop_etl.disclosure import DEFAULT_MIN_CELL
+from omop_etl._duckdb_compat import fetchone
 
 __all__ = ["mapping_coverage_report", "COVERAGE_DOMAINS"]
 
@@ -49,7 +50,7 @@ def _table_exists(con: Any, table: str) -> bool:
 
 def _vocab_loaded(con: Any) -> bool:
     try:
-        return int(con.execute("SELECT COUNT(*) FROM concept").fetchone()[0]) > 0
+        return int(fetchone(con.execute("SELECT COUNT(*) FROM concept"))[0]) > 0
     except Exception:
         return False
 
@@ -87,10 +88,10 @@ def mapping_coverage_report(con: Any, domains: Mapping[str, tuple[str, str]] | N
         base = (f'SELECT COALESCE(CAST("{srccol}" AS VARCHAR), \'(null)\') AS code, '
                 f'CASE WHEN COALESCE("{idcol}", 0) <> 0 THEN 1 ELSE 0 END AS mapped, "{idcol}" AS cid FROM "{table}"')
         per_code = f"SELECT code, COUNT(*) AS n, SUM(mapped) AS m FROM ({base}) GROUP BY code"
-        tot = con.execute(
+        tot = fetchone(con.execute(
             f"SELECT COALESCE(SUM(n), 0), COALESCE(SUM(m), 0), COUNT(*), "
             f"COALESCE(SUM(CASE WHEN m = n THEN 1 ELSE 0 END), 0), COALESCE(SUM(CASE WHEN m > 0 AND m < n THEN 1 ELSE 0 END), 0), "
-            f"COALESCE(SUM(CASE WHEN m = 0 THEN 1 ELSE 0 END), 0) FROM ({per_code})").fetchone()
+            f"COALESCE(SUM(CASE WHEN m = 0 THEN 1 ELSE 0 END), 0) FROM ({per_code})"))
         n, m, ncodes, full, part, none = (int(x) for x in tot)
         if n == 0:
             rec["status"] = "empty"
@@ -100,9 +101,9 @@ def mapping_coverage_report(con: Any, domains: Mapping[str, tuple[str, str]] | N
                    n_codes_partially_mapped=part, n_codes_unmapped=none, pct_rows_mapped=100.0 * m / n,
                    pct_codes_fully_mapped=100.0 * full / ncodes if ncodes else np.nan, status="ok")
         if vocab:
-            std = con.execute(
+            std = fetchone(con.execute(
                 f"SELECT COUNT(*) FROM ({base}) b JOIN concept c ON c.concept_id = b.cid WHERE b.mapped = 1 AND c.standard_concept = 'S'"
-            ).fetchone()[0]
+            ))[0]
             rec["pct_rows_standard"] = 100.0 * int(std) / n
         srows.append(rec)
         # unmapped source codes, most frequent first; rare codes are folded into one line

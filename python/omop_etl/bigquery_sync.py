@@ -15,6 +15,7 @@ import re
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
 import duckdb
+from omop_etl._duckdb_compat import fetchone
 
 __all__ = ["VOCABULARY_TABLES", "read_bigquery_table", "sync_vocabulary_from_bigquery"]
 
@@ -81,9 +82,9 @@ def read_bigquery_table(con: duckdb.DuckDBPyConnection, source: str, table: str,
     read = reader or _bq_reader(billing_project, client)
     ref = f"{src}.{tbl}"
 
-    schema = con.execute("SELECT current_schema()").fetchone()[0]
-    kind = con.execute("SELECT table_type FROM information_schema.tables WHERE table_schema = ? AND lower(table_name) = lower(?)",
-                       [schema, tbl]).fetchone()
+    schema = fetchone(con.execute("SELECT current_schema()"))[0]
+    kind = fetchone(con.execute("SELECT table_type FROM information_schema.tables WHERE table_schema = ? AND lower(table_name) = lower(?)",
+                       [schema, tbl]))
     if kind is not None and "VIEW" in kind[0].upper():
         raise ValueError(f"target {schema}.{tbl} is a view; refusing to replace or append to it")
     exists = kind is not None

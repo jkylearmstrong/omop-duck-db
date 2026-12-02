@@ -16,6 +16,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 from omop_etl.sqlsafe import check_ident
+from omop_etl._duckdb_compat import fetchone
 
 
 # -----------------------------------------------------------------------------
@@ -711,9 +712,9 @@ def vocabulary_preflight(
     # Check required vocabularies
     for vocab in req:
         try:
-            cnt = con.execute(
+            cnt = fetchone(con.execute(
                 f"SELECT count(*) FROM {concept_tbl} WHERE vocabulary_id = '{vocab}'"
-            ).fetchone()[0]
+            ))[0]
             report["vocabularies"][vocab] = cnt
             if cnt == 0:
                 report["passed"] = False
@@ -725,12 +726,12 @@ def vocabulary_preflight(
 
     # Check ATC hierarchy descendants in concept_ancestor
     try:
-        atc_desc = con.execute(f"""
+        atc_desc = fetchone(con.execute(f"""
             SELECT count(DISTINCT ca.descendant_concept_id)
             FROM {ca_tbl} ca
             JOIN {concept_tbl} c ON ca.ancestor_concept_id = c.concept_id
             WHERE c.vocabulary_id = 'ATC'
-        """).fetchone()[0]
+        """))[0]
         report["atc_counts"]["total_descendants"] = atc_desc
         if atc_desc == 0 and "ATC" in required:
             report["passed"] = False
@@ -740,15 +741,15 @@ def vocabulary_preflight(
 
     # Check drug_type_concept_id breakdown in drug_exposure
     try:
-        has_de = con.execute(
+        has_de = fetchone(con.execute(
             "SELECT count(*) FROM information_schema.tables WHERE lower(table_name) = 'drug_exposure'"
-        ).fetchone()[0] > 0
+        ))[0] > 0
         if has_de:
             p_sql = ", ".join(str(int(x)) for x in p_ids) if p_ids else "NULL"
             a_sql = ", ".join(str(int(x)) for x in a_ids) if a_ids else "NULL"
             d_sql = ", ".join(str(int(x)) for x in d_ids) if d_ids else "NULL"
             all_sql = ", ".join(str(int(x)) for x in all_known_ids) if all_known_ids else "NULL"
-            dt_stats = con.execute(f"""
+            dt_stats = fetchone(con.execute(f"""
                 SELECT
                     count(CASE WHEN drug_type_concept_id IN ({p_sql}) THEN 1 END) AS prescribed,
                     count(CASE WHEN drug_type_concept_id IN ({a_sql}) THEN 1 END) AS administered,
@@ -760,7 +761,7 @@ def vocabulary_preflight(
                     count(CASE WHEN drug_type_concept_id = 38000175 THEN 1 END) AS dispensed_38000175,
                     count(*) AS total
                 FROM drug_exposure
-            """).fetchone()
+            """))
             if dt_stats:
                 total_cnt = int(dt_stats[8] or 0)
                 p_cnt = int(dt_stats[0] or 0)
@@ -786,7 +787,7 @@ def vocabulary_preflight(
         pass
 
     try:
-        report["concept_count"] = int(con.execute(f"SELECT count(*) FROM {concept_tbl}").fetchone()[0])
+        report["concept_count"] = int(fetchone(con.execute(f"SELECT count(*) FROM {concept_tbl}"))[0])
         report["vocabulary_reachable"] = True
     except Exception:
         report["concept_count"] = sum(report["vocabularies"].values())
@@ -799,16 +800,16 @@ def vocabulary_preflight(
         ("measurement", "measurement_concept_id"),
     ]:
         try:
-            has_tbl = con.execute(
+            has_tbl = fetchone(con.execute(
                 f"SELECT count(*) FROM information_schema.tables WHERE lower(table_name) = '{tbl}'"
-            ).fetchone()[0] > 0
+            ))[0] > 0
             if has_tbl:
-                stats = con.execute(f"""
+                stats = fetchone(con.execute(f"""
                     SELECT
                         count(*) AS total,
                         count(CASE WHEN {col} = 0 OR {col} IS NULL THEN 1 END) AS unmapped
                     FROM {tbl}
-                """).fetchone()
+                """))
                 tot, unmap = stats[0], stats[1]
                 rate = (unmap / tot) if tot > 0 else 0.0
                 report["unmapped_shares"][tbl] = {

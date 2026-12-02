@@ -18,6 +18,7 @@ import pandas as pd
 
 from omop_etl.measurement_filter import DEFAULT_PHYSIOLOGIC_BOUNDS
 from omop_etl.sqlsafe import check_ident
+from omop_etl._duckdb_compat import fetchone
 
 __all__ = [
     "audit_code_list_coverage",
@@ -88,14 +89,14 @@ def audit_code_list_coverage(
     actual_table = table_name or default_table
 
     # Verify table existence
-    has_table = con.execute(
+    has_table = fetchone(con.execute(
         f"SELECT COUNT(*) FROM information_schema.tables WHERE lower(table_name) = '{actual_table.lower()}';"
-    ).fetchone()[0] > 0
+    ))[0] > 0
     if not has_table:
         # Check views
-        has_view = con.execute(
+        has_view = fetchone(con.execute(
             f"SELECT COUNT(*) FROM information_schema.views WHERE lower(table_name) = '{actual_table.lower()}';"
-        ).fetchone()[0] > 0
+        ))[0] > 0
         if not has_view:
             raise ValueError(f"Target OMOP table or view '{actual_table}' does not exist on this connection.")
 
@@ -108,7 +109,7 @@ def audit_code_list_coverage(
                 actual_site_expr = f't."{c}"'
                 break
         if not actual_site_expr and "person_id" in cols:
-            has_person = con.execute("SELECT COUNT(*) FROM information_schema.tables WHERE lower(table_name) = 'person';").fetchone()[0] > 0
+            has_person = fetchone(con.execute("SELECT COUNT(*) FROM information_schema.tables WHERE lower(table_name) = 'person';"))[0] > 0
             if has_person:
                 p_cols = [r[0].lower() for r in con.execute("DESCRIBE SELECT * FROM person LIMIT 0;").fetchall()]
                 for c in (site_col, "site_anon", "site_id", "site"):
@@ -959,7 +960,7 @@ def suggest_source_mappings(
         tables = {r[0].lower() for r in con.execute("SHOW TABLES").fetchall()}
         if "concept" not in tables:
             try:
-                if con.execute("SELECT 1 FROM central_vocab.main.concept LIMIT 1").fetchone():
+                if fetchone(con.execute("SELECT 1 FROM central_vocab.main.concept LIMIT 1")):
                     vocab_ref = "central_vocab.main.concept"
             except Exception:
                 pass

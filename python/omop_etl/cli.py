@@ -33,6 +33,7 @@ from omop_etl import (
     build_mortality_cohort,
     execute_circe_cohort,
 )
+from omop_etl._duckdb_compat import fetchone
 
 
 def _add_manifest_args(p: argparse.ArgumentParser) -> None:
@@ -508,12 +509,12 @@ def handle_build(args: argparse.Namespace) -> int:
         con = duckdb.connect(args.target, read_only=True)
         try:
             for t in ("person", "visit_occurrence", "condition_occurrence", "measurement", "drug_exposure"):
-                m.add_step(f"rows:{t}", con.execute(f"SELECT count(*) FROM {t}").fetchone()[0])
-            m.add_step("observation_period:total", con.execute("SELECT count(*) FROM observation_period").fetchone()[0])
+                m.add_step(f"rows:{t}", fetchone(con.execute(f"SELECT count(*) FROM {t}"))[0])
+            m.add_step("observation_period:total", fetchone(con.execute("SELECT count(*) FROM observation_period"))[0])
             if args.use_enrollment != "false":
-                m.add_step("observation_period:enrollment_spans", con.execute(
+                m.add_step("observation_period:enrollment_spans", fetchone(con.execute(
                     "SELECT count(*) FROM observation_period WHERE period_type_concept_id = ?",
-                    [args.enrollment_type_concept_id]).fetchone()[0], use_enrollment=args.use_enrollment,
+                    [args.enrollment_type_concept_id]))[0], use_enrollment=args.use_enrollment,
                     enrollment_type_concept_id=args.enrollment_type_concept_id)
         finally:
             con.close()
@@ -583,9 +584,9 @@ def handle_cohort(args: argparse.Namespace) -> int:
                 return 1
             circe_def = json.loads(Path(args.circe_json).read_text(encoding="utf-8"))
             execute_circe_cohort(con, circe_def, target_cohort_table=args.out)
-        count = con.execute(f"SELECT count(*) FROM {args.out}").fetchone()[0]
+        count = fetchone(con.execute(f"SELECT count(*) FROM {args.out}"))[0]
         for t in ("person", "visit_occurrence"):
-            manifest.add_step(f"source_rows:{t}", con.execute(f"SELECT count(*) FROM {t}").fetchone()[0])
+            manifest.add_step(f"source_rows:{t}", fetchone(con.execute(f"SELECT count(*) FROM {t}"))[0])
         manifest.add_step("cohort_rows", count)
         print(f"Cohort '{args.out}' generated with {count} records.")
         con.close()

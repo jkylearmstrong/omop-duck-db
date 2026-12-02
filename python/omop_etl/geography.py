@@ -35,6 +35,7 @@ import numpy as np
 import pandas as pd
 
 from omop_etl.custom_covariates import DERIVED_VALUE_TYPE_CONCEPT_ID, write_custom_covariates
+from omop_etl._duckdb_compat import fetchone
 
 __all__ = [
     "RUCA_MISSING", "SDI_MISSING", "SDI_LABELS", "SDI_PROBS",
@@ -147,8 +148,8 @@ def read_sdi_table(source: Any) -> pd.DataFrame:
 
 
 def _has_table(con, name: str) -> bool:
-    return bool(con.execute("SELECT count(*) FROM information_schema.tables WHERE table_schema = current_schema() "
-                            "AND table_name = ?", [name]).fetchone()[0])
+    return bool(fetchone(con.execute("SELECT count(*) FROM information_schema.tables WHERE table_schema = current_schema() "
+                            "AND table_name = ?", [name]))[0])
 
 
 _ADDRESS_COLUMNS = ("person_id", "zip5", "address_start", "address_end", "preferred")
@@ -167,7 +168,7 @@ def find_address_tables(con) -> list[dict[str, Any]]:
             continue
         cols = {r[0].lower() for r in con.execute(f'DESCRIBE "{t}"').fetchall()}
         missing = [c for c in _ADDRESS_COLUMNS if c not in cols]
-        rows = None if missing else int(con.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0])
+        rows = None if missing else int(fetchone(con.execute(f'SELECT count(*) FROM "{t}"'))[0])
         out.append({"table": t, "missing_columns": missing, "rows": rows})
     return out
 
@@ -188,8 +189,8 @@ def _location_has_zip(con) -> bool:
     if not (_has_table(con, "person") and _has_table(con, "location")):
         return False
     try:
-        return con.execute("SELECT 1 FROM person p JOIN location l ON l.location_id = p.location_id "
-                           f"WHERE {zip5_sql('l.zip')} IS NOT NULL LIMIT 1").fetchone() is not None
+        return fetchone(con.execute("SELECT 1 FROM person p JOIN location l ON l.location_id = p.location_id "
+                           f"WHERE {zip5_sql('l.zip')} IS NOT NULL LIMIT 1")) is not None
     except duckdb.Error:
         return False
 

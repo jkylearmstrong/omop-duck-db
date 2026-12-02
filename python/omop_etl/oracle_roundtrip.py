@@ -70,6 +70,7 @@ import duckdb
 import pandas as pd
 
 from omop_etl.extract import _load_mapping, _make_engine, _scrub
+from omop_etl._duckdb_compat import fetchone
 
 __all__ = [
     "OracleColumn",
@@ -197,7 +198,7 @@ def _apply_probe(table: OracleTable, row: Sequence[Any]) -> None:
 
 def _current_owner(cur) -> str:
     cur.execute("SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual")
-    return cur.fetchone()[0]
+    return fetchone(cur)[0]
 
 
 def describe_oracle(cur, tables: Sequence[str] | str = "all", *, schema: str | None = None,
@@ -250,7 +251,7 @@ def describe_oracle(cur, tables: Sequence[str] | str = "all", *, schema: str | N
         sql = _probe_sql(tbl)
         if probe and sql:
             cur.execute(sql)
-            _apply_probe(tbl, cur.fetchone())
+            _apply_probe(tbl, fetchone(cur))
         elif sql:
             for c in tbl.columns:
                 if c.probed:
@@ -346,7 +347,7 @@ def _rows_to_fp(table: OracleTable, values: Sequence[Any], *, kinds_float: set[s
 def _unicode_db(cur) -> bool:
     try:
         cur.execute("SELECT value FROM nls_database_parameters WHERE parameter = 'NLS_CHARACTERSET'")
-        return str(cur.fetchone()[0]).upper() in ("AL32UTF8", "UTF8")
+        return str(fetchone(cur)[0]).upper() in ("AL32UTF8", "UTF8")
     except Exception:  # cannot tell: converting is always correct, only slower
         return False
 
@@ -357,7 +358,7 @@ def fingerprint_oracle(cur, table: OracleTable, *, unicode_db: bool | None = Non
         unicode_db = _unicode_db(cur)
     exprs = ["COUNT(*)"] + [e for c in table.columns for e in _ora_exprs(c, unicode_db)]
     cur.execute(f"SELECT {', '.join(f'TO_CHAR({e})' for e in exprs)} FROM {table.qualified}")
-    return _rows_to_fp(table, cur.fetchone())
+    return _rows_to_fp(table, fetchone(cur))
 
 
 def _duck_exprs(c: OracleColumn) -> list[str]:
@@ -388,7 +389,7 @@ def _duck_exprs(c: OracleColumn) -> list[str]:
 def fingerprint_duckdb(con: duckdb.DuckDBPyConnection, table: OracleTable, *, relation: str | None = None) -> dict[str, Any]:
     """The same fingerprint computed by DuckDB on the copy (``relation``: table or view to read, default the table's DuckDB name)."""
     exprs = ["count(*)"] + [e for c in table.columns for e in _duck_exprs(c)]
-    row = con.execute(f"SELECT {', '.join(exprs)} FROM {relation or _dq(table.name)}").fetchone()
+    row = fetchone(con.execute(f"SELECT {', '.join(exprs)} FROM {relation or _dq(table.name)}"))
     return _rows_to_fp(table, row)
 
 
@@ -423,7 +424,7 @@ def fingerprint_postgres(conn, schema: str, table: OracleTable) -> dict[str, Any
     exprs = ["count(*)"] + [e for c in table.columns for e in _pg_exprs(c)]
     with conn.cursor() as cur:
         cur.execute(f"SELECT {', '.join(exprs)} FROM {_dq(schema)}.{_dq(table.name)}")
-        row = cur.fetchone()
+        row = fetchone(cur)
     return _rows_to_fp(table, row)
 
 
@@ -563,8 +564,8 @@ def _row_level(ocon, table: OracleTable, con: duckdb.DuckDBPyConnection, chunksi
             con.execute(f"INSERT INTO {_dq(stage)} SELECT {casts} FROM _ora_df")
             con.unregister("_ora_df")
         names = ", ".join(_dq(c.name) for c in cols)
-        a = con.execute(f"SELECT count(*) FROM (SELECT {names} FROM {_dq(stage)} EXCEPT ALL SELECT {names} FROM {_dq(table.name)})").fetchone()[0]
-        b = con.execute(f"SELECT count(*) FROM (SELECT {names} FROM {_dq(table.name)} EXCEPT ALL SELECT {names} FROM {_dq(stage)})").fetchone()[0]
+        a = fetchone(con.execute(f"SELECT count(*) FROM (SELECT {names} FROM {_dq(stage)} EXCEPT ALL SELECT {names} FROM {_dq(table.name)})"))[0]
+        b = fetchone(con.execute(f"SELECT count(*) FROM (SELECT {names} FROM {_dq(table.name)} EXCEPT ALL SELECT {names} FROM {_dq(stage)})"))[0]
     finally:
         con.execute(f"DROP TABLE IF EXISTS {_dq(stage)}")
     return int(a), int(b), skipped
@@ -657,12 +658,12 @@ def mirror_oracle(url: str, out: str | os.PathLike, *, schema: str | None = None
         info = {"read_only_snapshot": bool(snapshot)}
         try:
             cur.execute("SELECT banner FROM v$version WHERE ROWNUM = 1")
-            info["server_version"] = cur.fetchone()[0]
+            info["server_version"] = fetchone(cur)[0]
         except Exception:
             info["server_version"] = f"Oracle {ocon.version}"
         try:
             cur.execute("SELECT value FROM nls_database_parameters WHERE parameter = 'NLS_CHARACTERSET'")
-            info["NLS_CHARACTERSET"] = cur.fetchone()[0]
+            info["NLS_CHARACTERSET"] = fetchone(cur)[0]
         except Exception:
             info["NLS_CHARACTERSET"] = "not readable with this account"
         unicode_db = str(info["NLS_CHARACTERSET"]).upper() in ("AL32UTF8", "UTF8")

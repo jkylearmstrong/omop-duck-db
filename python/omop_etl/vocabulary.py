@@ -7,6 +7,7 @@ import warnings
 import duckdb
 
 from .build_omop_cdm import _connection_is_read_only, load_macros
+from omop_etl._duckdb_compat import fetchone
 
 EXPECTED_VOCAB_TABLES = [
     "concept",
@@ -23,12 +24,12 @@ EXPECTED_VOCAB_TABLES = [
 
 def check_vocabulary_version(con):
     """Query the vocabulary version and summary metrics from the database."""
-    res = con.execute("""
+    res = fetchone(con.execute("""
         SELECT vocabulary_version 
         FROM vocabulary 
         WHERE vocabulary_id = 'None' 
         LIMIT 1
-    """).fetchone()
+    """))
     version = res[0] if res else "Unknown"
 
     counts = con.execute("""
@@ -40,7 +41,7 @@ def check_vocabulary_version(con):
 
     total_concepts = sum(c[1] for c in counts)
     try:
-        total_relationships = con.execute("SELECT COUNT(*) FROM concept_relationship").fetchone()[0]
+        total_relationships = fetchone(con.execute("SELECT COUNT(*) FROM concept_relationship"))[0]
     except Exception:
         total_relationships = 0
 
@@ -184,7 +185,7 @@ def load_vocabulary(vocab_dir, db_path="omop_cdm.duckdb", sanitize_cpt4=True, sa
                     );
                 """)
 
-            row_count = con.execute(f"SELECT COUNT(*) FROM {table_name}").fetchone()[0]
+            row_count = fetchone(con.execute(f"SELECT COUNT(*) FROM {table_name}"))[0]
             if row_count == 0:
                 raise ValueError(f"Table {table_name} loaded with zero rows")
 
@@ -286,17 +287,17 @@ def _same_file(a, b):
 
 def _primary_database_file(con):
     """Absolute path of the connection's current database file, or None for an in-memory database."""
-    row = con.execute(
+    row = fetchone(con.execute(
         "SELECT path FROM duckdb_databases() WHERE database_name = current_database()"
-    ).fetchone()
+    ))
     return os.path.abspath(row[0]) if row and row[0] else None
 
 
 def _attached_central_vocab(con):
     """None if no ``central_vocab`` database is attached, else its path ('' if it has none)."""
-    row = con.execute(
+    row = fetchone(con.execute(
         f"SELECT path FROM duckdb_databases() WHERE database_name = {_sql_string(CENTRAL_VOCAB_ALIAS)}"
-    ).fetchone()
+    ))
     return None if row is None else (row[0] or "")
 
 
@@ -341,7 +342,7 @@ def _expose_central_vocab_tables(con):
     nothing is written to either database file. A populated local table, or any temp object of the
     same name (e.g. a view left by ``attach_central_vocabulary()``), is left alone.
     """
-    primary = con.execute("SELECT current_database()").fetchone()[0]
+    primary = fetchone(con.execute("SELECT current_database()"))[0]
     if primary == CENTRAL_VOCAB_ALIAS:
         return
     names = ", ".join(_sql_string(t) for t in _CENTRAL_VOCAB_TABLES)
@@ -360,9 +361,9 @@ def _expose_central_vocab_tables(con):
         if table not in central or table not in local or table in session:
             continue
         ident = _sql_identifier(table)
-        has_rows = con.execute(
+        has_rows = fetchone(con.execute(
             f"SELECT EXISTS (SELECT 1 FROM {_sql_identifier(primary)}.main.{ident})"
-        ).fetchone()[0]
+        ))[0]
         if not has_rows:
             con.execute(
                 f"CREATE OR REPLACE TEMP VIEW {ident} AS "
@@ -373,7 +374,7 @@ def _expose_central_vocab_tables(con):
 def _has_vocabulary_rows(con):
     """Whether ``concept`` resolves (locally or through the search path) and holds at least one row."""
     try:
-        return bool(con.execute("SELECT EXISTS (SELECT 1 FROM concept)").fetchone()[0])
+        return bool(fetchone(con.execute("SELECT EXISTS (SELECT 1 FROM concept)"))[0])
     except duckdb.CatalogException:
         return False
 
@@ -381,12 +382,12 @@ def _has_vocabulary_rows(con):
 def _has_vocabulary_tables(con):
     """Whether the primary or temp catalog holds any vocabulary table or view (even an empty or dangling one)."""
     names = ", ".join(_sql_string(t) for t in _CENTRAL_VOCAB_TABLES)
-    return con.execute(
+    return fetchone(con.execute(
         "SELECT EXISTS (SELECT 1 FROM ("
         "SELECT database_name, table_name AS name FROM duckdb_tables() "
         "UNION ALL SELECT database_name, view_name FROM duckdb_views() WHERE NOT internal"
         f") WHERE lower(name) IN ({names}) AND database_name IN (current_database(), 'temp'))"
-    ).fetchone()[0]
+    ))[0]
 
 
 def _search_path_with_central_vocab(current):
@@ -427,7 +428,7 @@ def _configure_omop_connection(con, explicit_vocab, auto_attach_vocab, load_sql_
     empty_vocab = False
     if vocab_attached:
         # A search_path the caller set on a connection passed in is kept, with central_vocab appended.
-        current = con.execute("SELECT current_setting('search_path')").fetchone()[0]
+        current = fetchone(con.execute("SELECT current_setting('search_path')"))[0]
         wanted = _search_path_with_central_vocab(current)
         if wanted != current:
             con.execute(f"SET search_path = {_sql_string(wanted)}")

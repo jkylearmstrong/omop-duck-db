@@ -13,6 +13,7 @@ import pandas as pd
 
 from omop_etl.cohort import ConsortAttrition
 from ._arrow import to_arrow_table
+from omop_etl._duckdb_compat import fetchone
 
 __all__ = [
     "CohortFlow",
@@ -66,15 +67,15 @@ class CohortFlow:
         con = self.con
         anchor_col = _ANCHORS[self.anchor]
         base = self._base_sql()
-        counts = [("All visits", *con.execute(
-            "SELECT COUNT(*), COUNT(DISTINCT v.person_id) FROM visit_occurrence v").fetchone())]
+        counts = [("All visits", *fetchone(con.execute(
+            "SELECT COUNT(*), COUNT(DISTINCT v.person_id) FROM visit_occurrence v")))]
         counts.append((f"Index visit types {self.visit_concept_ids}",
-                       *con.execute(f"SELECT COUNT(*), COUNT(DISTINCT v.person_id) {base}").fetchone()))
+                       *fetchone(con.execute(f"SELECT COUNT(*), COUNT(DISTINCT v.person_id) {base}"))))
         preds: list[str] = []
         for name, pred in self.steps:
             preds.append(f"({pred})")
-            counts.append((name, *con.execute(
-                f"SELECT COUNT(*), COUNT(DISTINCT v.person_id) {base} AND " + " AND ".join(preds)).fetchone()))
+            counts.append((name, *fetchone(con.execute(
+                f"SELECT COUNT(*), COUNT(DISTINCT v.person_id) {base} AND " + " AND ".join(preds)))))
         where = base + ("".join(f" AND {p}" for p in preds))
         sel = (f"SELECT v.person_id AS subject_id, v.visit_occurrence_id, v.visit_concept_id, "
                f"v.{anchor_col} AS cohort_start_date, v.visit_end_date AS cohort_end_date, "
@@ -83,8 +84,8 @@ class CohortFlow:
             sel = (f"SELECT * EXCLUDE rn FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY subject_id "
                    f"ORDER BY cohort_start_date, visit_occurrence_id) rn FROM ({sel})) WHERE rn = 1")
             counts.append(("One index visit per person",
-                           con.execute(f"SELECT COUNT(*), COUNT(DISTINCT subject_id) FROM ({sel})").fetchone()[0],
-                           con.execute(f"SELECT COUNT(DISTINCT subject_id) FROM ({sel})").fetchone()[0]))
+                           fetchone(con.execute(f"SELECT COUNT(*), COUNT(DISTINCT subject_id) FROM ({sel})"))[0],
+                           fetchone(con.execute(f"SELECT COUNT(DISTINCT subject_id) FROM ({sel})"))[0]))
         self._cohort_sql = sel + " ORDER BY subject_id, visit_occurrence_id" if not self.one_visit_per_person else sel
         self.cohort = con.execute(self._cohort_sql).df()
         n0 = max(int(counts[0][1]), 1)
@@ -122,12 +123,12 @@ class CohortFlow:
         if self.follow_up_days is not None:
             n = len(c)
             try:
-                short = con.execute(
+                short = fetchone(con.execute(
                     "WITH c AS (SELECT * FROM cohort_df), obs AS (SELECT person_id, MAX(observation_period_end_date) e "
                     "FROM observation_period GROUP BY 1), d AS (SELECT person_id, MIN(death_date) dd FROM death GROUP BY 1) "
                     f"SELECT COUNT(*) FROM c LEFT JOIN obs ON obs.person_id=c.subject_id LEFT JOIN d ON d.person_id=c.subject_id "
                     f"WHERE obs.e IS NULL OR (obs.e < CAST(c.visit_end_date AS DATE) + {int(self.follow_up_days)} "
-                    "AND (d.dd IS NULL OR d.dd > obs.e))" if self._reg() else "SELECT 0").fetchone()[0]
+                    "AND (d.dd IS NULL OR d.dd > obs.e))" if self._reg() else "SELECT 0"))[0]
                 add(f"{self.follow_up_days}-day follow-up verifiable", short == 0,
                     f"{short}/{n} rows censored by end of observation before day {self.follow_up_days} and not dead "
                     "(handle as censored or add an exclusion step)")

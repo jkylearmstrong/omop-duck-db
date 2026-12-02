@@ -23,6 +23,7 @@ import pandas as pd
 from omop_etl.build_omop_cdm import _resource_path
 from omop_etl.jsonio import strict_dumps
 from ._arrow import to_arrow_table
+from omop_etl._duckdb_compat import fetchone
 
 
 _PLAUSIBLE_DATE_TABLES = [
@@ -66,13 +67,13 @@ def run_dqd(
     results: list[dict[str, Any]] = []
 
     def _has_table(tbl: str) -> bool:
-        cnt = con.execute(f"SELECT COUNT(*) FROM information_schema.tables WHERE lower(table_name) = '{tbl.lower()}';").fetchone()[0]
+        cnt = fetchone(con.execute(f"SELECT COUNT(*) FROM information_schema.tables WHERE lower(table_name) = '{tbl.lower()}';"))[0]
         return cnt > 0
 
     def _get_row_count(tbl: str) -> int:
         if not _has_table(tbl):
             return 0
-        return con.execute(f"SELECT COUNT(*) FROM {tbl};").fetchone()[0]
+        return fetchone(con.execute(f"SELECT COUNT(*) FROM {tbl};"))[0]
 
     # Core CDM tables
     tables = [
@@ -158,7 +159,7 @@ def run_dqd(
             if total == 0:
                 continue
 
-            null_count = con.execute(f"SELECT COUNT(*) FROM {tbl} WHERE {fld} IS NULL;").fetchone()[0]
+            null_count = fetchone(con.execute(f"SELECT COUNT(*) FROM {tbl} WHERE {fld} IS NULL;"))[0]
             pct = round((null_count / total * 100.0), 2)
             results.append({
                 "check_id": f"FIELD_NOT_NULL_{tbl.upper()}_{fld.upper()}",
@@ -193,7 +194,7 @@ def run_dqd(
             total = _get_row_count(tbl)
             if total == 0:
                 continue
-            dup_count = con.execute(f"SELECT COUNT(*) - COUNT(DISTINCT {pk}) FROM {tbl};").fetchone()[0]
+            dup_count = fetchone(con.execute(f"SELECT COUNT(*) - COUNT(DISTINCT {pk}) FROM {tbl};"))[0]
             pct = round((dup_count / total * 100.0), 2)
             results.append({
                 "check_id": f"FIELD_PK_UNIQUE_{tbl.upper()}_{pk.upper()}",
@@ -221,11 +222,11 @@ def run_dqd(
                 total = _get_row_count(tbl)
                 if total == 0:
                     continue
-                orphan_count = con.execute(f"""
+                orphan_count = fetchone(con.execute(f"""
                     SELECT COUNT(*) FROM {tbl} t
                     LEFT JOIN person p ON t.person_id = p.person_id
                     WHERE p.person_id IS NULL;
-                """).fetchone()[0]
+                """))[0]
                 pct = round((orphan_count / total * 100.0), 2)
                 results.append({
                     "check_id": f"FIELD_FK_PERSON_{tbl.upper()}",
@@ -255,14 +256,14 @@ def run_dqd(
                 total = _get_row_count(tbl)
                 if total == 0:
                     continue
-                linked_total = con.execute(f"SELECT COUNT(*) FROM {tbl} WHERE visit_occurrence_id IS NOT NULL;").fetchone()[0]
+                linked_total = fetchone(con.execute(f"SELECT COUNT(*) FROM {tbl} WHERE visit_occurrence_id IS NOT NULL;"))[0]
                 if linked_total == 0:
                     continue
-                mismatch_count = con.execute(f"""
+                mismatch_count = fetchone(con.execute(f"""
                     SELECT COUNT(*) FROM {tbl} t
                     JOIN visit_occurrence vo ON t.visit_occurrence_id = vo.visit_occurrence_id
                     WHERE t.visit_occurrence_id IS NOT NULL AND t.person_id != vo.person_id;
-                """).fetchone()[0]
+                """))[0]
                 pct = round((mismatch_count / linked_total * 100.0), 2)
                 results.append({
                     "check_id": f"FIELD_FK_PERSON_VISIT_CONSISTENCY_{tbl.upper()}",
@@ -283,10 +284,10 @@ def run_dqd(
         if _has_table("visit_occurrence"):
             vo_total = _get_row_count("visit_occurrence")
             if vo_total > 0:
-                dup_rows = con.execute("""
+                dup_rows = fetchone(con.execute("""
                     SELECT COALESCE(SUM(n), 0) FROM (
                         SELECT COUNT(*) AS n FROM visit_occurrence
-                        GROUP BY visit_occurrence_id HAVING COUNT(*) > 1)""").fetchone()[0]
+                        GROUP BY visit_occurrence_id HAVING COUNT(*) > 1)"""))[0]
                 dup_rows = int(dup_rows)
                 results.append({
                     "check_id": "FIELD_PK_DUPLICATE_VISIT_OCCURRENCE",
@@ -318,12 +319,12 @@ def run_dqd(
                 continue
 
             # Standard concept conformance (concepts != 0 should have standard_concept = 'S')
-            non_std_count = con.execute(f"""
+            non_std_count = fetchone(con.execute(f"""
                 SELECT COUNT(*) FROM {tbl} t
                 LEFT JOIN concept c ON t.{fld} = c.concept_id
                 -- an id absent from the vocabulary entirely is as unmapped as a non-standard one (M-14)
                 WHERE t.{fld} != 0 AND (c.concept_id IS NULL OR c.standard_concept != 'S' OR c.standard_concept IS NULL);
-            """).fetchone()[0]
+            """))[0]
             pct_non_std = round((non_std_count / total * 100.0), 2)
             results.append({
                 "check_id": f"CONCEPT_STANDARD_{tbl.upper()}_{fld.upper()}",
@@ -354,12 +355,12 @@ def run_dqd(
             if total == 0:
                 continue
 
-            viol_cnt = con.execute(f"""
+            viol_cnt = fetchone(con.execute(f"""
                 SELECT COUNT(*) FROM {tbl}
                 WHERE {start_f} IS NOT NULL 
                   AND {end_f} IS NOT NULL 
                   AND {start_f} > {end_f};
-            """).fetchone()[0]
+            """))[0]
             pct = round((viol_cnt / total * 100.0), 2)
             results.append({
                 "check_id": f"TEMPORAL_START_BEFORE_END_{tbl.upper()}",
@@ -391,11 +392,11 @@ def run_dqd(
                 if total == 0:
                     continue
 
-                pre_birth_cnt = con.execute(f"""
+                pre_birth_cnt = fetchone(con.execute(f"""
                     SELECT COUNT(*) FROM {tbl} t
                     JOIN person p ON t.person_id = p.person_id
                     WHERE t.{dt_f} < make_date(p.year_of_birth, COALESCE(p.month_of_birth, 1), COALESCE(p.day_of_birth, 1));
-                """).fetchone()[0]
+                """))[0]
                 pct = round((pre_birth_cnt / total * 100.0), 2)
                 results.append({
                     "check_id": f"TEMPORAL_BIRTH_BEFORE_EVENT_{tbl.upper()}",
@@ -425,11 +426,11 @@ def run_dqd(
                 "ORDER BY ordinal_position", [tbl]).fetchall()]
             for col in cols:
                 lo_lit, hi_lit = f"DATE '{lo_s}'", f"DATE '{hi_s}'"
-                n_total, n_bad, n_early, n_late = con.execute(
+                n_total, n_bad, n_early, n_late = fetchone(con.execute(
                     f'SELECT count("{col}"), '
                     f'count(*) FILTER (WHERE "{col}" < {lo_lit} OR "{col}" > {hi_lit}), '
                     f'count(*) FILTER (WHERE "{col}" < {lo_lit}), '
-                    f'count(*) FILTER (WHERE "{col}" > {hi_lit}) FROM {tbl}').fetchone()
+                    f'count(*) FILTER (WHERE "{col}" > {hi_lit}) FROM {tbl}'))
                 pct = (100.0 * n_bad / n_total) if n_total else 0.0
                 failed = pct > date_fail_threshold_pct
                 results.append({
@@ -453,7 +454,7 @@ def run_dqd(
     if "FIELD" in check_levels_set and _has_table("observation_period"):
         op_lo = datetime.date.fromisoformat(str(observation_period_min)[:10]).isoformat()
         op_hi = datetime.date.fromisoformat(str(plausible_date_range[1])[:10]).isoformat()             if plausible_date_range[1] is not None else datetime.date.today().isoformat()
-        n_total, n_bad, n_early, n_late, n_inv = con.execute(
+        n_total, n_bad, n_early, n_late, n_inv = fetchone(con.execute(
             "SELECT count(*), "
             f"count(*) FILTER (WHERE observation_period_start_date < DATE '{op_lo}' "
             f"OR observation_period_end_date > DATE '{op_hi}' "
@@ -461,7 +462,7 @@ def run_dqd(
             f"count(*) FILTER (WHERE observation_period_start_date < DATE '{op_lo}'), "
             f"count(*) FILTER (WHERE observation_period_end_date > DATE '{op_hi}'), "
             "count(*) FILTER (WHERE observation_period_end_date < observation_period_start_date) "
-            "FROM observation_period").fetchone()
+            "FROM observation_period"))
         if n_total:
             pct = 100.0 * n_bad / n_total
             results.append({

@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 
 from .federation import audit_cell_suppression
+from omop_etl._duckdb_compat import fetchone
 
 
 class ConsortiumCohortDiagnostics:
@@ -282,7 +283,7 @@ def consortium_cohort_diagnostics(
 
     # Check total subjects in cohort
     count_sql = f"SELECT COUNT(DISTINCT {subj_col}) FROM {cohort_table} {filter_cid}"
-    n_subjects = int(con.execute(count_sql).fetchone()[0])
+    n_subjects = int(fetchone(con.execute(count_sql))[0])
     if n_subjects == 0:
         raise ValueError(f"No patients found in {cohort_table!r} with cohort_id={cohort_id}.")
 

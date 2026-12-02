@@ -12,6 +12,7 @@ import warnings
 from typing import Any
 
 import duckdb
+from omop_etl._duckdb_compat import fetchone
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$")
 _COLUMN = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*|"[^"]+")$')
@@ -48,9 +49,9 @@ def check_key_collisions(
     if rel is None:
         raise ValueError(f"Invalid source {source!r}.")
     key = key_expr.format(col=f"CAST({id_column} AS VARCHAR)" if "{col}" in key_expr else id_column)
-    ids, keys = con.execute(
+    ids, keys = fetchone(con.execute(
         f"SELECT COUNT(DISTINCT {id_column}), COUNT(DISTINCT {key}) FROM {rel} WHERE {id_column} IS NOT NULL"
-    ).fetchone()
+    ))
     ids, keys = int(ids), int(keys)
     res = {"source": source, "id_column": id_column, "distinct_ids": ids, "distinct_keys": keys,
            "lost": ids - keys, "ok": ids == keys}
@@ -98,6 +99,6 @@ def check_etl_keys(
         res = check_key_collisions(con, relation, f'"{found}"' if not found.isidentifier() else found,
                                    key_expr=key_expr, on_collision=on_collision)
         res.update(table=table, cdm_table=cdm_table,
-                   cdm_rows=int(con.execute(f"SELECT count(*) FROM {cdm_table}").fetchone()[0]))
+                   cdm_rows=int(fetchone(con.execute(f"SELECT count(*) FROM {cdm_table}"))[0]))
         out.append(res)
     return out
