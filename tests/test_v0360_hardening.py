@@ -309,7 +309,7 @@ def test_s4_template_0360_censored_sentence_and_optional_params(tmp_path):
 
     out = full_manuscript_markdown(read_workbook_tables(wb), [], workbook=wb, run={"n_sites": 5, "bootstraps": 1000}, params=params)
     md_txt = out["markdown"]
-    assert out["template"] in ("0.36.0", "0.36.1", "0.37.0")
+    assert out["template"] in ("0.36.0", "0.36.1", "0.37.0", "0.37.1")
     assert "stored at their reported numeric limit with their OMOP operator concept recorded" in md_txt
     assert "Supported by NIH Grant R01-000000." in md_txt
     assert "The authors declare no competing interests." in md_txt

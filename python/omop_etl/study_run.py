@@ -210,6 +210,18 @@ class RunPrivacyError(RuntimeError):
     """A shareable study output contains a real site name (raised by :func:`run_study` after the scan; the message names files, never sites)."""
 
 
+def _allowed_passages(params: Mapping[str, Any] | str | Path | None) -> list[str]:
+    """The study team's review-board statement and author affiliations, the passages that may name an institution."""
+    from omop_etl.manuscript_document import _param_authors
+    from omop_etl.manuscript_text import load_params
+
+    p = dict(params) if isinstance(params, Mapping) else load_params(params)
+    out = [str(p["irb_statement"])] if p.get("irb_statement") else []
+    for a in _param_authors(p):
+        out += [str(x) for x in a["affiliations"]]
+    return out
+
+
 def _privacy_names(sites: Sequence[str], labels: Mapping[str, str], site_names: Sequence[str] | str | Path | None) -> list[str]:
     """Names the output scan looks for: the given real names plus the site keys, except keys too short or too label-like to search for
     (a key ``A`` would match ``Site A``)."""
@@ -1000,6 +1012,17 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
                              table5=table5, sdi_missing_term=sdi_missing_term,
                              table6_increments=dec["table6_increments"], table6_missing=dec["table6_missing"], sheet_site_labels=sheet_site_labels,
                              check_bootstrap_intervals=n_bootstraps >= 50)  # fewer draws: a smoke run, its percentile CIs are not meaningful
+    # Dr. Rubin's BMI-by-age question (2026-11-23): written with every run, so a deliverable never needs it made by hand (C370)
+    import warnings
+
+    from omop_etl.data_gaps import DataGapWarning
+    from omop_etl.manuscript_tables import bmi_age_readmission
+
+    try:
+        bmi_age_readmission(pooled, min_cell=min_cell).to_csv(out / f"{prefix}_BMI_by_Age.csv", index=False)
+        res["files"].append(str(out / f"{prefix}_BMI_by_Age.csv"))
+    except ValueError as e:  # no age or BMI column: say so in the run record rather than fail the run
+        warnings.warn(DataGapWarning(f"BMI by age not written: {e}", "bmi_by_age"), stacklevel=2)
     sens_summary = None
     if sensitivity:
         from omop_etl.study_report import stay_sensitivity
@@ -1069,7 +1092,9 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
         names = _privacy_names(sites, labels, site_names)
         if names:
             hits, skipped = scan(out, names)
-            s_hits, s_skipped = scan_files(staged, names)
+            # the review-board statement and the affiliations may name the institution (Dr. Rubin, 2026-11-18); only the rendered
+            # document is excused, and only inside those passages (C370 withheld its document for its own review-board statement)
+            s_hits, s_skipped = scan_files(staged, names, allowed_passages=_allowed_passages(manuscript_params))
             hits += s_hits
             skipped += s_skipped
             # a document that could not be read is not called clean; images carry no searchable text here
@@ -1098,6 +1123,8 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
                                                        "unit_converted": dict(sorted(unit_converted.items())),
                                                        "medication_combination_share": dict(sorted(combination_share.items())),
                                                        "hemoglobin_from_hematocrit": hgb_from_hct,
+                                                       # the exact model columns, so a count that moves is explained by name (C370: 96, not the 97 expected)
+                                                       "model_features": list((res.get("summary") or {}).get("features") or []),
                                                        "n": int(len(pooled)), "qualifying_stays": n_qualifying, "bootstraps": n_bootstraps, "random_state": random_state, "timings_seconds": timings,
                                                        "cohort_params": json.loads(json.dumps(c_params, default=str)),
                                                        "address_table": {"requested": address_table, "used": dict(sorted(address_used.items()))},

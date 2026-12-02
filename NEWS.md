@@ -1,3 +1,12 @@
+# omopduckdb 0.37.1
+
+Kyle's review of C370 (2026-12-01). No model, cohort or feature change: C370's saved results re-render unchanged except for one sentence.
+
+- **Template v0.37.1**: Section 3.1 reads "blood pressure and BMI are the mean ..." when laboratory values are last values (v0.37.0 dropped the "and").
+- **The run's privacy scan excuses the review-board statement and the affiliations**: `scan_files(..., allowed_passages=)` takes the passages out of the rendered document's text (PDF, Word, Markdown) before it searches for site names, so an institution named there (Dr. Rubin, 2026-11-18) no longer withholds the manuscript. A name anywhere else is still a hit, file names are never excused, and a passage under six words is ignored, so an affiliation that is only an institution's name excuses nothing. `run_study` takes the passages from `manuscript_params` (`irb_statement`, author affiliations). C370 withheld its document for its own review-board statement and had to be re-run with the shareable parameters.
+- **`<prefix>_BMI_by_Age.csv` with every run** (`bmi_age_readmission`, Dr. Rubin's BMI-by-age question); C370's was made by hand.
+- **The run record names its model columns** (`model_features`; `features` in the study summary). The release gate checks them (`model_feature_problems()`): no raw concept id, no acute lab or `lab_*_last` column against the decisions, not both prior inpatient counts, no repeat, and with `--expect-features FILE` exactly the reviewed list. Asked for in every record written by 0.37.1 or later. Kyle, after C370 had 96 model features where 97 were expected (the visit-type indicator is not built when every index stay has the same visit type): a count that moves must be explained by name.
+
 # omopduckdb 0.37.0
 
 The final model run (C370). Dr. Rubin's settled laboratory decisions and Kyle's model-matrix items 16 and 17; manuscript template v0.37.0. The package preset changes, so a run on 0.37.0 refits every model; saved features can be reused (extraction is unchanged).
