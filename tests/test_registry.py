@@ -1,0 +1,127 @@
+"""Champion-challenger registry (deep-model plan, work item 3): register, gate, promote, rollback, verify, CLI."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "python"))
+
+from omop_etl import registry as R  # noqa: E402
+from omop_etl.cli import main as cli  # noqa: E402
+from omop_etl.model_bundle import BundleIntegrityError, write_model_bundle  # noqa: E402
+
+SPEC = {"features": [{"name": "a", "dtype": "float", "impute": 0.0}, {"name": "b", "dtype": "float", "impute": 0.0}]}
+
+
+def _bundle(path, coef, version="1"):
+    return write_model_bundle(path, name="demo", version=version, feature_spec=SPEC,
+                              components=[{"kind": "logistic", "filename": "glm.json", "content": {"intercept": -2.0, "coef": coef}}])
+
+
+def _data(n=6000, seed=0):
+    rng = np.random.default_rng(seed)
+    x = rng.normal(size=(n, 2))
+    lin = -2.2 + 1.0 * x[:, 0] + 0.8 * x[:, 1]
+    y = (rng.random(n) < 1 / (1 + np.exp(-lin))).astype(int)
+    weak = 1 / (1 + np.exp(-(-2.2 + 1.0 * x[:, 0])))          # champion ignores b
+    strong = 1 / (1 + np.exp(-lin))                             # challenger is the true model
+    sites = np.array(list("ABCDE"))[np.arange(n) % 5]
+    sex = np.where(rng.random(n) < 0.5, "F", "M")
+    return y, weak, strong, sites, sex
+
+
+def test_gate_passes_a_better_calibrated_model_and_blocks_a_worse_one():
+    y, weak, strong, sites, sex = _data()
+    good = R.check_promotion(y, weak, strong, sites=sites, subgroups={"sex": sex}, criteria={"n_boot": 200})
+    assert good["passed"], good["checks"]
+    names = good["checks"]["check"].tolist()
+    assert any(n.startswith("Worst site") for n in names) and any(n.startswith("Worst sex group") for n in names)
+    bad = R.check_promotion(y, strong, weak, criteria={"n_boot": 200})
+    assert not bad["passed"]
+    assert not bad["checks"].set_index("check").loc["AUROC gain, lower 95% bound", "passed"]
+    # aggregate only: one row per check, no per-row output
+    assert len(good["checks"]) <= 10
+
+
+def test_small_groups_are_not_judged():
+    y, weak, strong, sites, _ = _data(n=400)
+    res = R.check_promotion(y, weak, strong, sites=sites, criteria={"n_boot": 50, "min_group_events": 1000})
+    row = res["checks"][res["checks"]["check"].str.startswith("Worst site")].iloc[0]
+    assert row["passed"] is None
+
+
+def test_register_promote_rollback_and_audit_log(tmp_path):
+    reg = tmp_path / "reg"
+    R.register(reg, _bundle(tmp_path / "v1", [1.0, 0.0]), model_id="xgb-c370", by="kyle", reason="C370 champion v1")
+    R.register(reg, _bundle(tmp_path / "v2", [1.0, 0.8], "2"), model_id="mlp-1", by="kyle")
+    assert set(R.list_models(reg)["status"]) == {"challenger"}
+    R.promote(reg, "xgb-c370", by="kyle", reason="first champion")       # first champion needs no evidence
+    with pytest.raises(R.RegistryError, match="passing check_promotion"):
+        R.promote(reg, "mlp-1", by="kyle", reason="looks better")
+    y, weak, strong, *_ = _data()
+    ev = R.check_promotion(y, weak, strong, criteria={"n_boot": 200})
+    R.promote(reg, "mlp-1", by="kyle", reason="passed the gate", evidence=ev)
+    st = R.list_models(reg).set_index("model")["status"]
+    assert st["mlp-1"] == "champion" and st["xgb-c370"] == "retired" and R.champion(reg) == "mlp-1"
+    R.rollback(reg, by="kyle", reason="shadow drift")
+    assert R.champion(reg) == "xgb-c370" and R.list_models(reg).set_index("model")["status"]["mlp-1"] == "retired"
+    log = R.load_registry(reg)["events"]
+    assert [e["action"] for e in log] == ["register", "register", "promote", "promote", "rollback"]
+    assert log[3]["evidence"] and log[3]["previous"] == "xgb-c370"
+    with pytest.raises(R.RegistryError, match="already registered"):
+        R.register(reg, tmp_path / "v1", model_id="mlp-1", by="kyle")
+
+
+def test_force_needs_a_reason_and_is_logged(tmp_path):
+    reg = tmp_path / "reg"
+    R.register(reg, _bundle(tmp_path / "v1", [1.0, 0.0]), model_id="a", by="k")
+    R.register(reg, _bundle(tmp_path / "v2", [1.0, 0.5]), model_id="b", by="k")
+    R.promote(reg, "a", by="k", reason="first")
+    with pytest.raises(R.RegistryError, match="needs a reason"):
+        R.promote(reg, "b", by="k", reason=" ", force=True)
+    R.promote(reg, "b", by="k", reason="study team override", force=True)
+    assert R.load_registry(reg)["events"][-1]["forced"] is True
+
+
+def test_tampering_is_caught(tmp_path):
+    reg = tmp_path / "reg"
+    R.register(reg, _bundle(tmp_path / "v1", [1.0, 0.0]), model_id="a", by="k")
+    assert R.verify(reg)["ok"].all()
+    glm = reg / "models" / "a" / "glm.json"
+    glm.write_text(glm.read_text().replace("-2.0", "-1.0"))
+    rep = R.verify(reg)
+    assert not rep["ok"].any() and "SHA-256" in rep["error"].iloc[0]
+    with pytest.raises(BundleIntegrityError):
+        R.promote(reg, "a", by="k", reason="first")
+    bad = tmp_path / "bad"
+    _bundle(bad, [1.0, 0.0])
+    (bad / "blend.json").write_text("{}")
+    with pytest.raises(BundleIntegrityError):
+        R.register(reg, bad, model_id="c", by="k")
+
+
+def test_cli_round_trip(tmp_path, capsys):
+    reg = str(tmp_path / "reg")
+    _bundle(tmp_path / "v1", [1.0, 0.0]); _bundle(tmp_path / "v2", [1.0, 0.8])
+    assert cli(["registry", "register", "--registry", reg, "--bundle", str(tmp_path / "v1"), "--id", "a", "--by", "k"]) == 0
+    assert cli(["registry", "register", "--registry", reg, "--bundle", str(tmp_path / "v2"), "--id", "b", "--by", "k"]) == 0
+    assert cli(["registry", "promote", "--registry", reg, "--id", "a", "--by", "k", "--reason", "first"]) == 0
+    y, weak, strong, sites, _ = _data()
+    scores = tmp_path / "s.csv"
+    pd.DataFrame({"outcome": y, "p_champion": weak, "p_challenger": strong, "site": sites}).to_csv(scores, index=False)
+    crit = tmp_path / "c.json"; crit.write_text(json.dumps({"n_boot": 100}))
+    ev = tmp_path / "ev.json"
+    assert cli(["registry", "check", "--scores", str(scores), "--site-col", "site", "--criteria", str(crit), "--out", str(ev)]) == 0
+    assert json.loads(ev.read_text())["passed"] is True
+    assert cli(["registry", "promote", "--registry", reg, "--id", "b", "--by", "k", "--reason", "gate", "--evidence", str(ev)]) == 0
+    assert cli(["registry", "verify", "--registry", reg]) == 0
+    assert cli(["registry", "rollback", "--registry", reg, "--by", "k", "--reason", "r"]) == 0
+    capsys.readouterr()
+    assert cli(["registry", "list", "--registry", reg]) == 0
+    assert "champion" in capsys.readouterr().out
