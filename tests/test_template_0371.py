@@ -46,3 +46,17 @@ def test_mean_lab_run_reads_as_before():
 def test_v0370_had_the_missing_and():
     # documents the C370 wording that 0.37.1 fixes
     assert "blood pressure, BMI are the mean" in _render("0.37.0", last_labs=True)
+
+
+def test_rerender_skips_figures_labelled_by_an_earlier_suffix(tmp_path):
+    # re-rendering a C370 folder (which holds <name>.png and its <name>_C370.png copy) as C371 delivered <name>_C370_C371.png
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("upgrade_script", Path(__file__).resolve().parents[1] / "scripts" / "upgrade_manuscript_workbook.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    for n in ("Study_Figure1_Cohort_Flowchart", "Study_Figure1_Cohort_Flowchart_C370", "Study_Figure_SHAP_4Panel",
+              "Study_Figure_SHAP_4Panel_C370", "Study_Figure_SHAP_XGBoost", "Other_Figure"):
+        (tmp_path / f"{n}.png").write_bytes(b"png")
+    names = [f.name for f in mod.run_figures(tmp_path, "Study")]
+    assert names == ["Study_Figure1_Cohort_Flowchart.png", "Study_Figure_SHAP_4Panel.png", "Study_Figure_SHAP_XGBoost.png"]

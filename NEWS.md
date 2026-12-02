@@ -3,6 +3,7 @@
 One wording fix from Kyle's review of the C370 deliverable (2026-12-01); manuscript template v0.37.1. No model, cohort, feature or table change, so a C370 run is re-rendered (`scripts/upgrade_manuscript_workbook.py`), not refitted.
 
 - **Section 3.1 lost an "and" in a last-value run**: "blood pressure, BMI are the mean ..." now reads "blood pressure and BMI are the mean ..."; a mean-lab run still reads "blood pressure, BMI and laboratory values are the mean ...".
+- **Re-rendering a labelled folder**: `upgrade_manuscript_workbook.py --suffix` took the earlier deliverable's labelled figure copies for run figures, so re-rendering C370 as C371 also wrote `<name>_C370_C371.png`; it now copies only the run's own figures (`run_figures()`).
 
 # omopduckdb 0.37.0
 
