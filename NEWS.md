@@ -1,6 +1,7 @@
 # omopduckdb (development)
 
 - **torch pinned** (deep-model groundwork): `config/reference_env.json` records torch 2.15.0 (the CPU wheel the v0.37.3 release image installed) and, under a new `dgx` block, the NGC 25.01 build (2.6.0). The Docker image and the live-db CI job install `torch==2.15.0` instead of `torch>=2.0`. `scripts/check_env.py` probes torch, treats it as optional (a site without the `[deep]` extra still passes) and takes `--dgx` to compare the DGX image against the NGC build; `dgx-build.yml` passes it.
+- **Champion bundle export** (deep-model plan, work item 2): `omop_etl.champion.export_study_bundle()` refits the configuration the study's grid selected (XGBoost, F1-selected, as in Table 5) with the study's own preparation (50/50 training sample, training medians) and writes a hash-verified model bundle: native XGBoost JSON, imputation values in the feature spec, prevalence calibration (Platt, slope 1, intercept `logit(rate)`), capacity risk tiers (top 10% high, next 15% moderate) and `provenance.json`. With a benchmark manifest it refuses a modelling matrix whose feature hash differs. `holdout_cutoff=` trains on stays admitted before a date (the temporal gate). Before returning it reloads the bundle and checks it reproduces the fitted pipeline (tolerance 1e-6: XGBoost works in float32). `run_study(export_champion=True, holdout_cutoff=...)` / `reproduce_study.py --export-champion --holdout-cutoff` write the bundles to `<private_dir>/champion/`. Bundles are fitted on patient rows and stay private.
 
 # omopduckdb 0.37.3
 
