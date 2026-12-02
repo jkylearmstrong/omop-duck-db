@@ -6,7 +6,10 @@ Examples:
     python scripts/check_env.py --policy pinned                    # fail if pinned tools or compatible library ranges fail
     python scripts/check_env.py --policy exact                     # fail if any version differs from reference_env.json
     python scripts/check_env.py --image omopduckdb:ci --policy pinned
-    python scripts/check_env.py --image omopduckdb:dgx --skip-r --policy report
+    python scripts/check_env.py --image omopduckdb:dgx --skip-r --dgx --policy compatible
+
+Components listed under "optional" in reference_env.json (torch) may be absent: a site environment without the [deep] extra
+still passes; when present they must be in range. --dgx compares against the "dgx" block (the NGC PyTorch build).
 """
 from __future__ import annotations
 
@@ -30,12 +33,13 @@ _PY_MODULES = {
     "scikit-learn": "sklearn",
     "xgboost": "xgboost",
     "numpy": "numpy",
+    "torch": "torch",
 }
 
 _PROBE_SNIPPET = r"""
 import importlib, json, platform, re, shutil, subprocess
 mods = {"duckdb": "duckdb", "pandas": "pandas", "pyarrow": "pyarrow",
-        "scikit-learn": "sklearn", "xgboost": "xgboost", "numpy": "numpy"}
+        "scikit-learn": "sklearn", "xgboost": "xgboost", "numpy": "numpy", "torch": "torch"}
 out = {"python": platform.python_version()}
 for name, mod in mods.items():
     try:
@@ -136,8 +140,12 @@ def compare_environment(
     *,
     skip_r: bool = False,
     skip_pinned_python: bool = False,
+    dgx: bool = False,
 ) -> list[dict[str, Any]]:
     versions: dict[str, str] = dict(ref_data.get("versions", {}))
+    if dgx:
+        versions.update(ref_data.get("dgx", {}).get("versions", {}))
+    optional = set(ref_data.get("optional", []))
     pinned = set(ref_data.get("pinned", []))
     if skip_pinned_python:
         pinned.discard("python")
@@ -153,6 +161,8 @@ def compare_environment(
         is_pinned = name in pinned
         rng = ranges.get(name)
         compatible = exact if is_pinned else _in_range(clean_got, rng)
+        if got is None and name in optional:
+            compatible = True
         status = "match" if exact else ("missing" if got is None else ("compatible_drift" if compatible else "incompatible"))
         rows.append({
             "component": name,
@@ -175,6 +185,7 @@ def main(argv: list[str] | None = None) -> int:
                    help="Exit policy: 'report' prints diffs and exits 0; 'pinned' enforces exact pinned tools + library ranges; "
                         "'compatible' enforces library ranges + quarto (allows base-image Python on DGX); 'exact' enforces all exact.")
     p.add_argument("--skip-r", action="store_true", help="Skip R check (for Python-only or DGX containers)")
+    p.add_argument("--dgx", action="store_true", help="Compare torch against the reference's 'dgx' block (NGC PyTorch build)")
     p.add_argument("--json", action="store_true", help="Emit JSON report")
     args = p.parse_args(argv)
 
@@ -185,6 +196,7 @@ def main(argv: list[str] | None = None) -> int:
         ref_data,
         skip_r=args.skip_r,
         skip_pinned_python=(args.policy == "compatible"),
+        dgx=args.dgx,
     )
 
     diffs = [r for r in rows if not r["exact"]]

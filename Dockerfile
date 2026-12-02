@@ -52,7 +52,7 @@ RUN UV_PYTHON_INSTALL_DIR=/opt/python uv python install "${PYTHON_VERSION}" \
     && "$(UV_PYTHON_INSTALL_DIR=/opt/python uv python find --managed-python "${PYTHON_VERSION}")" -m venv /pyvenv \
     && test "$(/pyvenv/bin/python -c 'import platform; print(platform.python_version())')" = "${PYTHON_VERSION}"
 RUN /pyvenv/bin/python -m pip --version \
-    && /pyvenv/bin/pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu "torch>=2.0" \
+    && /pyvenv/bin/pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu "torch==2.15.0" \
     && /pyvenv/bin/pip install --no-cache-dir "/build[dev,bundle,deep,postgres-embedded]" \
     && R_LIBS=/rlib PATH="/pyvenv/bin:$PATH" /pyvenv/bin/python -m pytest /build/tests -v
 

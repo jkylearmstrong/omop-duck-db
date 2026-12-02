@@ -44,7 +44,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=dgx-arm64
 
       - name: Check DGX image libraries against reference_env.json (M3)
-        run: python3 scripts/check_env.py --image omopduckdb:dgx-ci --skip-r --policy compatible
+        run: python3 scripts/check_env.py --image omopduckdb:dgx-ci --skip-r --dgx --policy compatible
 
       - name: Non-GPU study smoke check inside DGX image
         run: docker run --rm omopduckdb:dgx-ci study-smoke

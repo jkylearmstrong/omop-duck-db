@@ -211,7 +211,7 @@ def test_m3_check_env_script_policies():
     import check_env
 
     ref = json.loads((REPO_ROOT / "config" / "reference_env.json").read_text(encoding="utf-8"))
-    assert set(ref["versions"]) == {"python", "duckdb", "pandas", "pyarrow", "scikit-learn", "xgboost", "numpy", "R", "quarto"}
+    assert set(ref["versions"]) == {"python", "duckdb", "pandas", "pyarrow", "scikit-learn", "xgboost", "numpy", "R", "quarto", "torch"}
 
     exact_actual = dict(ref["versions"])
     rows_exact = check_env.compare_environment(exact_actual, ref)

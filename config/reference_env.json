@@ -1,5 +1,5 @@
 {
-  "_about": "Checked-in reference environment for omop-duck-db releases and multi-site benchmark studies (0.36.0, M3). Pinned runtimes (python, R, quarto) come from Dockerfile; library versions record the verified study container (ghcr.io/jkylearmstrong/omop-duck-db:0.31.0, confirmed against run C22's Study_Manuscript.bib) against which site and CI environments are compared via scripts/check_env.py.",
+  "_about": "Checked-in reference environment for omop-duck-db releases and multi-site benchmark studies (0.36.0, M3). Pinned runtimes (python, R, quarto) come from Dockerfile; library versions record the verified study container (ghcr.io/jkylearmstrong/omop-duck-db:0.31.0, confirmed against run C22's Study_Manuscript.bib) against which site and CI environments are compared via scripts/check_env.py. Next release: torch added (CPU wheel 2.15.0 in the Docker image, as installed by the v0.37.3 release build; NGC 25.01 build 2.6.0 in the DGX image); torch is optional, so an environment without the [deep] extra still passes.",
   "pinned": [
     "python",
     "R",
@@ -14,7 +14,8 @@
     "xgboost": "3.4.1",
     "numpy": "2.5.5",
     "R": "4.4.2",
-    "quarto": "1.10.19"
+    "quarto": "1.10.19",
+    "torch": "2.15.0"
   },
   "compatible_ranges": {
     "python": ">=3.10,<3.15",
@@ -23,6 +24,17 @@
     "pyarrow": ">=14.0,<20.0",
     "scikit-learn": ">=1.3,<2.0",
     "xgboost": ">=2.0,<4.0",
-    "numpy": ">=1.24,<3.0"
+    "numpy": ">=1.24,<3.0",
+    "torch": ">=2.6,<3.0"
+  },
+  "optional": [
+    "torch"
+  ],
+  "dgx": {
+    "_about": "Dockerfile.dgx keeps the NGC PyTorch build (never pip-installed over). With --dgx, check_env.py compares torch against this entry instead of the CPU wheel above.",
+    "ngc_tag": "25.01-py3",
+    "versions": {
+      "torch": "2.6.0"
+    }
   }
 }
