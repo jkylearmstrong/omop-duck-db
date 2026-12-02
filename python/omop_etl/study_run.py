@@ -732,7 +732,8 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
               data_gap_threshold: float = 0.95, run_args: Mapping[str, Any] | None = None, check_only: bool = False,
               manuscript_profile: str | None = None, manuscript_params: Mapping[str, Any] | str | Path | None = None,
               known_source_gaps: Mapping[str, str] | Sequence[str] | str | Path | None = None, observation_period_cap: str | None = None,
-              sensitivity: bool = False, sensitivity_seeds: Sequence[int] = tuple(range(1, 11)), save_benchmark: bool = False) -> dict[str, Any]:
+              sensitivity: bool = False, sensitivity_seeds: Sequence[int] = tuple(range(1, 11)), save_benchmark: bool = False,
+              export_champion: bool = False, holdout_cutoff: str | None = None) -> dict[str, Any]:
     """Runs the whole study; returns ``{"data": pooled DataFrame, "tables": {...}, "workbook": Path, "files": [...], "comparison": (summary, differences) | None}``.
 
     ``db_dir`` holds ``omop_<site>.duckdb`` per site (and, optionally, ``central_vocabulary.duckdb``). ``site_labels`` maps site to the
@@ -1012,6 +1013,21 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
                              window=(start, end), min_cell=min_cell, random_state=random_state,
                              benchmark_dir=(priv / "benchmark") if save_benchmark else None)
     timings["tables_figures"] = round(time.time() - t_tab, 1)
+    champion: dict[str, Any] | None = None
+    if export_champion:
+        from omop_etl.champion import export_study_bundle
+
+        t_ch = time.time()
+        if "XGBoost" not in res["summary"]["tuning"]:
+            raise ValueError("export_champion=True needs XGBoost in the model grid (pip install xgboost).")
+        sel = res["summary"]["tuning"]["XGBoost"]["best_by_f1"]
+        champion = {"full": export_study_bundle(pooled, priv / "champion" / "full", config=sel, benchmark_manifest=res.get("benchmark"),
+                                                random_state=random_state)}
+        if holdout_cutoff:
+            champion["pre_cutoff"] = export_study_bundle(pooled, priv / "champion" / f"pre_{holdout_cutoff}", config=sel,
+                                                         benchmark_manifest=res.get("benchmark"), random_state=random_state,
+                                                         holdout_cutoff=holdout_cutoff)
+        timings["champion_bundles"] = round(time.time() - t_ch, 1)
     wb = manuscript_workbook(pooled, res["tables"], out / f"{prefix}_Manuscript_Tables.xlsx", attrition=attrition, site_labels=labels, min_cell=min_cell,
                              title=document_title or f"{prefix} manuscript tables", byline=f"Authors: {document_author}" if document_author else "",
                              table5=table5, sdi_missing_term=sdi_missing_term,
@@ -1157,4 +1173,4 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
                               "The manuscript DOCX/PDF were not written to the output folder. Do not share the folder until this is fixed.")
     return {"data": pooled, "tables": res["tables"], "workbook": wb["path"], "files": files, "comparison": comparison, "summary": res["summary"], "timings": timings,
             "document": doc_record, "privacy_check": privacy, "private_dir": priv, "data_checks": findings, "address_table": address_used,
-            "benchmark": res.get("benchmark")}
+            "benchmark": res.get("benchmark"), "champion": champion}

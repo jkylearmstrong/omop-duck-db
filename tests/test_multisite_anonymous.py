@@ -277,3 +277,23 @@ def test_save_benchmark_goes_to_private_dir_with_labels_only(tmp_path, monkeypat
     assert "site_source" not in oof.columns and set(oof["site_anon"]) == {"Site A", "Site B", "Site C"}
     hits, _ = scan(bench, NAMES[:3] + keys)
     assert hits == []
+
+
+def test_export_champion_writes_private_bundles(tmp_path, monkeypatch):
+    """The champion bundle lands in <private_dir>/champion, never in the shareable folder (the pre-cutoff bundle is covered in
+    test_champion_bundle.py: every stay here has the same admission date)."""
+    pytest.importorskip("xgboost")
+    db, keys = _study(tmp_path, monkeypatch, 3)
+    import xgboost as xgb
+
+    monkeypatch.setattr(sr, "default_model_grid", lambda *a, **k: {"XGBoost": (False, [
+        ("10 trees (benchmark)", lambda: xgb.XGBClassifier(n_estimators=10, max_depth=2, n_jobs=1, random_state=0))])})
+    out, priv = tmp_path / "out", tmp_path / "private"
+    r = run_study(db, out, sites=keys, n_bootstraps=3, loso=False, figures=False, profile=None, private_dir=priv, site_names=NAMES[:3],
+                  document=False, save_benchmark=True, export_champion=True)
+    assert set(r["champion"]) == {"full"} and r["champion"]["full"]["check"]["ok"]
+    assert (priv / "champion" / "full" / "manifest.json").exists()
+    assert r["champion"]["full"]["feature_spec_sha256"] == r["benchmark"]["feature_spec_sha256"]
+    assert not list(out.rglob("*champion*")) and not list(out.rglob("gbdt_xgb.json"))
+    hits, _ = scan(priv / "champion", NAMES[:3] + keys)
+    assert hits == []
