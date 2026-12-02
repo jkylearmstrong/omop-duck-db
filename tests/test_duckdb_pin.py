@@ -57,9 +57,9 @@ def test_every_r_install_in_ci_honours_the_pin():
         if "setup-r-dependencies" in text:
             # pak only looks at the first repository that has a package, so the pak jobs take their R packages from
             # the dated snapshot (RSPM) to satisfy DESCRIPTION's duckdb (< 2.0.0); then the job checks the result.
-            assert re.search(r"RSPM: .*packagemanager\.posit\.co/cran/(?:__linux__/\w+/)?" + date, text), wf.name
+            assert re.search(r"RSPM=https://packagemanager\.posit\.co/cran/(?:__linux__/[^/\s]+/)?" + date, text), wf.name
             assert "install_pinned_duckdb.R --check" in text, wf.name
-        for other in re.findall(r"packagemanager\.posit\.co/cran/(?:__linux__/\w+/)?(\d{4}-\d{2}-\d{2})", text):
+        for other in re.findall(r"packagemanager\.posit\.co/cran/(?:__linux__/[^/\s]+/)?(\d{4}-\d{2}-\d{2})", text):
             assert other == date, f"{wf.name} uses snapshot {other}, expected {date}"
 
 

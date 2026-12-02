@@ -41,12 +41,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Take R packages from the pre-duckdb-2.0 snapshot
+        # duckdb < 2.0 (DESCRIPTION): CRAN's current duckdb is 2.x, and pak only looks at the first repository that has
+        # a package, so this job's R packages come from a dated snapshot taken before duckdb 2.0 (binaries for this
+        # runner's own Ubuntu release). Same date as .github/scripts/install_pinned_duckdb.R (tests/test_duckdb_pin.py).
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            echo "RSPM=https://packagemanager.posit.co/cran/__linux__/$(lsb_release -cs)/2026-10-15" >> "$GITHUB_ENV"
+          else
+            echo "RSPM=https://packagemanager.posit.co/cran/2026-10-15" >> "$GITHUB_ENV"
+          fi
+
       - uses: r-lib/actions/setup-r@v2
-        env:
-          # duckdb < 2.0 (DESCRIPTION): CRAN's current duckdb is 2.x, and pak only looks at the first repository that
-          # has a package, so the R packages for this job come from a dated snapshot taken before duckdb 2.0.
-          # Same date as .github/scripts/install_pinned_duckdb.R (tests/test_duckdb_pin.py checks it).
-          RSPM: ${{ runner.os == 'Linux' && 'https://packagemanager.posit.co/cran/__linux__/noble/2026-10-15' || 'https://packagemanager.posit.co/cran/2026-10-15' }}
         with:
           use-public-rspm: true
 
