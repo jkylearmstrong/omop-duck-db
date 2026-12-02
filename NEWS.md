@@ -1,3 +1,9 @@
+# omopduckdb 0.37.1
+
+One wording fix from Kyle's review of the C370 deliverable (2026-12-01); manuscript template v0.37.1. No model, cohort, feature or table change, so a C370 run is re-rendered (`scripts/upgrade_manuscript_workbook.py`), not refitted.
+
+- **Section 3.1 lost an "and" in a last-value run**: "blood pressure, BMI are the mean ..." now reads "blood pressure and BMI are the mean ..."; a mean-lab run still reads "blood pressure, BMI and laboratory values are the mean ...".
+
 # omopduckdb 0.37.0
 
 The final model run (C370). Dr. Rubin's settled laboratory decisions and Kyle's model-matrix items 16 and 17; manuscript template v0.37.0. The package preset changes, so a run on 0.37.0 refits every model; saved features can be reused (extraction is unchanged).
