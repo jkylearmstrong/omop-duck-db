@@ -260,3 +260,20 @@ def test_docx_properties_name_no_one(tmp_path, monkeypatch):
         core = z.read("docProps/core.xml").decode("utf-8")
     for tag in ("dc:creator", "cp:lastModifiedBy"):  # absent or empty: the account that rendered the file is not recorded
         assert not re.search(rf"<{tag}>\s*[^<\s][^<]*</{tag}>", core), tag
+
+
+def test_save_benchmark_goes_to_private_dir_with_labels_only(tmp_path, monkeypatch):
+    """0.37.3: the frozen benchmark is row-level, so it lands in <private_dir>/benchmark, never in the shareable folder, and keys
+    rows by the anonymous label (no site name or source key in the files)."""
+    db, keys = _study(tmp_path, monkeypatch, 3)
+    out, priv = tmp_path / "out", tmp_path / "private"
+    r = run_study(db, out, sites=keys, n_bootstraps=3, loso=True, figures=False, profile=None, private_dir=priv,
+                  site_names=NAMES[:3], document=False, save_benchmark=True)
+    bench = priv / "benchmark"
+    assert r["benchmark"]["n"] == len(r["data"])
+    assert {"Study_benchmark_oof.parquet", "Study_benchmark_loso.parquet", "Study_benchmark_manifest.json"} <= {p.name for p in bench.iterdir()}
+    assert not list(out.rglob("*benchmark*"))
+    oof = pd.read_parquet(bench / "Study_benchmark_oof.parquet")
+    assert "site_source" not in oof.columns and set(oof["site_anon"]) == {"Site A", "Site B", "Site C"}
+    hits, _ = scan(bench, NAMES[:3] + keys)
+    assert hits == []
