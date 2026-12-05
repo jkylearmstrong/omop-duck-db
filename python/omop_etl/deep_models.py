@@ -64,14 +64,40 @@ def _resolve_device(device: str):
 
 def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float = 0.2, epochs: int = 40, batch_size: int = 256, lr: float = 2e-3,
                          weight_decay: float = 1e-4, patience: int = 5, val_fraction: float = 0.1, device: str = "auto", random_state: int = 42,
-                         num_threads: int | None = None) -> Callable[[np.ndarray, np.ndarray, np.ndarray], np.ndarray]:
+                         num_threads: int | None = None, arch: str = "mlp", blocks: int = 2, width: int = 128,
+                         expansion: int = 2) -> Callable[[np.ndarray, np.ndarray, np.ndarray], np.ndarray]:
     """A ``fit_predict(x_train, y_train, x_test)`` for a multilayer perceptron (``hidden`` widths, ReLU, dropout, Adam, binary cross entropy).
 
     Inside each call: columns that are NaN throughout the training rows are dropped, remaining NaN are filled with training medians, features
     are standardised with training statistics, ``val_fraction`` of the training rows is held out for early stopping (``patience`` epochs),
-    and the best-validation weights predict ``x_test``. Seeded: the same data and ``random_state`` give the same probabilities on a device."""
+    and the best-validation weights predict ``x_test``. Seeded: the same data and ``random_state`` give the same probabilities on a device.
+
+    ``arch="resnet"`` (0.39.0) swaps the stack for a tabular residual network: a linear embedding to ``width``, ``blocks`` pre-normalised
+    residual blocks (batch norm, linear to ``width * expansion``, ReLU, dropout, linear back, dropout) and a normalised head. The default
+    ``arch="mlp"`` is unchanged."""
+    if arch not in ("mlp", "resnet"):
+        raise ValueError("arch must be 'mlp' or 'resnet'.")
     torch = _torch()
     nn = torch.nn
+
+    class _Block(nn.Module):
+        def __init__(self, d: int, mult: int, p: float):
+            super().__init__()
+            self.f = nn.Sequential(nn.BatchNorm1d(d), nn.Linear(d, d * mult), nn.ReLU(), nn.Dropout(p), nn.Linear(d * mult, d), nn.Dropout(p))
+
+        def forward(self, x):
+            return x + self.f(x)
+
+    def _build(n_in: int):
+        if arch == "resnet":
+            return nn.Sequential(nn.Linear(n_in, int(width)), *[_Block(int(width), int(expansion), dropout) for _ in range(int(blocks))],
+                                 nn.BatchNorm1d(int(width)), nn.ReLU(), nn.Linear(int(width), 1))
+        layers: list[Any] = []
+        w = n_in
+        for h in hidden:
+            layers += [nn.Linear(w, int(h)), nn.ReLU(), nn.Dropout(dropout)]
+            w = int(h)
+        return nn.Sequential(*layers, nn.Linear(w, 1))
 
     def fit_predict(xtr: np.ndarray, ytr: np.ndarray, xte: np.ndarray) -> np.ndarray:
         if num_threads:
@@ -91,12 +117,7 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
         n_val = max(1, int(round(val_fraction * len(order)))) if len(order) > 20 else 0
         va, tr = order[:n_val], order[n_val:]
         torch.manual_seed(random_state)
-        layers: list[Any] = []
-        width = xtr.shape[1]
-        for h in hidden:
-            layers += [nn.Linear(width, int(h)), nn.ReLU(), nn.Dropout(dropout)]
-            width = int(h)
-        net = nn.Sequential(*layers, nn.Linear(width, 1)).to(dev)
+        net = _build(xtr.shape[1]).to(dev)
         opt = torch.optim.Adam(net.parameters(), lr=lr, weight_decay=weight_decay)
         loss_fn = nn.BCEWithLogitsLoss()
         Xt, Yt = torch.from_numpy(xtr[tr]).to(dev), torch.from_numpy(ytr[tr]).to(dev)
@@ -131,7 +152,7 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
                 out.append(torch.sigmoid(net(torch.from_numpy(xte[i:i + 8192]).to(dev)).squeeze(1)).cpu().numpy())
         return np.concatenate(out).astype("float64") if out else np.zeros(0)
 
-    fit_predict.__name__ = "mlp"
+    fit_predict.__name__ = arch
     return fit_predict
 
 

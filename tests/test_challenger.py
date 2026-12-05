@@ -1,0 +1,139 @@
+"""0.39.0: deep arm A (residual network) and the temporal-gate evaluation of a challenger against the champion's comparator bundle."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "python"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+pytest.importorskip("sklearn")
+pytest.importorskip("xgboost")
+pytest.importorskip("pyarrow")
+torch = pytest.importorskip("torch")
+
+from omop_etl import challenger as ch  # noqa: E402
+from omop_etl import deep_models as dm  # noqa: E402
+from omop_etl import registry as R  # noqa: E402
+from omop_etl import study_report as sr  # noqa: E402
+from omop_etl.champion import export_study_bundle  # noqa: E402
+from test_study_report import make_cohort  # noqa: E402
+
+CUTOFF = "2020-01-01"
+
+
+@pytest.fixture(scope="module")
+def cohort():
+    return make_cohort(n=1500)
+
+
+@pytest.fixture(scope="module")
+def comparator(cohort, tmp_path_factory):
+    out = tmp_path_factory.mktemp("bundle")
+    export_study_bundle(cohort, out, config="300 trees, lr 0.05, depth 6", holdout_cutoff=CUTOFF, check_rows=300)
+    return out
+
+
+def _fast(arch="mlp", **kw):
+    return dm.make_mlp_fit_predict(arch=arch, epochs=3, hidden=(16,), width=16, blocks=1, batch_size=128, device="cpu", **kw)
+
+
+def test_resnet_learns_and_is_seeded():
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(800, 6))
+    y = (x[:, 0] + 0.5 * x[:, 1] + rng.normal(scale=0.7, size=800) > 0).astype(int)
+    p1 = _fast("resnet", random_state=1)(x[:600], y[:600], x[600:])
+    p2 = _fast("resnet", random_state=1)(x[:600], y[:600], x[600:])
+    assert p1.shape == (200,) and np.allclose(p1, p2)
+    assert sr.classification_metrics(y[600:], p1)["auc_raw"] > 0.75
+    with pytest.raises(ValueError, match="arch"):
+        dm.make_mlp_fit_predict(arch="transformer")
+
+
+def test_default_architecture_unchanged():
+    assert dm.make_mlp_fit_predict(device="cpu").__name__ == "mlp"
+    assert dm.make_mlp_fit_predict(arch="resnet", device="cpu").__name__ == "resnet"
+
+
+def test_temporal_split_and_prevalence_shift(cohort):
+    tr, te = ch.temporal_split_rows(cohort, CUTOFF)
+    assert len(tr) + len(te) == len(cohort) and (pd.to_datetime(cohort["admit_date"]).iloc[te] >= pd.Timestamp(CUTOFF)).all()
+    with pytest.raises(ch.ChallengerError, match="no training or no held-out"):
+        ch.temporal_split_rows(cohort, "2099-01-01")
+    p = np.array([0.2, 0.5, 0.8])
+    assert np.allclose(ch.prevalence_shift(p, 0.5, 0.5), p)
+    assert (ch.prevalence_shift(p, 0.1, 0.5) < p).all()
+
+
+def test_heldout_report_fields():
+    rng = np.random.default_rng(1)
+    p = rng.uniform(0.01, 0.6, 3000)
+    y = (rng.random(3000) < p).astype(int)
+    r = ch.heldout_report(y, p)
+    assert {"auroc", "auprc", "brier", "slope", "intercept", "oe_ratio", "sensitivity_top10", "ppv_top10", "n", "event_rate"} <= set(r)
+    assert 0.5 < r["auroc"] < 1 and 0.8 < r["oe_ratio"] < 1.2
+
+
+def test_fit_temporal_challenger_scores_same_rows_as_champion(cohort, comparator):
+    res = ch.fit_temporal_challenger(cohort, _fast(), cutoff=CUTOFF, champion_bundle=comparator, name="mlp")
+    sc = res["scores"]
+    tr, te = ch.temporal_split_rows(cohort, CUTOFF)
+    assert len(sc) == len(te) and list(sc["visit_occurrence_id"]) == list(cohort["visit_occurrence_id"].iloc[te])
+    assert {"person_id", "site_anon", "y", "p_challenger", "p_champion"} <= set(sc.columns) and "site_source" not in sc.columns
+    assert sc[["p_challenger", "p_champion"]].apply(lambda s: s.between(0, 1).all()).all()
+    assert set(res["report"]) == {"mlp", "champion"} and res["provenance"]["heldout_share"] == pytest.approx(len(te) / len(cohort), abs=1e-4)
+    gate = R.check_promotion(sc["y"], sc["p_champion"], sc["p_challenger"], sites=sc["site_anon"], criteria={"n_boot": 50})
+    assert "checks" in gate and gate["passed"] in (True, False)
+
+
+def test_benchmark_guard(cohort):
+    X, y = sr.prepare_model_matrix(cohort)
+    good = {"feature_spec_sha256": ch._feature_sha(X), "n": len(y)}
+    ch.fit_temporal_challenger(cohort, _fast(), cutoff=CUTOFF, benchmark_manifest=good)
+    with pytest.raises(ch.ChallengerError, match="not the benchmark"):
+        ch.fit_temporal_challenger(cohort, _fast(), cutoff=CUTOFF, benchmark_manifest={**good, "feature_spec_sha256": "0" * 64})
+    with pytest.raises(ch.ChallengerError, match="number of stays"):
+        ch.fit_temporal_challenger(cohort, _fast(), cutoff=CUTOFF, benchmark_manifest={**good, "n": len(y) + 1})
+
+
+def test_champion_feature_mismatch_refused(cohort, comparator):
+    with pytest.raises(ch.ChallengerError, match="not the modelling matrix"):
+        ch.fit_temporal_challenger(cohort.drop(columns=["lab_x"]), _fast(), cutoff=CUTOFF, champion_bundle=comparator)
+
+
+def test_load_study_frame_rebuilds_pooled_frame(cohort, tmp_path):
+    for site, d in cohort.groupby("site_source"):
+        d.to_parquet(tmp_path / f"features_{site.replace(' ', '')}.parquet")
+        d.head(3).to_parquet(tmp_path / f"features_all_{site.replace(' ', '')}.parquet")  # sensitivity frames are not the analysed rows
+    run = tmp_path / "Study_run.json"
+    run.write_text(json.dumps({"decisions": {}}))
+    got = ch.load_study_frame(tmp_path, run)
+    assert len(got) == len(cohort) and set(got["visit_occurrence_id"]) == set(cohort["visit_occurrence_id"])
+    with pytest.raises(ch.ChallengerError, match="no features"):
+        ch.load_study_frame(tmp_path / "empty", {})
+
+
+def test_run_challenger_script_end_to_end(cohort, comparator, tmp_path, capsys):
+    for site, d in cohort.groupby("site_source"):
+        d.to_parquet(tmp_path / f"features_{site.replace(' ', '')}.parquet")
+    run = tmp_path / "Study_run.json"
+    run.write_text(json.dumps({"decisions": {}}))
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+    import run_challenger
+
+    out = tmp_path / "out"
+    rc = run_challenger.main(["--private-dir", str(tmp_path), "--run-json", str(run), "--champion-bundle", str(comparator), "--cutoff", CUTOFF,
+                              "--archs", "mlp", "resnet", "--epochs", "2", "--hidden", "16", "--width", "16", "--blocks", "1",
+                              "--device", "cpu", "--n-boot", "50", "--out-dir", str(out)])
+    assert rc == 0
+    for arch in ("mlp", "resnet"):
+        rep = json.loads((out / f"{arch}_report.json").read_text())
+        assert rep["arch"] == arch and set(rep["heldout"]) == {arch, "champion"} and rep["gate_passed"] in (True, False)
+        assert (out / f"{arch}_heldout_scores.parquet").is_file()
+        assert "person_id" not in json.dumps(rep)  # the report is aggregate: no row-level value or id column
+    assert "promotion gate" in capsys.readouterr().out
