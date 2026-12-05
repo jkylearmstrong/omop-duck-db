@@ -62,6 +62,17 @@ def _resolve_device(device: str):
     return torch.device("cuda" if (device == "auto" and torch.cuda.is_available()) else ("cpu" if device == "auto" else device))
 
 
+def _validation_split(x: np.ndarray, val_fraction: float, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+    """``(validation_rows, training_rows)`` for early stopping, drawn by distinct row rather than by position. The 50/50 training sample
+    repeats minority rows, and a copy of a training row in the validation slice makes the validation loss reward memorising it
+    (0.39.1; C381 networks had a calibration slope near 0.2). Every copy of a row lands on the same side."""
+    _, unit = np.unique(pd.util.hash_pandas_object(pd.DataFrame(x), index=False).to_numpy(), return_inverse=True)
+    n_units = int(unit.max()) + 1 if len(unit) else 0
+    n_val_units = max(1, int(round(val_fraction * n_units))) if len(x) > 20 else 0
+    is_val = np.isin(unit, rng.permutation(n_units)[:n_val_units])
+    return np.flatnonzero(is_val), np.flatnonzero(~is_val)
+
+
 def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float = 0.2, epochs: int = 40, batch_size: int = 256, lr: float = 2e-3,
                          weight_decay: float = 1e-4, patience: int = 5, val_fraction: float = 0.1, device: str = "auto", random_state: int = 42,
                          num_threads: int | None = None, arch: str = "mlp", blocks: int = 2, width: int = 128,
@@ -74,7 +85,7 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
 
     ``arch="resnet"`` (0.39.0) swaps the stack for a tabular residual network: a linear embedding to ``width``, ``blocks`` pre-normalised
     residual blocks (batch norm, linear to ``width * expansion``, ReLU, dropout, linear back, dropout) and a normalised head. The default
-    ``arch="mlp"`` is unchanged."""
+    ``arch="mlp"`` is unchanged. The validation slice keeps every copy of a row on one side (0.39.1)."""
     if arch not in ("mlp", "resnet"):
         raise ValueError("arch must be 'mlp' or 'resnet'.")
     torch = _torch()
@@ -113,9 +124,8 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
         sd = np.where(sd < 1e-8, 1.0, sd)
         xtr, xte = ((xtr - mu) / sd).astype("float32"), ((xte - mu) / sd).astype("float32")
         rng = np.random.default_rng(random_state)
-        order = rng.permutation(len(ytr))
-        n_val = max(1, int(round(val_fraction * len(order)))) if len(order) > 20 else 0
-        va, tr = order[:n_val], order[n_val:]
+        va, tr = _validation_split(xtr, val_fraction, rng)
+        n_val = len(va)
         torch.manual_seed(random_state)
         net = _build(xtr.shape[1]).to(dev)
         opt = torch.optim.Adam(net.parameters(), lr=lr, weight_decay=weight_decay)
