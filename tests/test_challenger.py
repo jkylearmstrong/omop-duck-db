@@ -137,3 +137,16 @@ def test_run_challenger_script_end_to_end(cohort, comparator, tmp_path, capsys):
         assert (out / f"{arch}_heldout_scores.parquet").is_file()
         assert "person_id" not in json.dumps(rep)  # the report is aggregate: no row-level value or id column
     assert "promotion gate" in capsys.readouterr().out
+
+
+def test_early_stopping_slice_never_shares_a_row_with_training():
+    """A 50/50 training sample repeats minority rows; a validation slice holding a copy of a training row rewards memorising (C381)."""
+    rng = np.random.default_rng(3)
+    x = rng.normal(size=(300, 5))
+    y = (rng.random(300) < 0.1).astype(int)
+    xb = x[sr.balanced_training_indices(y, random_state=0)]  # repeats positives
+    assert len(np.unique(xb, axis=0)) < len(xb)
+    va, tr = dm._validation_split(xb, 0.2, np.random.default_rng(1))
+    assert len(va) > 0 and len(va) + len(tr) == len(xb)
+    assert not {r.tobytes() for r in xb[va]} & {r.tobytes() for r in xb[tr]}
+    assert len(dm._validation_split(xb[:10], 0.2, np.random.default_rng(1))[0]) == 0  # tiny samples: no validation slice
