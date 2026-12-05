@@ -1,3 +1,11 @@
+# omopduckdb 0.39.0
+
+Deep arm A and the temporal gate (2026-12-05), work item 4 of the deep-model plan. Opt-in; no default, model, cohort, feature, table or manuscript-text change (template stays v0.37.1), so a study run on 0.39.0 reproduces C380.
+
+- **Residual network**: `make_mlp_fit_predict(arch="resnet", blocks=, width=, expansion=)` is a tabular residual network (embedding, pre-normalised residual blocks, normalised head) with the same imputation, scaling, early stopping and seeding as the MLP. The default `arch="mlp"` is unchanged.
+- **`omop_etl.challenger`**: `load_study_frame()` rebuilds a run's pooled analysed frame from its private feature files; `fit_temporal_challenger()` fits any `fit_predict` on the stays admitted before a cutoff the way the champion's comparator bundle was fitted (50/50 sample, probabilities mapped back to the training rate), scores the held-out stays with it and with the bundle, and refuses a frame whose feature hash or size differs from the frozen benchmark; `heldout_report()` gives AUROC, AUPRC, Brier, calibration slope, intercept, O/E and top-10% sensitivity and PPV.
+- **`scripts/run_challenger.py`**: one command per network (`--archs mlp resnet`, optional `--seeds` averaging) that scores the held-out stays and runs `registry.check_promotion` against the champion's comparator, with sex, race and age-band subgroups when the frame has them. Row-level scores stay in `--out-dir`; the printed and JSON reports are aggregate.
+
 # omopduckdb 0.38.0
 
 Champion-challenger groundwork (2026-12-02): torch pin, champion bundle export and a model registry. Everything new is opt-in; no default, model, cohort, feature, table or manuscript-text change (template stays v0.37.1), so a study run on 0.38.0 without the new options reproduces C373.
