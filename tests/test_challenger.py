@@ -215,3 +215,60 @@ def test_run_challenger_script_with_the_sequence_arm(cohort, comparator, tmp_pat
     assert "intra-stay tokens aligned" in capsys.readouterr().out
     with pytest.raises(SystemExit):   # seq without --tokens is a usage error
         run_challenger.main([*base, "--archs", "seq"])
+
+
+def _history_for(cohort, y, visits=4, width=5, signal=True):
+    """Prior-visit tensor with outcome signal: concept 9 on the oldest visit in most readmitted stays, noise elsewhere."""
+    rng = np.random.default_rng(1)
+    t = np.full((len(cohort), visits, width), 3, dtype="int32")
+    t[:, 0, 0] = 6
+    hit = (y.to_numpy() == 1) & (rng.random(len(cohort)) < 0.9) if signal else rng.random(len(cohort)) < 0.3
+    t[hit, 1, 0] = 9
+    t[rng.random(len(cohort)) < 0.4, 2, :2] = 8
+    t[rng.random(len(cohort)) < 0.1] = 3       # some stays with no history at all
+    days = np.where((t != 3).any(axis=2), np.arange(visits)[None, :] * 20 + 5, 0).astype("int32")
+    return t, days
+
+
+def test_sard_architecture_uses_prior_visits(cohort):
+    _, y = sr.prepare_model_matrix(cohort)
+    tok, days = _history_for(cohort, y)
+    fp = dm.make_mlp_fit_predict(arch="sard", tokens=tok, visit_days=days, epochs=4, hidden=(16,), d_model=8, n_heads=2, batch_size=128,
+                                 device="cpu")
+    res = ch.fit_temporal_challenger(cohort, fp, cutoff=CUTOFF, name="sard", row_ids=True)
+    plain = ch.fit_temporal_challenger(cohort, _fast(), cutoff=CUTOFF, name="mlp")["report"]["mlp"]["auroc"]
+    assert res["report"]["sard"]["auroc"] > plain + 0.03 and res["report"]["sard"]["auroc"] > 0.75, (res["report"], plain)
+    assert res["scores"]["p_challenger"].between(0, 1).all() and res["scores"]["p_challenger"].notna().all()
+
+
+def test_sard_architecture_guards():
+    with pytest.raises(ValueError, match="tokens"):
+        dm.make_mlp_fit_predict(arch="sard")
+    with pytest.raises(ValueError, match="visit_days"):
+        dm.make_mlp_fit_predict(arch="sard", tokens=np.zeros((5, 3, 2), dtype="int32"))
+    with pytest.raises(ValueError, match="visit_days"):
+        dm.make_mlp_fit_predict(arch="sard", tokens=np.zeros((5, 3, 2), dtype="int32"), visit_days=np.zeros((5, 4)))
+
+
+def test_run_challenger_script_with_the_history_arm(cohort, comparator, tmp_path, capsys):
+    for site, d in cohort.groupby("site_source"):
+        d.to_parquet(tmp_path / f"features_{site.replace(' ', '')}.parquet")
+    (tmp_path / "Study_run.json").write_text(json.dumps({"decisions": {}}))
+    _, y = sr.prepare_model_matrix(cohort)
+    tok, days = _history_for(cohort, y)
+    hdir = tmp_path / "hist"
+    hdir.mkdir()
+    np.savez_compressed(hdir / "history_tokens.npz", site_source=cohort["site_source"].to_numpy().astype("U"),
+                        visit_occurrence_id=cohort["visit_occurrence_id"].to_numpy("int64"), tokens=tok, days_before=days)
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+    import run_challenger
+
+    out = tmp_path / "out"
+    base = ["--private-dir", str(tmp_path), "--run-json", str(tmp_path / "Study_run.json"), "--champion-bundle", str(comparator),
+            "--cutoff", CUTOFF, "--epochs", "3", "--hidden", "16", "--d-model", "8", "--device", "cpu", "--n-boot", "50", "--out-dir", str(out)]
+    assert run_challenger.main([*base, "--archs", "sard", "--history", str(hdir), "--blend"]) == 0
+    rep = json.loads((out / "sard_report.json").read_text())
+    assert rep["arch"] == "sard" and rep["heldout"]["sard"]["auroc"] > 0.75 and (out / "blend_sard_report.json").is_file()
+    assert "prior-visit history aligned" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        run_challenger.main([*base, "--archs", "sard"])

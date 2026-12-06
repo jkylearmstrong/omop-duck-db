@@ -1,3 +1,11 @@
+# omopduckdb 0.41.0
+
+Deep arm C, prior-visit history with a SARD-style visit transformer (2026-12-06), work item 4 of the deep-model plan. A **labelled extra arm**: unlike arms A and B it sees visits before admission, so report it apart from the index-stay-only results. Opt-in; no default, model, table or manuscript-text change.
+
+- **`omop_etl.history`** and **`scripts/extract_history.py`**: for every stay of a finished run, the conditions and drugs of up to 25 prior visits (default) within 365 days **before** admission (nothing on or after the admission date), from the per-site OMOP DuckDB files (read-only), through `extract_sard_visit_tensors`. Concepts seen in at least 25 of a site's patients are kept; the sites' vocabularies are merged into one frozen vocabulary. Written to a private folder as `history_tokens.npz` (row-level, keyed by `site_source` and `visit_occurrence_id`, with days from each visit to admission) and `history_vocabulary.json` (no patient data). `align_history_tokens()` lines the table up with a run's frame and refuses a table that misses more than 1% of its stays. `--limit` makes a smoke run.
+- **`make_mlp_fit_predict(arch="sard", tokens=..., visit_days=...)`**: a visit is the sum of its concept embeddings plus an embedding of its age (15-day steps); a transformer encoder (`n_layers`, `n_heads`, padding visits masked) and `npools` learned linear poolings over visits feed a head joined with an MLP of the 96 dense features. Stays without prior visits get a zero history vector. It follows the SARD design (visit sums, transformer over visits, learned pooling, fusion with tabular features) and fixes what the first in-house version did not do: temporal split instead of a random one, early stopping on a validation slice taken by distinct row (never on the reported stays), no class weighting that would inflate probabilities. The reverse distillation from a logistic-regression teacher is not included.
+- **`run_challenger.py --archs sard --history <folder>`** judges it through the same promotion gate (and `--blend`).
+
 # omopduckdb 0.40.0
 
 Deep arm B, the intra-stay sequence model (2026-12-06), work item 5 of the deep-model plan. Opt-in; no default, model, table or manuscript-text change.
