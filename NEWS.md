@@ -1,3 +1,11 @@
+# omopduckdb 0.40.0
+
+Deep arm B, the intra-stay sequence model (2026-12-06), work item 5 of the deep-model plan. Opt-in; no default, model, table or manuscript-text change.
+
+- **`omop_etl.intra_stay`** and **`scripts/extract_intra_stay.py`**: tokenise what happens from admission to discharge (never after) for every stay of a finished run, from the per-site OMOP DuckDB files (read-only): daily lab flags (low / normal / high against the measurement's own range) and trends, drug starts, procedures. Each site is tokenised, the vocabularies are merged into one frozen vocabulary (a token has the same id at every site) and the result is written to a private folder as `intra_stay_tokens.npz` (row-level, keyed by `site_source` and `visit_occurrence_id`) and `intra_stay_vocabulary.json` (token list and hash, no patient data). `align_stay_tokens()` lines the table up with a run's frame and refuses a table that misses more than 1% of its stays. `--limit` makes a smoke run.
+- **`make_mlp_fit_predict(arch="seq", tokens=...)`**: a day's tokens are averaged (`d_token`), a GRU (`d_model`) runs over the days, its outputs are mean-pooled over days with tokens and joined with an MLP of the 96 dense features. Imputation, scaling, early stopping and seeding are as for the other networks; `fit_temporal_challenger(row_ids=True)` hands the network each stay's row number.
+- **`run_challenger.py --archs seq --tokens <folder>`** judges it through the same promotion gate (and `--blend`).
+
 # omopduckdb 0.39.2
 
 Blend option for the temporal gate (2026-12-06). Opt-in; no default, model, table or manuscript-text change.

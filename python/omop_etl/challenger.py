@@ -104,13 +104,15 @@ def blend_probabilities(*probs: Any, weights: Sequence[float] | None = None) -> 
 def fit_temporal_challenger(df: pd.DataFrame, fit_predict: Callable[[np.ndarray, np.ndarray, np.ndarray], np.ndarray], *, cutoff: str,
                             champion_bundle: str | Path | None = None, benchmark_manifest: Mapping[str, Any] | str | Path | None = None,
                             label_col: str = "readmitted_30d", date_col: str = "admit_date", random_state: int = 42, calibration: str | None = "prevalence",
-                            top_fraction: float = 0.10, name: str = "challenger") -> dict[str, Any]:
+                            top_fraction: float = 0.10, name: str = "challenger", row_ids: bool = False) -> dict[str, Any]:
     """Fit ``fit_predict`` on the stays admitted before ``cutoff`` and score the rest.
 
     Preparation matches :func:`omop_etl.champion.export_study_bundle`: :func:`omop_etl.study_report.prepare_model_matrix`, the 50/50
     training sample of :func:`omop_etl.study_report.balanced_training_indices`, and (``calibration="prevalence"``) the logit shift back to
     the training rows' event rate. ``fit_predict`` does its own imputation and scaling (every :mod:`omop_etl.deep_models` network does).
     With ``champion_bundle`` (the pre-cutoff bundle) the same held-out rows are scored by it, imputing with the values stored in the bundle.
+    ``row_ids=True`` appends each stay's row number in ``df`` as a last column of the matrices handed to ``fit_predict`` (for networks that
+    look up per-stay arrays, :func:`omop_etl.deep_models.make_mlp_fit_predict` with ``arch="seq"``).
     With ``benchmark_manifest`` the modelling matrix must have the benchmark's feature hash, else :class:`ChallengerError`.
 
     Returns ``{"scores": row-level DataFrame (ids, site, y, p_challenger[, p_champion]) -- private, "report": {name: heldout_report},
@@ -130,8 +132,10 @@ def fit_temporal_challenger(df: pd.DataFrame, fit_predict: Callable[[np.ndarray,
     tr, te = temporal_split_rows(df, cutoff, date_col=date_col)
     ytr, yte = y.iloc[tr].to_numpy().astype(int), y.iloc[te].to_numpy().astype(int)
     keep = balanced_training_indices(ytr, random_state=random_state)
-    Atr = X.iloc[tr].to_numpy("float64")
-    raw = np.asarray(fit_predict(Atr[keep], ytr[keep], X.iloc[te].to_numpy("float64")), dtype="float64")
+    Atr, Ate = X.iloc[tr].to_numpy("float64"), X.iloc[te].to_numpy("float64")
+    if row_ids:
+        Atr, Ate = np.hstack([Atr, tr[:, None].astype("float64")]), np.hstack([Ate, te[:, None].astype("float64")])
+    raw = np.asarray(fit_predict(Atr[keep], ytr[keep], Ate), dtype="float64")
     rate, rate_bal = float(ytr.mean()), float(ytr[keep].mean())
     p_new = prevalence_shift(raw, rate, rate_bal) if calibration == "prevalence" else raw
 

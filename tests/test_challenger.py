@@ -160,3 +160,58 @@ def test_blend_probabilities():
         ch.blend_probabilities(a, b, weights=[1])
     with pytest.raises(ValueError, match="weights"):
         ch.blend_probabilities(a, b, weights=[-1, 2])
+
+
+def _tokens_for(cohort, y, days=4, per_day=5, signal=True):
+    """Token array carrying outcome signal: token 7 appears on day 0 more often in readmitted stays."""
+    rng = np.random.default_rng(0)
+    t = np.full((len(cohort), days, per_day), 3, dtype="int32")
+    t[:, 0, 0] = 6
+    hit = (y.to_numpy() == 1) & (rng.random(len(cohort)) < 0.9) if signal else rng.random(len(cohort)) < 0.3
+    t[hit, 1, 0] = 7
+    t[rng.random(len(cohort)) < 0.5, 2, :2] = 8
+    return t
+
+
+def test_seq_architecture_uses_the_stay_tokens(cohort):
+    _, y = sr.prepare_model_matrix(cohort)
+    tok = _tokens_for(cohort, y)
+    fp = dm.make_mlp_fit_predict(arch="seq", tokens=tok, epochs=4, hidden=(16,), d_token=8, d_model=8, batch_size=128, device="cpu")
+    res = ch.fit_temporal_challenger(cohort, fp, cutoff=CUTOFF, name="seq", row_ids=True)
+    yte = res["scores"]["y"].to_numpy()
+    plain = ch.fit_temporal_challenger(cohort, _fast(), cutoff=CUTOFF, name="mlp")["report"]["mlp"]["auroc"]
+    assert res["report"]["seq"]["auroc"] > plain + 0.05 and res["report"]["seq"]["auroc"] > 0.8, (res["report"], plain)
+    assert len(yte) == len(res["scores"]) and res["scores"]["p_challenger"].between(0, 1).all()
+
+
+def test_seq_architecture_guards():
+    with pytest.raises(ValueError, match="tokens"):
+        dm.make_mlp_fit_predict(arch="seq")
+    with pytest.raises(ValueError, match="tokens"):
+        dm.make_mlp_fit_predict(arch="seq", tokens=np.zeros((5, 3)))
+
+
+def test_run_challenger_script_with_the_sequence_arm(cohort, comparator, tmp_path, capsys):
+    from omop_etl import intra_stay as ist
+
+    for site, d in cohort.groupby("site_source"):
+        d.to_parquet(tmp_path / f"features_{site.replace(' ', '')}.parquet")
+    (tmp_path / "Study_run.json").write_text(json.dumps({"decisions": {}}))
+    _, y = sr.prepare_model_matrix(cohort)
+    tok = _tokens_for(cohort, y)
+    np.savez_compressed(tmp_path / "intra_stay_tokens.npz", site_source=cohort["site_source"].to_numpy().astype("U"),
+                        visit_occurrence_id=cohort["visit_occurrence_id"].to_numpy("int64"), tokens=tok)
+    assert len(ist.load_stay_tokens(tmp_path)["keys"]) == len(cohort)
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+    import run_challenger
+
+    out = tmp_path / "out"
+    base = ["--private-dir", str(tmp_path), "--run-json", str(tmp_path / "Study_run.json"), "--champion-bundle", str(comparator),
+            "--cutoff", CUTOFF, "--epochs", "3", "--hidden", "16", "--d-token", "8", "--d-model", "8", "--device", "cpu", "--n-boot", "50",
+            "--out-dir", str(out)]
+    assert run_challenger.main([*base, "--archs", "seq", "--tokens", str(tmp_path), "--blend"]) == 0
+    rep = json.loads((out / "seq_report.json").read_text())
+    assert rep["arch"] == "seq" and rep["heldout"]["seq"]["auroc"] > 0.8 and (out / "blend_seq_report.json").is_file()
+    assert "intra-stay tokens aligned" in capsys.readouterr().out
+    with pytest.raises(SystemExit):   # seq without --tokens is a usage error
+        run_challenger.main([*base, "--archs", "seq"])
