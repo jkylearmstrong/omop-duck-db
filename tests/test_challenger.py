@@ -129,9 +129,9 @@ def test_run_challenger_script_end_to_end(cohort, comparator, tmp_path, capsys):
     out = tmp_path / "out"
     rc = run_challenger.main(["--private-dir", str(tmp_path), "--run-json", str(run), "--champion-bundle", str(comparator), "--cutoff", CUTOFF,
                               "--archs", "mlp", "resnet", "--epochs", "2", "--hidden", "16", "--width", "16", "--blocks", "1",
-                              "--device", "cpu", "--n-boot", "50", "--out-dir", str(out)])
+                              "--device", "cpu", "--n-boot", "50", "--blend", "--seeds", "1", "2", "--out-dir", str(out)])
     assert rc == 0
-    for arch in ("mlp", "resnet"):
+    for arch in ("mlp", "resnet", "blend_mlp", "blend_resnet", "blend_all"):
         rep = json.loads((out / f"{arch}_report.json").read_text())
         assert rep["arch"] == arch and set(rep["heldout"]) == {arch, "champion"} and rep["gate_passed"] in (True, False)
         assert (out / f"{arch}_heldout_scores.parquet").is_file()
@@ -150,3 +150,13 @@ def test_early_stopping_slice_never_shares_a_row_with_training():
     assert len(va) > 0 and len(va) + len(tr) == len(xb)
     assert not {r.tobytes() for r in xb[va]} & {r.tobytes() for r in xb[tr]}
     assert len(dm._validation_split(xb[:10], 0.2, np.random.default_rng(1))[0]) == 0  # tiny samples: no validation slice
+
+
+def test_blend_probabilities():
+    a, b = np.array([0.1, 0.5]), np.array([0.3, 0.9])
+    assert np.allclose(ch.blend_probabilities(a, b), [0.2, 0.7])
+    assert np.allclose(ch.blend_probabilities(a, b, weights=[3, 1]), [0.15, 0.6])
+    with pytest.raises(ValueError, match="weights"):
+        ch.blend_probabilities(a, b, weights=[1])
+    with pytest.raises(ValueError, match="weights"):
+        ch.blend_probabilities(a, b, weights=[-1, 2])
