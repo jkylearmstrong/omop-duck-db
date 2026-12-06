@@ -76,7 +76,8 @@ def _validation_split(x: np.ndarray, val_fraction: float, rng: np.random.Generat
 def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float = 0.2, epochs: int = 40, batch_size: int = 256, lr: float = 2e-3,
                          weight_decay: float = 1e-4, patience: int = 5, val_fraction: float = 0.1, device: str = "auto", random_state: int = 42,
                          num_threads: int | None = None, arch: str = "mlp", blocks: int = 2, width: int = 128,
-                         expansion: int = 2) -> Callable[[np.ndarray, np.ndarray, np.ndarray], np.ndarray]:
+                         expansion: int = 2, tokens: np.ndarray | None = None, d_token: int = 32,
+                         d_model: int = 64) -> Callable[[np.ndarray, np.ndarray, np.ndarray], np.ndarray]:
     """A ``fit_predict(x_train, y_train, x_test)`` for a multilayer perceptron (``hidden`` widths, ReLU, dropout, Adam, binary cross entropy).
 
     Inside each call: columns that are NaN throughout the training rows are dropped, remaining NaN are filled with training medians, features
@@ -85,9 +86,18 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
 
     ``arch="resnet"`` (0.39.0) swaps the stack for a tabular residual network: a linear embedding to ``width``, ``blocks`` pre-normalised
     residual blocks (batch norm, linear to ``width * expansion``, ReLU, dropout, linear back, dropout) and a normalised head. The default
-    ``arch="mlp"`` is unchanged. The validation slice keeps every copy of a row on one side (0.39.1)."""
-    if arch not in ("mlp", "resnet"):
-        raise ValueError("arch must be 'mlp' or 'resnet'.")
+    ``arch="mlp"`` is unchanged. The validation slice keeps every copy of a row on one side (0.39.1).
+
+    ``arch="seq"`` (0.40.0, deep arm B) adds the stay itself: ``tokens`` is an ``(N, days, tokens_per_day)`` integer array of intra-stay
+    concept tokens (:func:`omop_etl.deep_dataset.extract_intra_stay_tokens`, pad id 3) with one row per stay of the frame, and the
+    **last column** of the matrices handed to ``fit_predict`` is the stay's row number into it (``fit_temporal_challenger(row_ids=True)``
+    appends it). A day's tokens are averaged (token embedding of ``d_token``) and given a day embedding, a GRU of ``d_model`` runs over the
+    days, its outputs are mean-pooled over days that have tokens, and the pool is joined with an MLP of the dense features (``hidden``)
+    before the output layer. Everything else (imputation, scaling, early stopping, seeding) is as for the other architectures."""
+    if arch not in ("mlp", "resnet", "seq"):
+        raise ValueError("arch must be 'mlp', 'resnet' or 'seq'.")
+    if arch == "seq" and (tokens is None or np.asarray(tokens).ndim != 3):
+        raise ValueError("arch='seq' needs tokens, an (N, days, tokens_per_day) array.")
     torch = _torch()
     nn = torch.nn
 
@@ -99,7 +109,34 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
         def forward(self, x):
             return x + self.f(x)
 
+    class _SeqNet(nn.Module):
+        """Dense MLP + GRU over per-day token averages; the last input column indexes the stay's token array."""
+
+        def __init__(self, n_dense: int):
+            super().__init__()
+            tok = torch.from_numpy(np.ascontiguousarray(tokens, dtype="int32"))
+            self.register_buffer("tok", tok)
+            self.emb = nn.Embedding(int(tok.max()) + 1, int(d_token), padding_idx=3)
+            self.day = nn.Embedding(tok.shape[1], int(d_token))
+            self.gru = nn.GRU(int(d_token), int(d_model), batch_first=True)
+            h = int(hidden[0]) if len(hidden) else 128
+            self.dense = nn.Sequential(nn.Linear(n_dense, h), nn.ReLU(), nn.Dropout(dropout))
+            self.head = nn.Sequential(nn.Linear(h + int(d_model), h), nn.ReLU(), nn.Dropout(dropout), nn.Linear(h, 1))
+            self.n_dense = n_dense
+
+        def forward(self, x):
+            dense, rows = x[:, :self.n_dense], x[:, self.n_dense].long()
+            t = self.tok[rows].long()                                    # (B, days, tokens)
+            m = t != 3
+            e = (self.emb(t) * m.unsqueeze(-1)).sum(2) / m.sum(2).clamp(min=1).unsqueeze(-1) + self.day.weight[None]
+            out, _ = self.gru(e)
+            valid = m.any(2).unsqueeze(-1).to(out.dtype)
+            pooled = (out * valid).sum(1) / valid.sum(1).clamp(min=1)
+            return self.head(torch.cat([self.dense(dense), pooled], dim=1))
+
     def _build(n_in: int):
+        if arch == "seq":
+            return _SeqNet(n_in - 1)
         if arch == "resnet":
             return nn.Sequential(nn.Linear(n_in, int(width)), *[_Block(int(width), int(expansion), dropout) for _ in range(int(blocks))],
                                  nn.BatchNorm1d(int(width)), nn.ReLU(), nn.Linear(int(width), 1))
@@ -116,6 +153,9 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
         dev = _resolve_device(device)
         xtr, xte = np.asarray(xtr, dtype="float64"), np.asarray(xte, dtype="float64")
         ytr = np.asarray(ytr, dtype="float32")
+        row_tr = row_te = None
+        if arch == "seq":  # the last column is the row number into ``tokens``: kept out of imputation and scaling
+            (xtr, row_tr), (xte, row_te) = (xtr[:, :-1], xtr[:, -1:]), (xte[:, :-1], xte[:, -1:])
         keep = ~np.all(np.isnan(xtr), axis=0)
         xtr, xte = xtr[:, keep], xte[:, keep]
         med = np.where(np.isnan(np.nanmedian(xtr, axis=0)), 0.0, np.nanmedian(xtr, axis=0))
@@ -123,6 +163,8 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
         mu, sd = xtr.mean(axis=0), xtr.std(axis=0)
         sd = np.where(sd < 1e-8, 1.0, sd)
         xtr, xte = ((xtr - mu) / sd).astype("float32"), ((xte - mu) / sd).astype("float32")
+        if arch == "seq":
+            xtr, xte = np.hstack([xtr, row_tr.astype("float32")]), np.hstack([xte, row_te.astype("float32")])
         rng = np.random.default_rng(random_state)
         va, tr = _validation_split(xtr, val_fraction, rng)
         n_val = len(va)

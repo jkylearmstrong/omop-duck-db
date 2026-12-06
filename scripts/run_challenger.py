@@ -47,7 +47,8 @@ def main(argv=None) -> int:
     p.add_argument("--champion-bundle", required=True, help="the pre-cutoff champion bundle (comparator)")
     p.add_argument("--benchmark", help="Study_benchmark_manifest.json: refuse a frame whose feature hash or size differs")
     p.add_argument("--cutoff", default="2021-08-01", help="stays admitted on or after this date are held out")
-    p.add_argument("--archs", nargs="+", default=["mlp", "resnet"], choices=["mlp", "resnet"])
+    p.add_argument("--archs", nargs="+", default=["mlp", "resnet"], choices=["mlp", "resnet", "seq"],
+                   help="seq (deep arm B) needs --tokens")
     p.add_argument("--epochs", type=int, default=40)
     p.add_argument("--batch-size", type=int, default=256)
     p.add_argument("--lr", type=float, default=2e-3)
@@ -55,6 +56,8 @@ def main(argv=None) -> int:
     p.add_argument("--hidden", type=int, nargs="+", default=[256, 128], help="widths of the MLP layers")
     p.add_argument("--blocks", type=int, default=2); p.add_argument("--width", type=int, default=128)
     p.add_argument("--seeds", type=int, nargs="+", default=[42], help="one network per seed; the probabilities are averaged")
+    p.add_argument("--tokens", help="folder written by extract_intra_stay.py (intra_stay_tokens.npz): the intra-stay tokens of arch seq")
+    p.add_argument("--d-token", type=int, default=32); p.add_argument("--d-model", type=int, default=64)
     p.add_argument("--blend", action="store_true",
                    help="also judge the equal-weight mean of the champion's probabilities and each network's (and, with several --archs, of all "
                         "networks): weights are fixed in advance, not tuned on the held-out stays")
@@ -78,6 +81,14 @@ def main(argv=None) -> int:
     dev = device_report()
     print(f"omop-duck-db {__version__}; torch {dev['torch']}; device {dev['checked_device']}; N={len(df):,}; held out {100 * len(te) / len(df):.0f}%")
     scored: dict = {}
+    tokens = None
+    if "seq" in a.archs:
+        from omop_etl.intra_stay import align_stay_tokens, load_stay_tokens
+
+        if not a.tokens:
+            p.error("--archs seq needs --tokens")
+        tokens, missing = align_stay_tokens(df, load_stay_tokens(a.tokens))
+        print(f"intra-stay tokens aligned: {tokens.shape[1]} days x {tokens.shape[2]} tokens; {100 * missing:.2f}% of stays without an entry")
 
     def judge(name, sc, p_new, rep, prov, seconds):
         sc.to_parquet(out / f"{name}_heldout_scores.parquet")  # row-level: private
@@ -99,12 +110,14 @@ def main(argv=None) -> int:
             ps = []
             for s in a.seeds:
                 fp = make_mlp_fit_predict(arch=_arch, hidden=a.hidden, blocks=a.blocks, width=a.width, dropout=a.dropout, epochs=a.epochs,
-                                          batch_size=a.batch_size, lr=a.lr, device=a.device, random_state=s, num_threads=a.num_threads)
+                                          batch_size=a.batch_size, lr=a.lr, device=a.device, random_state=s, num_threads=a.num_threads,
+                                          tokens=tokens, d_token=a.d_token, d_model=a.d_model)
                 ps.append(fp(xtr, ytr, xte))
             return np.mean(ps, axis=0)
 
         t1 = time.time()
-        res = fit_temporal_challenger(df, fit_predict, cutoff=a.cutoff, champion_bundle=a.champion_bundle, benchmark_manifest=a.benchmark, name=arch)
+        res = fit_temporal_challenger(df, fit_predict, cutoff=a.cutoff, champion_bundle=a.champion_bundle, benchmark_manifest=a.benchmark, name=arch,
+                                       row_ids=(arch == "seq"))
         scored[arch] = res
         judge(arch, res["scores"], res["scores"]["p_challenger"].to_numpy(), res["report"], res["provenance"], time.time() - t1)
     if a.blend:
