@@ -1,3 +1,9 @@
+# omopduckdb 0.39.1
+
+Fix found by C381 (2026-12-05): the first deep networks scored worse than the champion's comparator on the held-out stays (AUROC 0.680 and 0.643 against 0.713) and were badly over-confident (calibration slope 0.27 and 0.20).
+
+- **Early stopping no longer sees copies of training rows**: the 50/50 training sample repeats minority rows, and `make_mlp_fit_predict` took its validation slice by position, so copies of training rows sat in it and the validation loss kept rewarding memorisation. The slice is now drawn by distinct row (`_validation_split`), every copy of a row on one side. This changes the probabilities of the networks (and of `deep_oof_predictions` / `deep_study_tables`) trained with 0.39.0 or earlier; no shallow model, table or default study output changes.
+
 # omopduckdb 0.39.0
 
 Deep arm A and the temporal gate (2026-12-05), work item 4 of the deep-model plan. Opt-in; no default, model, cohort, feature, table or manuscript-text change (template stays v0.37.1), so a study run on 0.39.0 reproduces C380.
