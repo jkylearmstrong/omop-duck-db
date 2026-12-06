@@ -55,6 +55,9 @@ def main(argv=None) -> int:
     p.add_argument("--hidden", type=int, nargs="+", default=[256, 128], help="widths of the MLP layers")
     p.add_argument("--blocks", type=int, default=2); p.add_argument("--width", type=int, default=128)
     p.add_argument("--seeds", type=int, nargs="+", default=[42], help="one network per seed; the probabilities are averaged")
+    p.add_argument("--blend", action="store_true",
+                   help="also judge the equal-weight mean of the champion's probabilities and each network's (and, with several --archs, of all "
+                        "networks): weights are fixed in advance, not tuned on the held-out stays")
     p.add_argument("--device", default="auto"); p.add_argument("--num-threads", type=int)
     p.add_argument("--subgroup-col", action="append", default=[], help="column of subgroup labels (repeatable); default sex, race, age band if present")
     p.add_argument("--criteria", help="JSON overriding the registry's DEFAULT_CRITERIA")
@@ -63,7 +66,7 @@ def main(argv=None) -> int:
     a = p.parse_args(argv)
 
     from omop_etl import registry as R
-    from omop_etl.challenger import fit_temporal_challenger, load_study_frame, temporal_split_rows
+    from omop_etl.challenger import blend_probabilities, fit_temporal_challenger, heldout_report, load_study_frame, temporal_split_rows
     from omop_etl.deep_models import device_report, make_mlp_fit_predict
 
     out = Path(a.out_dir)
@@ -74,6 +77,23 @@ def main(argv=None) -> int:
     crit = {**(json.loads(Path(a.criteria).read_text(encoding="utf-8")) if a.criteria else {}), "n_boot": a.n_boot}
     dev = device_report()
     print(f"omop-duck-db {__version__}; torch {dev['torch']}; device {dev['checked_device']}; N={len(df):,}; held out {100 * len(te) / len(df):.0f}%")
+    scored: dict = {}
+
+    def judge(name, sc, p_new, rep, prov, seconds):
+        sc.to_parquet(out / f"{name}_heldout_scores.parquet")  # row-level: private
+        sub = _subgroups(df, te, a.subgroup_col)
+        gate = R.check_promotion(sc["y"], sc["p_champion"], p_new, sites=sc["site_anon"] if "site_anon" in sc else None,
+                                 subgroups=sub or None, criteria=crit)
+        checks = gate["checks"]
+        report = {"package_version": __version__, "arch": name, "seeds": a.seeds, "epochs": a.epochs, "provenance": prov, "heldout": rep,
+                  "gate_passed": gate["passed"], "gate": checks.to_dict(orient="records"), "criteria": gate["criteria"],
+                  "subgroup_columns": sorted(sub), "seconds": round(seconds, 1)}
+        (out / f"{name}_report.json").write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")
+        print(f"\n== {name} vs champion (comparator) on the held-out stays ({report['seconds']} s) ==")
+        print(pd.DataFrame(rep).T.to_string())
+        print(checks.to_string(index=False))
+        print(f"promotion gate: {'PASSED' if gate['passed'] else 'NOT PASSED'}")
+
     for arch in a.archs:
         def fit_predict(xtr, ytr, xte, _arch=arch):
             ps = []
@@ -85,20 +105,19 @@ def main(argv=None) -> int:
 
         t1 = time.time()
         res = fit_temporal_challenger(df, fit_predict, cutoff=a.cutoff, champion_bundle=a.champion_bundle, benchmark_manifest=a.benchmark, name=arch)
-        sc = res["scores"]
-        sc.to_parquet(out / f"{arch}_heldout_scores.parquet")  # row-level: private
-        sub = _subgroups(df, te, a.subgroup_col)
-        gate = R.check_promotion(sc["y"], sc["p_champion"], sc["p_challenger"],
-                                 sites=sc["site_anon"] if "site_anon" in sc else None, subgroups=sub or None, criteria=crit)
-        checks = gate["checks"]
-        report = {"package_version": __version__, "arch": arch, "seeds": a.seeds, "epochs": a.epochs, "provenance": res["provenance"],
-                  "heldout": res["report"], "gate_passed": gate["passed"], "gate": checks.to_dict(orient="records"), "criteria": gate["criteria"],
-                  "subgroup_columns": sorted(sub), "seconds": round(time.time() - t1, 1)}
-        (out / f"{arch}_report.json").write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")
-        print(f"\n== {arch} vs champion (comparator) on the held-out stays ({report['seconds']} s) ==")
-        print(pd.DataFrame(res["report"]).T.to_string())
-        print(checks.to_string(index=False))
-        print(f"promotion gate: {'PASSED' if gate['passed'] else 'NOT PASSED'}")
+        scored[arch] = res
+        judge(arch, res["scores"], res["scores"]["p_challenger"].to_numpy(), res["report"], res["provenance"], time.time() - t1)
+    if a.blend:
+        base = next(iter(scored.values()))["scores"]
+        groups = {f"blend_{arch}": [scored[arch]["scores"]["p_challenger"].to_numpy()] for arch in scored}
+        if len(scored) > 1:
+            groups["blend_all"] = [scored[arch]["scores"]["p_challenger"].to_numpy() for arch in scored]
+        for name, parts in groups.items():
+            p_blend = blend_probabilities(base["p_champion"].to_numpy(), np.mean(parts, axis=0))
+            sc = base.drop(columns=["p_challenger"]).assign(p_challenger=p_blend)
+            prov = {**next(iter(scored.values()))["provenance"], "name": name, "blend": "equal-weight mean of the champion and the network mean"}
+            rep = {name: heldout_report(sc["y"], p_blend), "champion": next(iter(scored.values()))["report"]["champion"]}
+            judge(name, sc, p_blend, rep, prov, 0.0)
     print(f"\nrow-level scores (private): {out}; total {round(time.time() - t0, 1)} s")
     return 0  # the gate result is a finding, not a failure of the run
 

@@ -1,3 +1,9 @@
+# omopduckdb 0.39.2
+
+Blend option for the temporal gate (2026-12-06). Opt-in; no default, model, table or manuscript-text change.
+
+- **`run_challenger.py --blend`** also judges the equal-weight mean of the champion's probabilities and each network's (`blend_<arch>`, and `blend_all` when several `--archs` are given), through the same promotion gate. New `omop_etl.challenger.blend_probabilities()` (weighted mean; the script fixes equal weights in advance, because weights tuned on the held-out stays would make the blend's score optimistic). With `--seeds 42 43 44 ...` each network is itself an average over seeds.
+
 # omopduckdb 0.39.1
 
 Fix found by C381 (2026-12-05): the first deep networks scored worse than the champion's comparator on the held-out stays (AUROC 0.680 and 0.643 against 0.713) and were badly over-confident (calibration slope 0.27 and 0.20).

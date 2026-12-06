@@ -23,7 +23,8 @@ from typing import Any, Callable, Mapping, Sequence
 import numpy as np
 import pandas as pd
 
-__all__ = ["load_study_frame", "temporal_split_rows", "prevalence_shift", "heldout_report", "fit_temporal_challenger", "ChallengerError"]
+__all__ = ["load_study_frame", "temporal_split_rows", "prevalence_shift", "heldout_report", "blend_probabilities", "fit_temporal_challenger",
+           "ChallengerError"]
 
 
 class ChallengerError(RuntimeError):
@@ -88,6 +89,16 @@ def heldout_report(y: Any, p: Any, *, top_fraction: float = 0.10) -> dict[str, A
            "brier": cal["brier"], "slope": cal["slope"], "intercept": cal["intercept"], "oe_ratio": cal["oe_ratio"],
            f"sensitivity_top{int(round(100 * top_fraction))}": cap["sensitivity"], f"ppv_top{int(round(100 * top_fraction))}": cap["ppv"]}
     return {k: (round(v, 3) if isinstance(v, float) else v) for k, v in out.items()}
+
+
+def blend_probabilities(*probs: Any, weights: Sequence[float] | None = None) -> np.ndarray:
+    """Weighted mean of probability vectors (equal weights by default). Fix the weights before looking at the held-out stays: tuning them
+    there makes the blend's held-out score optimistic."""
+    arr = np.vstack([np.asarray(p, dtype="float64") for p in probs])
+    w = np.ones(len(arr)) if weights is None else np.asarray(weights, dtype="float64")
+    if len(w) != len(arr) or (w < 0).any() or w.sum() <= 0:
+        raise ValueError("weights must be non-negative, one per probability vector, with a positive sum.")
+    return (arr * (w / w.sum())[:, None]).sum(axis=0)
 
 
 def fit_temporal_challenger(df: pd.DataFrame, fit_predict: Callable[[np.ndarray, np.ndarray, np.ndarray], np.ndarray], *, cutoff: str,
