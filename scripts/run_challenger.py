@@ -17,6 +17,11 @@ import sys
 import time
 from pathlib import Path
 
+try:  # lightgbm 4.7 on Windows crashes in Dataset.set_label ("access violation") when pandas is imported first (C390): load it first
+    import lightgbm  # noqa: F401
+except ImportError:
+    pass
+
 import numpy as np
 import pandas as pd
 
@@ -47,7 +52,7 @@ def main(argv=None) -> int:
     p.add_argument("--champion-bundle", required=True, help="the pre-cutoff champion bundle (comparator)")
     p.add_argument("--benchmark", help="Study_benchmark_manifest.json: refuse a frame whose feature hash or size differs")
     p.add_argument("--cutoff", default="2021-08-01", help="stays admitted on or after this date are held out")
-    p.add_argument("--archs", nargs="+", default=["mlp", "resnet"], choices=["mlp", "resnet", "ft", "seq", "sard", "lightgbm", "catboost"],
+    p.add_argument("--archs", nargs="+", default=["mlp", "resnet"], choices=["mlp", "resnet", "ft", "seq", "sard", "lightgbm", "catboost", "xgboost"],
                    help="ft is the FT-Transformer (DeepPLP-style); seq (deep arm B) needs --tokens; sard (deep arm C, a labelled extra arm using prior visits) needs --history; lightgbm and catboost are the shallow fairness-control baselines")
     p.add_argument("--epochs", type=int, default=40)
     p.add_argument("--batch-size", type=int, default=256)
@@ -121,7 +126,7 @@ def main(argv=None) -> int:
         def fit_predict(xtr, ytr, xte, _arch=arch):
             ps = []
             for s in a.seeds:
-                if _arch in ("lightgbm", "catboost"):
+                if _arch in ("lightgbm", "catboost", "xgboost"):
                     from omop_etl.gbm_models import make_gbm_fit_predict
 
                     ps.append(make_gbm_fit_predict(_arch, random_state=s, num_threads=a.num_threads)(xtr, ytr, xte))

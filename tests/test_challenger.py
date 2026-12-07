@@ -274,7 +274,7 @@ def test_run_challenger_script_with_the_history_arm(cohort, comparator, tmp_path
         run_challenger.main([*base, "--archs", "sard"])
 
 
-@pytest.mark.parametrize("kind", ["lightgbm", "catboost"])
+@pytest.mark.parametrize("kind", ["lightgbm", "catboost", "xgboost"])
 def test_gbm_baselines_learn_and_are_seeded(kind):
     pytest.importorskip(kind)
     from omop_etl.gbm_models import make_gbm_fit_predict

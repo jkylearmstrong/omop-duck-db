@@ -1,3 +1,10 @@
+# omopduckdb 0.43.1
+
+Baseline run fixes after C390 (2026-12-07). Opt-in paths only; no default, model, table or manuscript-text change.
+
+- **`run_challenger.py` imports lightgbm before pandas.** On the study machine (Windows, lightgbm 4.7.0) fitting with an eval set crashed with an access violation whenever pandas had been imported first; the run needed a launcher that imported lightgbm first. The script now does that itself.
+- **`make_gbm_fit_predict("xgboost")` and `--archs xgboost`**: the champion's library with the same early stopping and row/column sub-sampling as the LightGBM and CatBoost baselines. C390 found both beat the champion's AUROC (0.716 and 0.717 against 0.713); this separates a library effect from a settings effect (the champion uses 300 fixed trees).
+
 # omopduckdb 0.43.0
 
 FT-Transformer arm, the DeepPLP-style transformer (2026-12-07). Opt-in; no default, model, table or manuscript-text change.
