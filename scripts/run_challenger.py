@@ -47,8 +47,8 @@ def main(argv=None) -> int:
     p.add_argument("--champion-bundle", required=True, help="the pre-cutoff champion bundle (comparator)")
     p.add_argument("--benchmark", help="Study_benchmark_manifest.json: refuse a frame whose feature hash or size differs")
     p.add_argument("--cutoff", default="2021-08-01", help="stays admitted on or after this date are held out")
-    p.add_argument("--archs", nargs="+", default=["mlp", "resnet"], choices=["mlp", "resnet", "seq"],
-                   help="seq (deep arm B) needs --tokens")
+    p.add_argument("--archs", nargs="+", default=["mlp", "resnet"], choices=["mlp", "resnet", "seq", "sard"],
+                   help="seq (deep arm B) needs --tokens; sard (deep arm C, a labelled extra arm using prior visits) needs --history")
     p.add_argument("--epochs", type=int, default=40)
     p.add_argument("--batch-size", type=int, default=256)
     p.add_argument("--lr", type=float, default=2e-3)
@@ -56,6 +56,8 @@ def main(argv=None) -> int:
     p.add_argument("--hidden", type=int, nargs="+", default=[256, 128], help="widths of the MLP layers")
     p.add_argument("--blocks", type=int, default=2); p.add_argument("--width", type=int, default=128)
     p.add_argument("--seeds", type=int, nargs="+", default=[42], help="one network per seed; the probabilities are averaged")
+    p.add_argument("--history", help="folder written by extract_history.py (history_tokens.npz): the prior-visit history of arch sard")
+    p.add_argument("--n-layers", type=int, default=2); p.add_argument("--n-heads", type=int, default=2)
     p.add_argument("--tokens", help="folder written by extract_intra_stay.py (intra_stay_tokens.npz): the intra-stay tokens of arch seq")
     p.add_argument("--d-token", type=int, default=32); p.add_argument("--d-model", type=int, default=64)
     p.add_argument("--blend", action="store_true",
@@ -90,6 +92,16 @@ def main(argv=None) -> int:
         tokens, missing = align_stay_tokens(df, load_stay_tokens(a.tokens))
         print(f"intra-stay tokens aligned: {tokens.shape[1]} days x {tokens.shape[2]} tokens; {100 * missing:.2f}% of stays without an entry")
 
+    hist = hist_days = None
+    if "sard" in a.archs:
+        from omop_etl.history import align_history_tokens, load_history_tokens
+
+        if not a.history:
+            p.error("--archs sard needs --history")
+        hist, hist_days, missing = align_history_tokens(df, load_history_tokens(a.history))
+        print(f"prior-visit history aligned: {hist.shape[1]} visits x {hist.shape[2]} concepts; {100 * missing:.2f}% of stays without an entry "
+              f"(arm C sees visits before admission: report it apart from the index-stay-only arms)")
+
     def judge(name, sc, p_new, rep, prov, seconds):
         sc.to_parquet(out / f"{name}_heldout_scores.parquet")  # row-level: private
         sub = _subgroups(df, te, a.subgroup_col)
@@ -111,13 +123,14 @@ def main(argv=None) -> int:
             for s in a.seeds:
                 fp = make_mlp_fit_predict(arch=_arch, hidden=a.hidden, blocks=a.blocks, width=a.width, dropout=a.dropout, epochs=a.epochs,
                                           batch_size=a.batch_size, lr=a.lr, device=a.device, random_state=s, num_threads=a.num_threads,
-                                          tokens=tokens, d_token=a.d_token, d_model=a.d_model)
+                                          tokens=hist if _arch == "sard" else tokens, visit_days=hist_days, d_token=a.d_token,
+                                          d_model=a.d_model, n_layers=a.n_layers, n_heads=a.n_heads)
                 ps.append(fp(xtr, ytr, xte))
             return np.mean(ps, axis=0)
 
         t1 = time.time()
         res = fit_temporal_challenger(df, fit_predict, cutoff=a.cutoff, champion_bundle=a.champion_bundle, benchmark_manifest=a.benchmark, name=arch,
-                                       row_ids=(arch == "seq"))
+                                       row_ids=(arch in ("seq", "sard")))
         scored[arch] = res
         judge(arch, res["scores"], res["scores"]["p_challenger"].to_numpy(), res["report"], res["provenance"], time.time() - t1)
     if a.blend:
