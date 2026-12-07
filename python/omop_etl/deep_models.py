@@ -101,9 +101,14 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
     (:mod:`omop_etl.history`; the row number is again the last input column). A visit is the sum of its concept embeddings (``d_model``) plus an
     embedding of its age in 15-day steps; ``n_layers`` transformer layers with ``n_heads`` heads (padding visits masked) are followed by
     ``npools`` learned linear poolings over visits; the pooled vectors join an MLP of the dense features before the output layer. Stays with
-    no prior visit contribute a zero history vector. No class weighting, so probabilities need no recalibration."""
-    if arch not in ("mlp", "resnet", "seq", "sard"):
-        raise ValueError("arch must be 'mlp', 'resnet', 'seq' or 'sard'.")
+    no prior visit contribute a zero history vector. No class weighting, so probabilities need no recalibration.
+
+    ``arch="ft"`` (0.43.0) is the FT-Transformer of Gorishniy et al. (2021), the transformer estimator of OHDSI's DeepPatientLevelPrediction: every
+    standardised feature becomes a token (the value times a learned vector plus a learned bias, ``d_token`` wide), a learned CLS token is
+    prepended, ``n_layers`` pre-norm transformer layers with ``n_heads`` heads follow, and the output layer reads the CLS token. Tabular only,
+    like the MLP and ResNet; the dense features are the 96 study features."""
+    if arch not in ("mlp", "resnet", "seq", "sard", "ft"):
+        raise ValueError("arch must be 'mlp', 'resnet', 'seq', 'sard' or 'ft'.")
     if arch in ("seq", "sard") and (tokens is None or np.asarray(tokens).ndim != 3):
         raise ValueError(f"arch='{arch}' needs tokens, a 3-d integer array.")
     if arch == "sard" and (visit_days is None or np.asarray(visit_days).shape != np.asarray(tokens).shape[:2]):
@@ -177,7 +182,28 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
             pooled = torch.einsum("bvp,bvd->bpd", w, z).flatten(1) * valid.any(1, keepdim=True).to(z.dtype)
             return self.head(torch.cat([self.dense(dense), pooled], dim=1))
 
+    class _FTNet(nn.Module):
+        """FT-Transformer: per-feature affine tokens, CLS token, pre-norm transformer, head on CLS."""
+
+        def __init__(self, n_in: int):
+            super().__init__()
+            d = int(d_token)
+            self.w = nn.Parameter(torch.randn(n_in, d) * 0.02)
+            self.b = nn.Parameter(torch.zeros(n_in, d))
+            self.cls = nn.Parameter(torch.randn(1, 1, d) * 0.02)
+            layer = nn.TransformerEncoderLayer(d, int(n_heads), dim_feedforward=2 * d, dropout=dropout, activation="gelu", batch_first=True,
+                                               norm_first=True)
+            self.enc = nn.TransformerEncoder(layer, int(n_layers), enable_nested_tensor=False)
+            self.out = nn.Sequential(nn.LayerNorm(d), nn.ReLU(), nn.Linear(d, 1))
+
+        def forward(self, x):
+            t = x.unsqueeze(-1) * self.w[None] + self.b[None]               # (B, features, d_token)
+            z = self.enc(torch.cat([self.cls.expand(len(x), -1, -1), t], dim=1))
+            return self.out(z[:, 0])
+
     def _build(n_in: int):
+        if arch == "ft":
+            return _FTNet(n_in)
         if arch == "sard":
             return _SardNet(n_in - 1)
         if arch == "seq":
