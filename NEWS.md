@@ -1,3 +1,10 @@
+# omopduckdb 0.43.0
+
+FT-Transformer arm, the DeepPLP-style transformer (2026-12-07). Opt-in; no default, model, table or manuscript-text change.
+
+- **`make_mlp_fit_predict(arch="ft")`**: the FT-Transformer of Gorishniy et al. (2021), the transformer estimator of OHDSI's DeepPatientLevelPrediction. Every standardised feature becomes a token (value times a learned vector plus a bias, `d_token` wide), a learned CLS token is prepended, `n_layers` pre-norm transformer layers (`n_heads` heads) follow and the output layer reads the CLS token. Same imputation, scaling, distinct-row early stopping and seeding as the other networks; tabular only, so it is an index-stay-only arm. Much slower than the MLP and ResNet on CPU (the sequence length is the number of features).
+- **`run_challenger.py --archs ft`** (with `--d-token`, `--n-layers`, `--n-heads`) judges it through the same promotion gate.
+
 # omopduckdb 0.42.0
 
 Shallow fairness-control baselines for the deep arms (2026-12-07). Opt-in; no default, model, table or manuscript-text change.

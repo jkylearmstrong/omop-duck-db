@@ -47,8 +47,8 @@ def main(argv=None) -> int:
     p.add_argument("--champion-bundle", required=True, help="the pre-cutoff champion bundle (comparator)")
     p.add_argument("--benchmark", help="Study_benchmark_manifest.json: refuse a frame whose feature hash or size differs")
     p.add_argument("--cutoff", default="2021-08-01", help="stays admitted on or after this date are held out")
-    p.add_argument("--archs", nargs="+", default=["mlp", "resnet"], choices=["mlp", "resnet", "seq", "sard", "lightgbm", "catboost"],
-                   help="seq (deep arm B) needs --tokens; sard (deep arm C, a labelled extra arm using prior visits) needs --history; lightgbm and catboost are the shallow fairness-control baselines")
+    p.add_argument("--archs", nargs="+", default=["mlp", "resnet"], choices=["mlp", "resnet", "ft", "seq", "sard", "lightgbm", "catboost"],
+                   help="ft is the FT-Transformer (DeepPLP-style); seq (deep arm B) needs --tokens; sard (deep arm C, a labelled extra arm using prior visits) needs --history; lightgbm and catboost are the shallow fairness-control baselines")
     p.add_argument("--epochs", type=int, default=40)
     p.add_argument("--batch-size", type=int, default=256)
     p.add_argument("--lr", type=float, default=2e-3)

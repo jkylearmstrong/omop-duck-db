@@ -304,3 +304,15 @@ def test_run_challenger_script_with_gbm_baselines(cohort, comparator, tmp_path):
                                 "--cutoff", CUTOFF, "--archs", "lightgbm", "--n-boot", "50", "--num-threads", "1", "--out-dir", str(out)]) == 0
     rep = json.loads((out / "lightgbm_report.json").read_text())
     assert rep["arch"] == "lightgbm" and 0.5 < rep["heldout"]["lightgbm"]["auroc"] <= 1
+
+
+def test_ft_transformer_learns_and_is_seeded():
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(800, 6))
+    x[rng.random(x.shape) < 0.05] = np.nan
+    y = (np.nan_to_num(x[:, 0]) + 0.5 * np.nan_to_num(x[:, 1]) + rng.normal(scale=0.7, size=800) > 0).astype(int)
+    kw = dict(arch="ft", epochs=6, d_token=8, n_layers=1, n_heads=2, batch_size=128, device="cpu", random_state=1)
+    p1 = dm.make_mlp_fit_predict(**kw)(x[:600], y[:600], x[600:])
+    p2 = dm.make_mlp_fit_predict(**kw)(x[:600], y[:600], x[600:])
+    assert p1.shape == (200,) and np.allclose(p1, p2) and ((p1 >= 0) & (p1 <= 1)).all()
+    assert sr.classification_metrics(y[600:], p1)["auc_raw"] > 0.75
