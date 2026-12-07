@@ -32,7 +32,9 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 import pandas as pd
 
-__all__ = ["export_study_bundle", "DEFAULT_CAPACITY_TIERS", "ChampionExportError"]
+__all__ = ["export_study_bundle", "DEFAULT_CAPACITY_TIERS", "EARLY_STOPPING_CONFIG", "ChampionExportError"]
+
+EARLY_STOPPING_CONFIG = "early_stopping"  # config name: XGBoost with early stopping and sub-sampling instead of one of the grid's fixed configurations
 
 DEFAULT_CAPACITY_TIERS: list[dict[str, Any]] = [{"name": "high", "top_fraction": 0.10}, {"name": "moderate", "top_fraction": 0.25},
                                                 {"name": "low"}]
@@ -107,13 +109,29 @@ def export_study_bundle(df: pd.DataFrame, out_dir: str | Path, *, model: str = "
 
     scale, configs = default_model_grid(random_state)[model]
     factories = dict(configs)
-    if config not in factories:
-        raise ValueError(f"{model} has no configuration {config!r}; the grid has {list(factories)}.")
+    if config != EARLY_STOPPING_CONFIG and config not in factories:
+        raise ValueError(f"{model} has no configuration {config!r}; the grid has {list(factories) + [EARLY_STOPPING_CONFIG]}.")
     keep = balanced_training_indices(ytr, random_state=random_state)
     imp = SimpleImputer(strategy="median", keep_empty_features=True)
     A = imp.fit_transform(Xtr.iloc[keep])
-    est = factories[config]()
-    est.fit(A, ytr[keep])
+    best_iteration = None
+    if config == EARLY_STOPPING_CONFIG:
+        # up to 1,000 trees (depth 6, learning rate 0.05, row and column sub-sampling 0.8, as the LightGBM / CatBoost / XGBoost controls of
+        # C390 and C392) with early stopping on a validation slice taken by distinct row of the 50/50 sample, so repeated minority rows never
+        # straddle it; the booster is cut at the best iteration so the bundle's native model predicts like the fitted estimator
+        import xgboost as xgb
+
+        from omop_etl.deep_models import _validation_split
+
+        va, tr = _validation_split(A, 0.1, np.random.default_rng(random_state))
+        est = xgb.XGBClassifier(n_estimators=1000, learning_rate=0.05, max_depth=6, subsample=0.8, colsample_bytree=0.8,
+                                random_state=random_state, n_jobs=-1, tree_method="hist", eval_metric="logloss", early_stopping_rounds=50)
+        ya = ytr[keep]
+        est.fit(A[tr], ya[tr], eval_set=[(A[va], ya[va])], verbose=False)
+        best_iteration = int(est.best_iteration)
+    else:
+        est = factories[config]()
+        est.fit(A, ytr[keep])
 
     rate = float(ytr.mean())
     cal = {"method": "platt", "slope": 1.0, "intercept": _logit(rate) - _logit(float(ytr[keep].mean()))} if calibration else None
@@ -132,7 +150,8 @@ def export_study_bundle(df: pd.DataFrame, out_dir: str | Path, *, model: str = "
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     tmp = out / "_component.json"
-    est.get_booster().save_model(str(tmp))
+    booster = est.get_booster()
+    (booster[: best_iteration + 1] if best_iteration is not None else booster).save_model(str(tmp))
     spec = {"features": [{"name": str(c), "dtype": _dtype(X[c]), "impute": float(v)} for c, v in zip(X.columns, imp.statistics_)]}
     write_model_bundle(out, name=name, version=str(version), feature_spec=spec,
                        components=[{"name": f"{model}: {config}", "kind": "xgboost_json", "file": str(tmp), "filename": "gbdt_xgb.json"}],
@@ -148,7 +167,7 @@ def export_study_bundle(df: pd.DataFrame, out_dir: str | Path, *, model: str = "
     expect = _calibrated(est.predict_proba(imp.transform(sample))[:, 1])
     diff = float(np.max(np.abs(got - expect))) if n_check else 0.0
     prov = {"model": model, "config": config, "package_version": package_version, "xgboost_version": _xgb_version(),
-            "feature_spec_sha256": sha, "n_features": int(X.shape[1]),
+            "best_iteration": best_iteration, "feature_spec_sha256": sha, "n_features": int(X.shape[1]),
             "benchmark_feature_spec_sha256": bench.get("feature_spec_sha256") if bench else None,
             "n_train": int(len(ytr)), "train_rate": round(rate, 6), "holdout_cutoff": holdout_cutoff, "date_col": date_col if holdout_cutoff else None,
             "n_holdout": int(len(y) - len(ytr)), "random_state": random_state, "calibration": cal, "risk_tiers": tiers,

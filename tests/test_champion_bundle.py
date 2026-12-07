@@ -91,3 +91,15 @@ def test_guards(cohort, small_grid, tmp_path):
         ch.export_study_bundle(cohort, tmp_path / "x")
     with pytest.raises(ValueError, match="no configuration"):
         ch.export_study_bundle(cohort, tmp_path / "x", config="nope")
+
+
+def test_early_stopping_config_exports_a_bundle_that_reproduces_the_estimator(cohort, small_grid, tmp_path):
+    prov = ch.export_study_bundle(cohort, tmp_path / "es", config=ch.EARLY_STOPPING_CONFIG)
+    assert prov["config"] == "early_stopping" and prov["best_iteration"] is not None and 0 <= prov["best_iteration"] < 1000
+    assert prov["check"]["ok"] and prov["check"]["max_abs_diff"] <= 1e-6   # the bundle's booster is cut at the best iteration
+    b = load_model_bundle(tmp_path / "es")
+    X, y = sr.prepare_model_matrix(cohort)
+    p = b.predict_proba(X.fillna({f["name"]: f["impute"] for f in b.feature_spec["features"]}).to_numpy(float))
+    assert abs(p.mean() - y.mean()) < 0.06
+    with pytest.raises(ValueError, match="early_stopping"):
+        ch.export_study_bundle(cohort, tmp_path / "bad", config="no such config")
