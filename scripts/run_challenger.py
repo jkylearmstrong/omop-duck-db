@@ -47,8 +47,8 @@ def main(argv=None) -> int:
     p.add_argument("--champion-bundle", required=True, help="the pre-cutoff champion bundle (comparator)")
     p.add_argument("--benchmark", help="Study_benchmark_manifest.json: refuse a frame whose feature hash or size differs")
     p.add_argument("--cutoff", default="2021-08-01", help="stays admitted on or after this date are held out")
-    p.add_argument("--archs", nargs="+", default=["mlp", "resnet"], choices=["mlp", "resnet", "seq", "sard"],
-                   help="seq (deep arm B) needs --tokens; sard (deep arm C, a labelled extra arm using prior visits) needs --history")
+    p.add_argument("--archs", nargs="+", default=["mlp", "resnet"], choices=["mlp", "resnet", "seq", "sard", "lightgbm", "catboost"],
+                   help="seq (deep arm B) needs --tokens; sard (deep arm C, a labelled extra arm using prior visits) needs --history; lightgbm and catboost are the shallow fairness-control baselines")
     p.add_argument("--epochs", type=int, default=40)
     p.add_argument("--batch-size", type=int, default=256)
     p.add_argument("--lr", type=float, default=2e-3)
@@ -97,7 +97,7 @@ def main(argv=None) -> int:
         from omop_etl.history import align_history_tokens, load_history_tokens
 
         if not a.history:
-            p.error("--archs sard needs --history")
+            p.error("--archs sard needs --history; lightgbm and catboost are the shallow fairness-control baselines")
         hist, hist_days, missing = align_history_tokens(df, load_history_tokens(a.history))
         print(f"prior-visit history aligned: {hist.shape[1]} visits x {hist.shape[2]} concepts; {100 * missing:.2f}% of stays without an entry "
               f"(arm C sees visits before admission: report it apart from the index-stay-only arms)")
@@ -121,6 +121,11 @@ def main(argv=None) -> int:
         def fit_predict(xtr, ytr, xte, _arch=arch):
             ps = []
             for s in a.seeds:
+                if _arch in ("lightgbm", "catboost"):
+                    from omop_etl.gbm_models import make_gbm_fit_predict
+
+                    ps.append(make_gbm_fit_predict(_arch, random_state=s, num_threads=a.num_threads)(xtr, ytr, xte))
+                    continue
                 fp = make_mlp_fit_predict(arch=_arch, hidden=a.hidden, blocks=a.blocks, width=a.width, dropout=a.dropout, epochs=a.epochs,
                                           batch_size=a.batch_size, lr=a.lr, device=a.device, random_state=s, num_threads=a.num_threads,
                                           tokens=hist if _arch == "sard" else tokens, visit_days=hist_days, d_token=a.d_token,
