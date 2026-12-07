@@ -272,3 +272,35 @@ def test_run_challenger_script_with_the_history_arm(cohort, comparator, tmp_path
     assert "prior-visit history aligned" in capsys.readouterr().out
     with pytest.raises(SystemExit):
         run_challenger.main([*base, "--archs", "sard"])
+
+
+@pytest.mark.parametrize("kind", ["lightgbm", "catboost"])
+def test_gbm_baselines_learn_and_are_seeded(kind):
+    pytest.importorskip(kind)
+    from omop_etl.gbm_models import make_gbm_fit_predict
+
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(1200, 6))
+    x[rng.random(x.shape) < 0.05] = np.nan
+    y = (np.nan_to_num(x[:, 0]) + 0.5 * np.nan_to_num(x[:, 1]) + rng.normal(scale=0.7, size=1200) > 0).astype(int)
+    fp = lambda: make_gbm_fit_predict(kind, n_estimators=60, random_state=3, num_threads=1)  # noqa: E731
+    p1, p2 = fp()(x[:900], y[:900], x[900:]), fp()(x[:900], y[:900], x[900:])
+    assert p1.shape == (300,) and np.allclose(p1, p2) and ((p1 >= 0) & (p1 <= 1)).all()
+    assert sr.classification_metrics(y[900:], p1)["auc_raw"] > 0.8
+    with pytest.raises(ValueError, match="kind"):
+        make_gbm_fit_predict("sklearn")
+
+
+def test_run_challenger_script_with_gbm_baselines(cohort, comparator, tmp_path):
+    pytest.importorskip("lightgbm")
+    for site, d in cohort.groupby("site_source"):
+        d.to_parquet(tmp_path / f"features_{site.replace(' ', '')}.parquet")
+    (tmp_path / "Study_run.json").write_text(json.dumps({"decisions": {}}))
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+    import run_challenger
+
+    out = tmp_path / "out"
+    assert run_challenger.main(["--private-dir", str(tmp_path), "--run-json", str(tmp_path / "Study_run.json"), "--champion-bundle", str(comparator),
+                                "--cutoff", CUTOFF, "--archs", "lightgbm", "--n-boot", "50", "--num-threads", "1", "--out-dir", str(out)]) == 0
+    rep = json.loads((out / "lightgbm_report.json").read_text())
+    assert rep["arch"] == "lightgbm" and 0.5 < rep["heldout"]["lightgbm"]["auroc"] <= 1

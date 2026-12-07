@@ -1,0 +1,58 @@
+"""Stronger shallow baselines as a fairness control for the deep arms (LightGBM, CatBoost).
+
+The champion is an XGBoost model tuned by the study's grid search. A deep network that matches or beats it should also be compared with the other
+gradient-boosting libraries, otherwise "deep vs shallow" really means "this network vs this one library's settings". These wrappers have the same
+``fit_predict(x_train, y_train, x_test)`` shape as :func:`omop_etl.deep_models.make_mlp_fit_predict`, so they go through
+:func:`omop_etl.challenger.fit_temporal_challenger` and the registry's promotion gate unchanged.
+
+Fixed, library-default style settings (no search on any held-out stays): ``n_estimators`` upper bound with early stopping on a validation slice
+taken by distinct row from the training sample (so repeated minority rows never straddle it), depth 6 and learning rate 0.05 like the champion,
+sub-sampling of rows and columns. Missing values are passed through (both libraries handle them natively).
+"""
+
+from __future__ import annotations
+
+from typing import Callable
+
+import numpy as np
+
+from omop_etl.deep_models import _validation_split
+
+__all__ = ["make_gbm_fit_predict"]
+
+
+def make_gbm_fit_predict(kind: str = "lightgbm", *, n_estimators: int = 1000, learning_rate: float = 0.05, max_depth: int = 6,
+                         subsample: float = 0.8, colsample: float = 0.8, early_stopping_rounds: int = 50, val_fraction: float = 0.1,
+                         random_state: int = 42, num_threads: int | None = None) -> Callable[[np.ndarray, np.ndarray, np.ndarray], np.ndarray]:
+    """A ``fit_predict`` for ``kind`` ``"lightgbm"`` or ``"catboost"``. Seeded; the best-validation iteration predicts ``x_test``."""
+    if kind not in ("lightgbm", "catboost"):
+        raise ValueError("kind must be 'lightgbm' or 'catboost'.")
+
+    def fit_predict(xtr: np.ndarray, ytr: np.ndarray, xte: np.ndarray) -> np.ndarray:
+        xtr, xte = np.asarray(xtr, dtype="float64"), np.asarray(xte, dtype="float64")
+        ytr = np.asarray(ytr).astype(int)
+        va, tr = _validation_split(xtr, val_fraction, np.random.default_rng(random_state))
+        if len(va) == 0:
+            va = tr[: max(1, len(tr) // 10)]
+        if kind == "lightgbm":
+            try:
+                import lightgbm as lgb
+            except ImportError as exc:  # pragma: no cover
+                raise ImportError("kind='lightgbm' needs lightgbm: pip install lightgbm") from exc
+            m = lgb.LGBMClassifier(n_estimators=n_estimators, learning_rate=learning_rate, max_depth=max_depth, num_leaves=2 ** max_depth - 1,
+                                   subsample=subsample, subsample_freq=1, colsample_bytree=colsample, random_state=random_state,
+                                   n_jobs=num_threads or -1, verbose=-1)
+            m.fit(xtr[tr], ytr[tr], eval_set=[(xtr[va], ytr[va])], eval_metric="binary_logloss",
+                  callbacks=[lgb.early_stopping(early_stopping_rounds, verbose=False)])
+        else:
+            try:
+                import catboost as cb
+            except ImportError as exc:  # pragma: no cover
+                raise ImportError("kind='catboost' needs catboost: pip install catboost") from exc
+            m = cb.CatBoostClassifier(iterations=n_estimators, learning_rate=learning_rate, depth=max_depth, subsample=subsample,
+                                      rsm=colsample, random_seed=random_state, thread_count=num_threads or -1, verbose=False,
+                                      allow_writing_files=False, bootstrap_type="Bernoulli", early_stopping_rounds=early_stopping_rounds)
+            m.fit(xtr[tr], ytr[tr], eval_set=(xtr[va], ytr[va]), use_best_model=True)
+        return m.predict_proba(xte)[:, 1]
+
+    return fit_predict

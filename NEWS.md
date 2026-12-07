@@ -1,3 +1,10 @@
+# omopduckdb 0.42.0
+
+Shallow fairness-control baselines for the deep arms (2026-12-07). Opt-in; no default, model, table or manuscript-text change.
+
+- **`omop_etl.gbm_models.make_gbm_fit_predict("lightgbm" | "catboost")`**: the same `fit_predict(x_train, y_train, x_test)` shape as the networks, so LightGBM and CatBoost go through `fit_temporal_challenger` and the registry's promotion gate unchanged. Fixed settings, no search on held-out stays: depth 6, learning rate 0.05 (like the champion), row and column sub-sampling, up to 1,000 trees with early stopping on a validation slice taken by distinct row from the training sample. Missing values pass through natively.
+- **`run_challenger.py --archs lightgbm catboost`** (new `gbm` extra: `pip install omop-duck-db[gbm]`). A deep network that matches the champion should also be compared with these, so that "deep vs shallow" is not one library's settings.
+
 # omopduckdb 0.41.0
 
 Deep arm C, prior-visit history with a SARD-style visit transformer (2026-12-06), work item 4 of the deep-model plan. A **labelled extra arm**: unlike arms A and B it sees visits before admission, so report it apart from the index-stay-only results. Opt-in; no default, model, table or manuscript-text change.
