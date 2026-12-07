@@ -24,9 +24,10 @@ __all__ = ["make_gbm_fit_predict"]
 def make_gbm_fit_predict(kind: str = "lightgbm", *, n_estimators: int = 1000, learning_rate: float = 0.05, max_depth: int = 6,
                          subsample: float = 0.8, colsample: float = 0.8, early_stopping_rounds: int = 50, val_fraction: float = 0.1,
                          random_state: int = 42, num_threads: int | None = None) -> Callable[[np.ndarray, np.ndarray, np.ndarray], np.ndarray]:
-    """A ``fit_predict`` for ``kind`` ``"lightgbm"`` or ``"catboost"``. Seeded; the best-validation iteration predicts ``x_test``."""
-    if kind not in ("lightgbm", "catboost"):
-        raise ValueError("kind must be 'lightgbm' or 'catboost'.")
+    """A ``fit_predict`` for ``kind`` ``"lightgbm"``, ``"catboost"`` or ``"xgboost"`` (the champion's library with the same early stopping and
+    sub-sampling, to tell a library effect from a settings effect). Seeded; the best-validation iteration predicts ``x_test``."""
+    if kind not in ("lightgbm", "catboost", "xgboost"):
+        raise ValueError("kind must be 'lightgbm', 'catboost' or 'xgboost'.")
 
     def fit_predict(xtr: np.ndarray, ytr: np.ndarray, xte: np.ndarray) -> np.ndarray:
         xtr, xte = np.asarray(xtr, dtype="float64"), np.asarray(xte, dtype="float64")
@@ -44,6 +45,15 @@ def make_gbm_fit_predict(kind: str = "lightgbm", *, n_estimators: int = 1000, le
                                    n_jobs=num_threads or -1, verbose=-1)
             m.fit(xtr[tr], ytr[tr], eval_set=[(xtr[va], ytr[va])], eval_metric="binary_logloss",
                   callbacks=[lgb.early_stopping(early_stopping_rounds, verbose=False)])
+        elif kind == "xgboost":
+            try:
+                import xgboost as xgb
+            except ImportError as exc:  # pragma: no cover
+                raise ImportError("kind='xgboost' needs xgboost: pip install xgboost") from exc
+            m = xgb.XGBClassifier(n_estimators=n_estimators, learning_rate=learning_rate, max_depth=max_depth, subsample=subsample,
+                                  colsample_bytree=colsample, random_state=random_state, n_jobs=num_threads or -1, tree_method="hist",
+                                  eval_metric="logloss", early_stopping_rounds=early_stopping_rounds)
+            m.fit(xtr[tr], ytr[tr], eval_set=[(xtr[va], ytr[va])], verbose=False)
         else:
             try:
                 import catboost as cb
