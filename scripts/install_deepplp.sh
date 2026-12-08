@@ -4,7 +4,7 @@
 #
 # Environment:
 #   DEEPPLP_VERSION   release tag to install (default 2.4.0; DeepPLP is not on CRAN or the OHDSI r-universe)
-#   CRAN_URL          CRAN mirror for non-HADES packages (a dated Posit Package Manager snapshot keeps R duckdb < 2.0)
+#   CRAN_URL          CRAN mirror for non-HADES packages (the dated Posit Package Manager snapshot of install_duckdb.R, R duckdb 2.x)
 #   R_LIB             library to install into (default: R's first library path)
 #   PIP               pip of the Python that reticulate will use (default: pip)
 #   PIP_CONSTRAINT    optional constraint file (Dockerfile.dgx: keeps the NGC torch and NumPy)
@@ -38,7 +38,7 @@ remotes::install_github("OHDSI/DeepPatientLevelPrediction@v${DEEPPLP_VERSION}", 
 .libPaths(c(lib, .libPaths()))
 stopifnot(packageVersion("DeepPatientLevelPrediction") >= "${DEEPPLP_VERSION}",
           packageVersion("PatientLevelPrediction") >= "6.5.0",
-          packageVersion("duckdb") < "2.0.0")  # the study pins duckdb < 2.0 (DESCRIPTION, pyproject)
+          packageVersion("duckdb") >= "2.0.0")  # R and Python on the same DuckDB line: a 2.x file cannot be opened by 1.x
 cat("PLP", as.character(packageVersion("PatientLevelPrediction")), "| DeepPLP", as.character(packageVersion("DeepPatientLevelPrediction")),
     "| duckdb", as.character(packageVersion("duckdb")), if (had_duckdb) "(kept)" else "(new)", "\n")
 RS

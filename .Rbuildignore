@@ -13,6 +13,7 @@
 ^vocabulary_download_v5_.*$
 (^|/)[^/]*\.duckdb$
 ^config$
+^constraints$
 ^dist$
 ^build$
 ^.*\.egg-info$

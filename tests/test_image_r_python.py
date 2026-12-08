@@ -34,7 +34,7 @@ def test_r_pinned_the_same_everywhere_and_new_enough_for_deepplp():
 
 
 def test_dgx_r_packages_come_from_the_duckdb_snapshot():
-    script = (ROOT / ".github" / "scripts" / "install_pinned_duckdb.R").read_text(encoding="utf-8")
+    script = (ROOT / ".github" / "scripts" / "install_duckdb.R").read_text(encoding="utf-8")
     date = re.search(r'^DUCKDB_SNAPSHOT <- "(\d{4}-\d{2}-\d{2})"$', script, flags=re.M).group(1)
     assert _arg(DGX, "CRAN_SNAPSHOT") == date
     assert f"__linux__/noble/{date}" in DOCKERFILE

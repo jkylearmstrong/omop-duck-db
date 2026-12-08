@@ -71,4 +71,4 @@ jobs:
                 '| DeepPLP', as.character(packageVersion('DeepPatientLevelPrediction')),
                 '| duckdb (R)', as.character(packageVersion('duckdb')),
                 '| torch', reticulate::py_to_r(torch[['__version__']]), '\n');
-            stopifnot(packageVersion('duckdb') < '2.0.0')"
+            stopifnot(packageVersion('duckdb') >= '2.0.0')"
