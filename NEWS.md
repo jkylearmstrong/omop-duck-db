@@ -7,6 +7,7 @@
   - New `scripts/export_blend.py`: picks the champion's weight on the latest pre-cutoff stays (never the held-out stays), builds the pre-cutoff blend bundle from the champion's comparator and a pre-cutoff sequence network, checks it reproduces the in-memory blend, judges it with the registry gate on the held-out stays, then builds the all-stays bundle (champion v1's own XGBoost file plus the sequence network refitted on every stay, capacity tiers). Registers and promotes nothing.
 
 - **`Dockerfile.deepplp` removed.** DeepPLP now comes from the main images (0.46.0, `WITH_DEEPPLP`): `docker build -f Dockerfile.dgx --build-arg NGC_TAG=25.10-py3 --build-arg WITH_DEEPPLP=true` on the DGX Spark, or `docker build --build-arg WITH_DEEPPLP=true` on x86. `scripts/run_deepplp_challenger.R` says so in its header.
+- **DeepPLP scores keep exact ids.** `scripts/run_deepplp_challenger.R` read the split's BIGINT ids as R doubles, so ids above 2^53 lost digits and `run_challenger.py --external` could not join most held-out stays back (D05). It now reads and writes them as text (and numbers persons for PLP by position), and `join_external_scores` refuses floating-point ids above 2^53 with a clear message instead of reporting missing stays.
 
 # omopduckdb 0.46.0
 

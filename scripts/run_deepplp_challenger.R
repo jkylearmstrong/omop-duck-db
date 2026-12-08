@@ -33,7 +33,9 @@ seed <- as.integer(opt("seed", "42")); limit <- as.integer(opt("limit", "0"))
 dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
 
 con <- DBI::dbConnect(duckdb::duckdb())
-frame <- DBI::dbGetQuery(con, sprintf("SELECT * FROM read_parquet('%s')", gsub("\\\\", "/", file.path(split_dir, "split.parquet"))))
+# Identifiers as text: R reads BIGINT as double, and ids above 2^53 would lose digits and miss the join back (D05).
+frame <- DBI::dbGetQuery(con, sprintf("SELECT * REPLACE (CAST(person_id AS VARCHAR) AS person_id, CAST(visit_occurrence_id AS VARCHAR) AS visit_occurrence_id) FROM read_parquet('%s')",
+                                      gsub("\\\\", "/", file.path(split_dir, "split.parquet"))))
 DBI::dbDisconnect(con, shutdown = TRUE)
 if (limit > 0) {  # smoke: a stratified-by-split sample (keeps both sides of the cutoff)
   set.seed(seed)
@@ -45,7 +47,7 @@ cat(sprintf("stays %d (held out %d), feature columns %d, models %s, device %s\n"
             paste(models, collapse = ","), device))
 
 # plpData ------------------------------------------------------------------------------------------------------------------------
-cohorts <- data.frame(rowId = seq_len(n), subjectId = as.numeric(frame$person_id), targetId = 1L,
+cohorts <- data.frame(rowId = seq_len(n), subjectId = match(frame$person_id, unique(frame$person_id)), targetId = 1L,
                       cohortStartDate = as.Date(frame$admit_date), daysFromObsStart = 365, daysToCohortEnd = 0, daysToObsEnd = 365,
                       ageYear = 60, gender = 8507)
 pos <- which(frame$y == 1)

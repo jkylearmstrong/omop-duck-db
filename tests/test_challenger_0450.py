@@ -154,3 +154,13 @@ def test_scripts_tune_fused_and_external(cohort, comparator, tmp_path, capsys):
     assert run_challenger.main([*base, "--archs", "--external", f"oracle={tmp_path / 'ext.parquet'}", "--blend"]) == 0
     rep = json.loads((out / "oracle_report.json").read_text())
     assert rep["heldout"]["oracle"]["auroc"] > 0.99 and (out / "blend_oracle_report.json").is_file()
+
+
+def test_external_ids_beyond_float_precision_are_refused_and_text_ids_join(cohort, comparator):
+    base = ch.fit_temporal_challenger(cohort, None, cutoff=CUTOFF, champion_bundle=comparator)["scores"]
+    ext = base[["site_anon", "visit_occurrence_id"]].assign(p=0.5)
+    as_text = ext.assign(visit_occurrence_id=ext["visit_occurrence_id"].astype(str))   # what the DeepPLP runner writes
+    assert len(ch.join_external_scores(base, as_text)) == len(base)
+    big = ext.assign(visit_occurrence_id=ext["visit_occurrence_id"].astype(float) + 2.0 ** 60)
+    with pytest.raises(ch.ChallengerError, match="2\\^53"):
+        ch.join_external_scores(base, big)
