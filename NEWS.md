@@ -1,5 +1,6 @@
 # omopduckdb (development version)
 
+- **README guide links work on GitHub.** The Guides table and other `vignette("x")` mentions were code, not links, so on GitHub only `testing/postgres-in-python.md` opened. Each now links to its rendered article on the package website. README.Rmd gains the sister-site guide row that only README.md had. `tests/test_readme_links.py` checks that every README link resolves, that every vignette is linked and listed, and that README.Rmd and README.md agree.
 - **`Dockerfile.deepplp` removed.** DeepPLP now comes from the main images (0.46.0, `WITH_DEEPPLP`): `docker build -f Dockerfile.dgx --build-arg NGC_TAG=25.10-py3 --build-arg WITH_DEEPPLP=true` on the DGX Spark, or `docker build --build-arg WITH_DEEPPLP=true` on x86. `scripts/run_deepplp_challenger.R` says so in its header.
 
 # omopduckdb 0.46.0

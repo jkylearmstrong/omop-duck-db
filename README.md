@@ -90,43 +90,44 @@ docker pull ghcr.io/jkylearmstrong/omop-duck-db:latest
 ## Guides
 
 The long-form documentation lives in vignettes (the website’s *Articles*
-menu).
+menu). Each link opens the rendered guide on the package website; the
+sources are in [`vignettes/`](vignettes).
 
 | Topic | Guide |
 |----|----|
 | **Build and operate** |  |
-|   Build the database, refresh the vocabulary, central vocabulary, custom and Usagi mappings, run the tests, sync large files | `vignette("database_and_mapping")` |
+|   Build the database, refresh the vocabulary, central vocabulary, custom and Usagi mappings, run the tests, sync large files | [`vignette("database_and_mapping")`](https://jkylearmstrong.github.io/omop-duck-db/articles/database_and_mapping.html) |
 |   Keep site databases in a PostgreSQL that runs inside Python (no install, no admin rights) and check the DuckDB <-> PostgreSQL round trip | [`testing/postgres-in-python.md`](testing/postgres-in-python.md) |
 | **Cohorts and features** |  |
-|   Study cohorts, comorbidity, measurement sanitisation, features, Table 1, reconciliation, the shipped eDERRI cohort definitions | `vignette("study_cohorts_and_features")` |
-|   Add your own person-level features (R and Python), and fit them once for use across sites | `vignette("study_features")` |
-|   Circe evaluation, cohort reconciliation, bundles, feature ablation and the DQD catalog for a downstream study | `vignette("study_design_tools")` |
+|   Study cohorts, comorbidity, measurement sanitisation, features, Table 1, reconciliation, the shipped eDERRI cohort definitions | [`vignette("study_cohorts_and_features")`](https://jkylearmstrong.github.io/omop-duck-db/articles/study_cohorts_and_features.html) |
+|   Add your own person-level features (R and Python), and fit them once for use across sites | [`vignette("study_features")`](https://jkylearmstrong.github.io/omop-duck-db/articles/study_features.html) |
+|   Circe evaluation, cohort reconciliation, bundles, feature ablation and the DQD catalog for a downstream study | [`vignette("study_design_tools")`](https://jkylearmstrong.github.io/omop-duck-db/articles/study_design_tools.html) |
 | **Clinical tools and multi-site work** |  |
-|   Risk scores, wide tables, phenotypes, consortium federation, calibration, decision curves | `vignette("clinical_tools_and_consortium")` |
-|   Small-cell suppression, CONSORT counts, site summary packages | `vignette("disclosure_and_site_packages")` |
+|   Risk scores, wide tables, phenotypes, consortium federation, calibration, decision curves | [`vignette("clinical_tools_and_consortium")`](https://jkylearmstrong.github.io/omop-duck-db/articles/clinical_tools_and_consortium.html) |
+|   Small-cell suppression, CONSORT counts, site summary packages | [`vignette("disclosure_and_site_packages")`](https://jkylearmstrong.github.io/omop-duck-db/articles/disclosure_and_site_packages.html) |
 | **Machine learning and OHDSI** |  |
-|   scikit-learn, omop-learn, OHDSI PLP / DeepPLP, tidymodels | `vignette("ml_bridge")` |
-|   Benchmark features, deep-learning datasets, DGX Spark, Oracle | `vignette("deep_learning_and_benchmarks")` |
-|   What was checked against the official OHDSI tools, and what was not | `vignette("ohdsi_integration")` |
+|   scikit-learn, omop-learn, OHDSI PLP / DeepPLP, tidymodels | [`vignette("ml_bridge")`](https://jkylearmstrong.github.io/omop-duck-db/articles/ml_bridge.html) |
+|   Benchmark features, deep-learning datasets, DGX Spark, Oracle | [`vignette("deep_learning_and_benchmarks")`](https://jkylearmstrong.github.io/omop-duck-db/articles/deep_learning_and_benchmarks.html) |
+|   What was checked against the official OHDSI tools, and what was not | [`vignette("ohdsi_integration")`](https://jkylearmstrong.github.io/omop-duck-db/articles/ohdsi_integration.html) |
 | **Cloud and demos** |  |
-|   Run the diabetes cohort on public BigQuery data (CMS SynPUF); the runnable BigQuery-to-DuckDB check is `inst/examples/bigquery_duckdb_roundtrip.qmd` | `vignette("bigquery_synthetic_demo")` |
+|   Run the diabetes cohort on public BigQuery data (CMS SynPUF); the runnable BigQuery-to-DuckDB check is `inst/examples/bigquery_duckdb_roundtrip.qmd` | [`vignette("bigquery_synthetic_demo")`](https://jkylearmstrong.github.io/omop-duck-db/articles/bigquery_synthetic_demo.html) |
 | **Reproducibility and status** |  |
-|   Run this study at a sister site from raw PCORnet extracts (table & backfill matrix, anonymous outputs, relabelling) | `vignette("sister_site_guide")` |
-|   Reproducing the delivered manuscript, decisions that move the numbers | `vignette("reproducing_the_manuscript")` | |
-|   What is claimed, verified and planned; architecture notes and the R/Python parity table | `vignette("status_and_roadmap")` |
+|   Run this study at a sister site from raw PCORnet extracts (table & backfill matrix, anonymous outputs, relabelling) | [`vignette("sister_site_guide")`](https://jkylearmstrong.github.io/omop-duck-db/articles/sister_site_guide.html) |
+|   Reproducing the delivered manuscript, decisions that move the numbers | [`vignette("reproducing_the_manuscript")`](https://jkylearmstrong.github.io/omop-duck-db/articles/reproducing_the_manuscript.html) |
+|   What is claimed, verified and planned; architecture notes and the R/Python parity table | [`vignette("status_and_roadmap")`](https://jkylearmstrong.github.io/omop-duck-db/articles/status_and_roadmap.html) |
 
 ## Works with the OHDSI ecosystem
 
 The package is built to sit beside the standard OMOP tools, not replace
 them. Status by tool (the evidence is in
-`vignette("ohdsi_integration")`; `vignette("status_and_roadmap")` says
+[`vignette("ohdsi_integration")`](https://jkylearmstrong.github.io/omop-duck-db/articles/ohdsi_integration.html); [`vignette("status_and_roadmap")`](https://jkylearmstrong.github.io/omop-duck-db/articles/status_and_roadmap.html) says
 what is claimed versus verified):
 
 | Status | Tools |
 |----|----|
 | **Compared against the official tool** (DuckDB, DatabaseConnector 8.0.0) | [CirceR](https://github.com/OHDSI/CirceR) + CohortGenerator (cohort definitions), [FeatureExtraction](https://github.com/OHDSI/FeatureExtraction) (visit counts, custom covariates), [PatientLevelPrediction](https://github.com/OHDSI/PatientLevelPrediction) (`getPlpData`, study population, `runPlp`), [DeepPatientLevelPrediction](https://github.com/OHDSI/DeepPatientLevelPrediction) (an MLP trained on `as_plp_data()` output), [CohortMethod](https://github.com/OHDSI/CohortMethod) (study population and an unadjusted odds ratio), [CohortConstructor](https://github.com/OHDSI/CohortConstructor) (concept and demographic cohorts), [DataQualityDashboard](https://github.com/OHDSI/DataQualityDashboard), Achilles, PhenotypeLibrary, CohortDiagnostics, via [HADES](https://github.com/OHDSI) DatabaseConnector; [omop-learn](https://github.com/clinicalml/omop-learn) (`DuckDBBackend` against the real classes) |
 | **Works, partly checked** | [ATLAS](https://github.com/OHDSI/Atlas) 2.x: `scripts/atlas/` imports the shipped Circe JSON and has WebAPI render SQL (verified on WebAPI 2.14; not a generation check). FeatureExtraction’s Charlson index is **not** equivalent to the package’s. |
-| **Not covered by any check** | ATLAS 3 (UI never run), [Data2Evidence](https://github.com/OHDSI/Data2Evidence), [Phenelope](https://github.com/OHDSI/Phenelope) (needs an LLM), [OHDSI GIS / Gaia](https://github.com/OHDSI/GIS) (PostgreSQL/PostGIS). Reasons in `vignette("ohdsi_integration")`. |
+| **Not covered by any check** | ATLAS 3 (UI never run), [Data2Evidence](https://github.com/OHDSI/Data2Evidence), [Phenelope](https://github.com/OHDSI/Phenelope) (needs an LLM), [OHDSI GIS / Gaia](https://github.com/OHDSI/GIS) (PostgreSQL/PostGIS). Reasons in [`vignette("ohdsi_integration")`](https://jkylearmstrong.github.io/omop-duck-db/articles/ohdsi_integration.html). |
 
 Where the package overlaps an OHDSI tool (cohort engine, DQD catalog,
 Achilles subset, Table 1) it covers a subset and says so; prefer the
@@ -141,7 +142,7 @@ official tool for anything you publish.
   loader.
 - `R/` – the R package. `python/omop_etl/` – the Python package, closely
   mirroring it (some features are language-specific; see
-  `vignette("status_and_roadmap")`). `python/omop_duck_db/` re-exports
+  [`vignette("status_and_roadmap")`](https://jkylearmstrong.github.io/omop-duck-db/articles/status_and_roadmap.html)). `python/omop_duck_db/` re-exports
   `omop_etl`.
 - `inst/scripts/` – command-line wrappers; `inst/cohorts/` – shipped
   Circe cohort definitions; `inst/examples/`, `scripts/` – worked
@@ -158,7 +159,7 @@ official tool for anything you publish.
   `min_cell_count - 1` (default 11) and blank what could be recovered
   from them by subtraction. Only the duplicate/overlap helpers and the
   site-summary export were audited; treat other helpers’ output as
-  pre-suppression. Details: `vignette("disclosure_and_site_packages")`.
+  pre-suppression. Details: [`vignette("disclosure_and_site_packages")`](https://jkylearmstrong.github.io/omop-duck-db/articles/disclosure_and_site_packages.html).
 - **Vocabulary.** Athena downloads omit CPT4 concept names (AMA
   licence); until the licensed tool is run, CPT4 procedures map to
   concept 0. A few source fields (e.g. admission source) are not mapped
@@ -174,7 +175,7 @@ official tool for anything you publish.
   `backfill_med_admin()`, `repair_routed_med_admin_values()`) are
   implemented in Python (`omop_etl`); the R package provides `reticulate`
   wrappers of the same names that raise a clear error when Python /
-  `omop_etl` is not configured. See `vignette("sister_site_guide")`.
+  `omop_etl` is not configured. See [`vignette("sister_site_guide")`](https://jkylearmstrong.github.io/omop-duck-db/articles/sister_site_guide.html).
 - **Not run live.** The BigQuery sync and Oracle cohort-SQL translation
   are unit-tested only. Oracle transfers (`to_sql` / `verify_transfer`)
   and the DGX Spark image (`gpu-check`, `dgx-smoke`) have each been run
@@ -182,5 +183,5 @@ official tool for anything you publish.
   runs show and what they do not. R behaviour on production-size data is
   less field-tested than Python’s.
 
-See `NEWS.md` for changes and `vignette("status_and_roadmap")` for
+See `NEWS.md` for changes and [`vignette("status_and_roadmap")`](https://jkylearmstrong.github.io/omop-duck-db/articles/status_and_roadmap.html) for
 architecture notes and the R/Python parity table.
