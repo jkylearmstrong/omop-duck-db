@@ -82,7 +82,7 @@ def _postgres_check(check, tmp: Path, skip: bool) -> None:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--skip-postgres", action="store_true", help="skip the embedded PostgreSQL round trip")
-    ap.add_argument("--skip-r", action="store_true", help="skip the R checks (Python-only images such as Dockerfile.dgx)")
+    ap.add_argument("--skip-r", action="store_true", help="skip the R checks (Python-only environments)")
     a = ap.parse_args(argv)
     import pandas as pd
 
