@@ -124,7 +124,9 @@ def main(argv=None) -> int:
         dv = _resolve_device(a.device)
         m = torch.jit.load(str(path), map_location=dv).eval()
         res = []
-        with torch.no_grad():
+        # no TorchScript fuser: the NGC 25.01 torch cannot NVRTC-compile fused kernels for the GB10 (D06); the fused part is only the
+        # standardisation and the vocabulary clamp, so scores are unchanged
+        with torch.no_grad(), torch.jit.fuser("none"):
             for i in range(0, len(Xf), 4096):
                 res.append(m(torch.as_tensor(Xf[i:i + 4096], device=dv), torch.as_tensor(tok[i:i + 4096], device=dv).long()).cpu().numpy())
         return np.concatenate(res).astype("float64")
