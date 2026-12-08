@@ -297,3 +297,19 @@ def test_export_champion_writes_private_bundles(tmp_path, monkeypatch):
     assert not list(out.rglob("*champion*")) and not list(out.rglob("gbdt_xgb.json"))
     hits, _ = scan(priv / "champion", NAMES[:3] + keys)
     assert hits == []
+
+
+def test_one_site_with_a_labels_file_reads_the_file_not_its_path(tmp_path, monkeypatch):
+    """C460: with one site, a single --labels value was used as that site's label text even when it named a JSON mapping file,
+    so the file's path went into the site-label column. A file, 'random' or 'ordered' is passed through; plain text is still a label."""
+    import reproduce_study
+
+    seen = []
+    monkeypatch.setattr(reproduce_study, "run_study", lambda *a, **k: seen.append(k["site_labels"]) or (_ for _ in ()).throw(SystemExit(0)))
+    mapping = tmp_path / "labels.json"
+    mapping.write_text('{"north": "Site C"}', encoding="utf-8")
+    base = ["--db-dir", str(tmp_path), "--out", str(tmp_path / "o"), "--sites", "north", "--labels"]
+    for value, want in ((str(mapping), str(mapping)), ("random", "random"), ("Site C", {"north": "Site C"})):
+        with pytest.raises(SystemExit):
+            reproduce_study.main(base + [value])
+        assert seen[-1] == want
