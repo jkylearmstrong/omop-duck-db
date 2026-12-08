@@ -2,7 +2,7 @@ name: DGX Image Build (arm64, no GPU)
 
 # Validates that Dockerfile.dgx builds cleanly for linux/arm64 (DGX Spark / Grace-Blackwell)
 # without requiring a GPU runner, and checks key Python/ML/Quarto library versions against
-# config/reference_env.json (0.36.0, M4 + M3). Runs on PRs touching DGX/env files, weekly, on tags, and manually.
+# config/reference_env.json (0.36.0, M4 + M3). The image carries R as well (same pinned version as ./Dockerfile), so R is checked too. Runs on PRs touching DGX/env files, weekly, on tags, and manually.
 
 on:
   pull_request:
@@ -10,6 +10,9 @@ on:
       - "Dockerfile.dgx"
       - "config/**"
       - "scripts/check_env.py"
+      - "scripts/install_deepplp.sh"
+      - "DESCRIPTION"
+      - "R/**"
       - ".github/workflows/dgx-build.yml"
   schedule:
     - cron: "0 7 * * 1"
@@ -44,7 +47,13 @@ jobs:
           cache-to: type=gha,mode=max,scope=dgx-arm64
 
       - name: Check DGX image libraries against reference_env.json (M3)
-        run: python3 scripts/check_env.py --image omopduckdb:dgx-ci --skip-r --dgx --policy compatible
+        run: python3 scripts/check_env.py --image omopduckdb:dgx-ci --dgx --policy compatible
 
-      - name: Non-GPU study smoke check inside DGX image
+      - name: R in the DGX image is the pinned version and loads omopduckdb
+        run: |
+          want="$(python3 -c 'import json; print(json.load(open("config/reference_env.json"))["versions"]["R"])')"
+          got="$(docker run --rm omopduckdb:dgx-ci Rscript -e 'suppressMessages(library(omopduckdb)); cat(as.character(getRversion()))')"
+          echo "R in image: $got (reference $want)"; test "$got" = "$want"
+
+      - name: Non-GPU study smoke check inside DGX image (Python + R)
         run: docker run --rm omopduckdb:dgx-ci study-smoke

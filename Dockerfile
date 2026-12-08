@@ -13,16 +13,27 @@
 
 # Exact Python for the image (must match the study's reference workstation; CI fails if the built image reports another version).
 ARG PYTHON_VERSION=3.13.17
+# Exact R for the image (config/reference_env.json "R"; CI checks it). 4.6.1 is the newest rocker/r-ver tag still on Ubuntu noble
+# (4.6.2 moved to resolute), so the noble Posit Package Manager URLs below stay right. Raised from 4.4.2: R >= 4.5 is
+# needed by current Matrix / survival and so by PatientLevelPrediction and DeepPatientLevelPrediction.
+ARG R_VERSION=4.6.1
+# Opt-in OHDSI deep learning stack (PatientLevelPrediction + DeepPatientLevelPrediction, driven from R through reticulate with this
+# image's Python and CPU torch). Off by default: it adds Java and about 20 to 40 minutes of build time. Build it with
+#   docker build --build-arg WITH_DEEPPLP=true -t omop-duck-db:deepplp .
+ARG WITH_DEEPPLP=false
+ARG DEEPPLP_VERSION=2.4.0
 
 # Stage 1: builder
-FROM rocker/r-ver:4.4.2 AS builder
+FROM rocker/r-ver:${R_VERSION} AS builder
 ARG PYTHON_VERSION
+ARG WITH_DEEPPLP
+ARG DEEPPLP_VERSION
 
 # The repo's .Rprofile activates renv on load; renv's own project library is
 # irrelevant here (this image installs straight into /rlib instead), and
 # without this it silently swaps .libPaths() to an empty renv library,
 # hiding everything just installed. Same fix needed locally on Windows.
-ENV RENV_CONFIG_AUTOLOADER_ENABLED=FALSE
+ENV RENV_CONFIG_AUTOLOADER_ENABLED=FALSE RENV_ACTIVATE_PROJECT=FALSE
 ENV R_LIBS=/rlib
 WORKDIR /build
 
@@ -56,9 +67,20 @@ RUN /pyvenv/bin/python -m pip --version \
     && /pyvenv/bin/pip install --no-cache-dir "/build[dev,bundle,deep,postgres-embedded]" \
     && R_LIBS=/rlib PATH="/pyvenv/bin:$PATH" /pyvenv/bin/python -m pytest /build/tests -v
 
+# Optional DeepPLP (WITH_DEEPPLP=true), after the test suites so the default image is unchanged. rJava needs a JDK and libtirpc-dev;
+# HADES comes from the OHDSI r-universe, other packages from the same dated snapshot as duckdb (so duckdb stays < 2.0, checked again
+# below); DeepPatientLevelPrediction is on neither, so it comes from its GitHub release tag. PPM serves binaries only with the R
+# user agent set. The Python side (polars, tqdm, pynvml) goes into /pyvenv next to the CPU torch, and reticulate is pointed at it.
+RUN if [ "${WITH_DEEPPLP}" = "true" ]; then \
+        DEEPPLP_VERSION="${DEEPPLP_VERSION}" R_LIB=/rlib RETICULATE_PYTHON=/pyvenv/bin/python PIP="/pyvenv/bin/pip" \
+        CRAN_URL="https://packagemanager.posit.co/cran/__linux__/noble/2026-10-15" bash /build/scripts/install_deepplp.sh; \
+    else echo "DeepPLP not requested (WITH_DEEPPLP=${WITH_DEEPPLP})"; fi
+
 # Stage 2: final runtime
-FROM rocker/r-ver:4.4.2
+FROM rocker/r-ver:${R_VERSION}
 ARG PYTHON_VERSION
+ARG R_VERSION
+ARG WITH_DEEPPLP
 
 LABEL org.opencontainers.image.title="omopduckdb"
 
@@ -68,6 +90,9 @@ RUN id -u ruser >/dev/null 2>&1 || useradd -m -u 1000 ruser
 # Install runtime system deps
 RUN apt-get update && apt-get install -y --no-install-recommends \
         git libicu-dev ca-certificates curl \
+    && if [ "${WITH_DEEPPLP}" = "true" ]; then \
+         apt-get install -y --no-install-recommends default-jdk-headless libtirpc-dev libxml2-dev libcurl4-openssl-dev libssl-dev \
+           libfontconfig1-dev libfreetype6-dev libpng-dev libgfortran5 && R CMD javareconf; fi \
     && rm -rf /var/lib/apt/lists/*
 
 # Quarto CLI renders the study manuscript (run_study -> <prefix>_Manuscript.docx / .pdf). It bundles Pandoc and Typst, so the PDF
@@ -89,10 +114,15 @@ WORKDIR /workspace
 COPY --from=builder /rlib /rlib
 COPY --from=builder /opt/python /opt/python
 COPY --from=builder /pyvenv /pyvenv
-ENV RENV_CONFIG_AUTOLOADER_ENABLED=FALSE
+ENV RENV_CONFIG_AUTOLOADER_ENABLED=FALSE RENV_ACTIVATE_PROJECT=FALSE
 ENV R_LIBS=/rlib
 ENV PATH="/pyvenv/bin:$PATH"
-RUN test "$(python -c 'import platform; print(platform.python_version())')" = "${PYTHON_VERSION}" && python3 --version
+# reticulate (R -> Python, used by DeepPLP) takes this image's Python and its torch, never a second interpreter.
+ENV RETICULATE_PYTHON=/pyvenv/bin/python
+RUN test "$(python -c 'import platform; print(platform.python_version())')" = "${PYTHON_VERSION}" && python3 --version \
+    && test "$(Rscript -e 'cat(as.character(getRversion()))')" = "${R_VERSION}" && R --version | head -n 1
+RUN if [ "${WITH_DEEPPLP}" = "true" ]; then Rscript -e "invisible(reticulate::import('torch')); suppressMessages(library(DeepPatientLevelPrediction)); \
+        cat('DeepPLP', as.character(packageVersion('DeepPatientLevelPrediction')), 'loads\\n')"; fi
 # The manuscript cites omop-duck-db with the installed package's version through grateful_py: both must resolve in the image.
 RUN python -c "import grateful_py, omop_etl; from omop_etl.package_citations import omop_duck_db_version as v; assert v() == omop_etl.__version__, (v(), omop_etl.__version__); print('grateful_py', grateful_py.__version__, '| omop-duck-db', v())"
 

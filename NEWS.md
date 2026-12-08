@@ -1,3 +1,11 @@
+# omopduckdb (development version)
+
+Images: R and Python in both Docker images, on CBE and the DGX Spark (2026-12-08). No package code, default, model, table or manuscript-text change.
+
+- **R 4.6.1 in `Dockerfile`** (was 4.4.2; `rocker/r-ver:4.6.1`, still Ubuntu noble, so the Posit Package Manager URLs and the dated duckdb < 2.0 snapshot are unchanged). R >= 4.5 is needed by current Matrix / survival and so by OHDSI PatientLevelPrediction and DeepPatientLevelPrediction. `config/reference_env.json` pins R 4.6.1; CI checks the built image against it.
+- **`Dockerfile.dgx` now has R too**: the same R 4.6.1 (Posit's prebuilt R for the base image's Ubuntu and architecture), the omopduckdb R package and rmarkdown / knitr / quarto / reticulate from the dated snapshot. `study-smoke` now runs the R checks, and `dgx-build.yml` checks R against the reference (no more `--skip-r`). The NGC base and its torch are unchanged.
+- **Opt-in DeepPLP** in both images: `--build-arg WITH_DEEPPLP=true` installs PatientLevelPrediction (OHDSI r-universe) and DeepPatientLevelPrediction 2.4.0 (its GitHub release tag) through `scripts/install_deepplp.sh`, with reticulate pointed at the image's own Python and torch. On the Spark it needs a newer NGC base (`--build-arg NGC_TAG=25.10-py3`, torch >= 2.7). New workflow `deepplp-build.yml` builds both variants when the image recipes change, weekly, or by hand.
+
 # omopduckdb 0.44.0
 
 Champion v2 candidate: early-stopped XGBoost through the registry gate (2026-12-07). Opt-in; no default, model, table or manuscript-text change.
