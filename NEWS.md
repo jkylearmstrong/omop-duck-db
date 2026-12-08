@@ -1,3 +1,15 @@
+# omopduckdb 0.45.0
+
+More deep challengers for the DGX Spark, and a way to judge OHDSI DeepPatientLevelPrediction on the same gate (2026-12-08). Opt-in; no default, model, table or manuscript-text change. The five existing architectures give the same seeded probabilities as in 0.44.0.
+
+- **`make_mlp_fit_predict(arch="tabm")`**: TabM-mini (Gorishniy et al. 2025), `k` MLPs that share their hidden layers and differ by a sign-initialised input adapter and their own output layer; trained on the mean loss, predicting the mean probability.
+- **`arch="fused"`**: the dense MLP, the stay encoder of `seq` (`tokens`) and the prior-visit encoder of `sard` (`history`, `history_days`) in one network. With `history` it sees visits before admission, so it reports with deep arm C.
+- **SARD reverse distillation** (`distill`, `distill_epochs`, `teacher_c`), for any architecture: a logistic-regression teacher on the dense features plus a multi-hot bag of the network's tokens, fitted on the training slice; the network first fits the teacher's probabilities, then a mix of label and teacher loss. Early stopping watches the label loss only.
+- **Masked-token pretraining of the stay encoder** (`pretrain_epochs`, `mask_rate`; `seq` and `fused` with tokens), on the training stays' tokens only.
+- **`scripts/run_challenger.py`**: `--archs tabm fused`; `--weight-decay`, `--patience`, `--k`, `--npools`, `--distill`, `--distill-epochs`, `--teacher-c`, `--pretrain-epochs`, `--mask-rate`; `--tune N` random search judged by AUROC on the latest `--tune-val-share` (0.15) of the pre-cutoff stays, never on the held-out stays, then the best setting is refitted with every seed (`<arch>_tune.json`); `--external NAME=PATH` judges probabilities made elsewhere against the champion on the same held-out stays (with `--blend` too). The search spaces are in `SPACES`.
+- **`challenger.inner_cutoff`, `fit_temporal_challenger(rows=, fit_predict=None)`, `export_split_frame`, `join_external_scores`**: the pieces behind those options.
+- **`scripts/export_plp_split.py`** writes the modelling matrix with the temporal split (pre-cutoff medians and scaling, missing indicators, `split_index` -1 / folds), and **`scripts/run_deepplp_challenger.R`** trains DeepPLP's ResNet, Transformer, MLP and RealMLP on it through `runPlp(createExistingSplitSettings(...))` and writes the held-out probabilities. **`Dockerfile.deepplp`** builds R + PatientLevelPrediction + DeepPatientLevelPrediction on a newer NGC PyTorch base for the Spark (DeepPLP 2.4 needs torch >= 2.7; the dgx image keeps torch 2.6).
+
 # omopduckdb 0.44.0
 
 Champion v2 candidate: early-stopped XGBoost through the registry gate (2026-12-07). Opt-in; no default, model, table or manuscript-text change.

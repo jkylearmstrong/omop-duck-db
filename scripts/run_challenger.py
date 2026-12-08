@@ -10,6 +10,12 @@ Example (a tabular MLP and a residual network against the champion's comparator,
     python scripts/run_challenger.py --private-dir run_C380_private --run-json run_C380/Study_run.json \
         --champion-bundle run_C380_private/champion/pre_2021-08-01 --benchmark run_C380_private/benchmark/Study_benchmark_manifest.json \
         --cutoff 2021-08-01 --archs mlp resnet --out-dir run_C381_private/challengers
+
+0.45.0: ``--archs tabm`` (TabM-mini) and ``fused`` (dense + stay tokens + prior visits, needs --tokens and/or --history); SARD reverse
+distillation (``--distill``, ``--distill-epochs``) and masked-token pretraining of the stay encoder (``--pretrain-epochs``) for any
+network that can use them; ``--tune N`` random hyperparameter search judged on the latest ``--tune-val-share`` of the pre-cutoff stays
+(never on the held-out stays), the best configuration then refitted with every seed; ``--external NAME=PATH`` judges probabilities
+produced outside the package (for example by ``scripts/run_deepplp_challenger.R``) against the champion on the same held-out stays.
 """
 import argparse
 import json
@@ -45,6 +51,40 @@ def _subgroups(df: pd.DataFrame, rows: np.ndarray, explicit: list[str]) -> dict[
     return out
 
 
+_LOG = "log"
+SPACES = {
+    "mlp": {"hidden": [[128, 64], [256, 128], [512, 256], [512, 256, 128]], "dropout": [0.1, 0.2, 0.3, 0.4], "lr": (_LOG, 3e-4, 3e-3),
+            "weight_decay": [1e-5, 1e-4, 1e-3], "batch_size": [256, 512, 1024]},
+    "resnet": {"blocks": [2, 3, 4, 6], "width": [128, 256, 512], "dropout": [0.1, 0.2, 0.3, 0.4], "lr": (_LOG, 3e-4, 3e-3),
+               "weight_decay": [1e-5, 1e-4, 1e-3], "batch_size": [256, 512, 1024]},
+    "ft": {"d_token": [16, 32, 64], "n_layers": [1, 2, 3], "n_heads": [2, 4], "dropout": [0.1, 0.2, 0.3], "lr": (_LOG, 1e-4, 1e-3),
+           "weight_decay": [1e-5, 1e-4], "batch_size": [512, 1024]},
+    "tabm": {"k": [8, 16, 32], "hidden": [[256, 256], [512, 512], [256, 256, 256]], "dropout": [0.1, 0.2, 0.3], "lr": (_LOG, 3e-4, 3e-3),
+             "weight_decay": [1e-5, 1e-4, 1e-3], "batch_size": [256, 512, 1024]},
+    "seq": {"d_token": [16, 32, 64], "d_model": [32, 64, 128], "dropout": [0.1, 0.2, 0.3], "lr": (_LOG, 3e-4, 3e-3), "weight_decay": [1e-5, 1e-4],
+            "pretrain_epochs": [0, 2]},
+    "sard": {"d_model": [32, 64], "n_layers": [1, 2], "n_heads": [2, 4], "dropout": [0.1, 0.2, 0.3], "lr": (_LOG, 1e-4, 1e-3),
+             "weight_decay": [1e-5, 1e-4, 1e-3], "distill": [0.0, 0.15], "distill_epochs": [0, 2]},
+    "fused": {"d_token": [16, 32], "d_model": [32, 64], "n_layers": [1, 2], "n_heads": [2, 4], "dropout": [0.1, 0.2, 0.3], "lr": (_LOG, 1e-4, 1e-3),
+              "weight_decay": [1e-5, 1e-4], "distill": [0.0, 0.15], "distill_epochs": [0, 2], "pretrain_epochs": [0, 2]},
+}
+
+
+def sample_space(arch: str, n: int, seed: int) -> list[dict]:
+    """``n`` random settings from the arch's search space (seeded); lists are choices, ``("log", lo, hi)`` a log-uniform range."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for _ in range(max(0, n)):
+        d = {}
+        for k, v in SPACES[arch].items():
+            if isinstance(v, tuple) and v[0] == _LOG:
+                d[k] = float(f"{np.exp(rng.uniform(np.log(v[1]), np.log(v[2]))):.2e}")
+            else:
+                d[k] = v[int(rng.integers(len(v)))]
+        out.append(d)
+    return out
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--private-dir", required=True, help="the run's private folder (features_<site>.parquet)")
@@ -52,8 +92,11 @@ def main(argv=None) -> int:
     p.add_argument("--champion-bundle", required=True, help="the pre-cutoff champion bundle (comparator)")
     p.add_argument("--benchmark", help="Study_benchmark_manifest.json: refuse a frame whose feature hash or size differs")
     p.add_argument("--cutoff", default="2021-08-01", help="stays admitted on or after this date are held out")
-    p.add_argument("--archs", nargs="+", default=["mlp", "resnet"], choices=["mlp", "resnet", "ft", "seq", "sard", "lightgbm", "catboost", "xgboost"],
-                   help="ft is the FT-Transformer (DeepPLP-style); seq (deep arm B) needs --tokens; sard (deep arm C, a labelled extra arm using prior visits) needs --history; lightgbm and catboost are the shallow fairness-control baselines")
+    p.add_argument("--archs", nargs="*", default=["mlp", "resnet"],
+                   choices=["mlp", "resnet", "ft", "tabm", "seq", "sard", "fused", "lightgbm", "catboost", "xgboost"],
+                   help="ft is the FT-Transformer (DeepPLP-style); tabm is TabM-mini; seq (deep arm B) needs --tokens; sard (deep arm C, a labelled "
+                        "extra arm using prior visits) needs --history; fused needs --tokens and/or --history (with --history it is an arm C model); "
+                        "lightgbm and catboost are the shallow fairness-control baselines. Give no arch with --external to judge outside scores only")
     p.add_argument("--epochs", type=int, default=40)
     p.add_argument("--batch-size", type=int, default=256)
     p.add_argument("--lr", type=float, default=2e-3)
@@ -65,6 +108,21 @@ def main(argv=None) -> int:
     p.add_argument("--n-layers", type=int, default=2); p.add_argument("--n-heads", type=int, default=2)
     p.add_argument("--tokens", help="folder written by extract_intra_stay.py (intra_stay_tokens.npz): the intra-stay tokens of arch seq")
     p.add_argument("--d-token", type=int, default=32); p.add_argument("--d-model", type=int, default=64)
+    p.add_argument("--weight-decay", type=float, default=1e-4); p.add_argument("--patience", type=int, default=5)
+    p.add_argument("--k", type=int, default=8, help="TabM ensemble members")
+    p.add_argument("--npools", type=int, default=4, help="learned poolings over prior visits (sard, fused)")
+    p.add_argument("--distill", type=float, default=0.0, help="weight of the teacher term after the distillation stage (SARD used 0.15)")
+    p.add_argument("--distill-epochs", type=int, default=0, help="epochs fitting the logistic-regression teacher's probabilities first (SARD used 2)")
+    p.add_argument("--teacher-c", type=float, default=0.1, help="inverse L2 strength of the teacher")
+    p.add_argument("--pretrain-epochs", type=int, default=0, help="masked-token pretraining epochs of the stay encoder (seq, fused with --tokens)")
+    p.add_argument("--mask-rate", type=float, default=0.15)
+    p.add_argument("--tune", type=int, default=0, help="random-search trials per network (the first is the command-line setting), one seed each, "
+                                                       "judged by AUROC on the latest --tune-val-share of the pre-cutoff stays")
+    p.add_argument("--tune-val-share", type=float, default=0.15)
+    p.add_argument("--tune-seed", type=int, default=2026)
+    p.add_argument("--external", action="append", default=[], metavar="NAME=PATH",
+                   help="parquet of held-out probabilities made elsewhere (columns site_anon, visit_occurrence_id or person_id, and p): judged "
+                        "against the champion like a network (repeatable)")
     p.add_argument("--blend", action="store_true",
                    help="also judge the equal-weight mean of the champion's probabilities and each network's (and, with several --archs, of all "
                         "networks): weights are fixed in advance, not tuned on the held-out stays")
@@ -89,7 +147,7 @@ def main(argv=None) -> int:
     print(f"omop-duck-db {__version__}; torch {dev['torch']}; device {dev['checked_device']}; N={len(df):,}; held out {100 * len(te) / len(df):.0f}%")
     scored: dict = {}
     tokens = None
-    if "seq" in a.archs:
+    if "seq" in a.archs or ("fused" in a.archs and a.tokens):
         from omop_etl.intra_stay import align_stay_tokens, load_stay_tokens
 
         if not a.tokens:
@@ -98,7 +156,7 @@ def main(argv=None) -> int:
         print(f"intra-stay tokens aligned: {tokens.shape[1]} days x {tokens.shape[2]} tokens; {100 * missing:.2f}% of stays without an entry")
 
     hist = hist_days = None
-    if "sard" in a.archs:
+    if "sard" in a.archs or ("fused" in a.archs and a.history):
         from omop_etl.history import align_history_tokens, load_history_tokens
 
         if not a.history:
@@ -122,27 +180,81 @@ def main(argv=None) -> int:
         print(checks.to_string(index=False))
         print(f"promotion gate: {'PASSED' if gate['passed'] else 'NOT PASSED'}")
 
-    for arch in a.archs:
-        def fit_predict(xtr, ytr, xte, _arch=arch):
+    base_params = dict(hidden=a.hidden, blocks=a.blocks, width=a.width, dropout=a.dropout, epochs=a.epochs, batch_size=a.batch_size, lr=a.lr,
+                       weight_decay=a.weight_decay, patience=a.patience, d_token=a.d_token, d_model=a.d_model, n_layers=a.n_layers,
+                       n_heads=a.n_heads, npools=a.npools, k=a.k, distill=a.distill, distill_epochs=a.distill_epochs, teacher_c=a.teacher_c,
+                       pretrain_epochs=a.pretrain_epochs, mask_rate=a.mask_rate)
+    if "fused" in a.archs and tokens is None and hist is None:
+        p.error("--archs fused needs --tokens, --history or both")
+
+    def make_fp(arch, params, seeds):
+        def fit_predict(xtr, ytr, xte):
             ps = []
-            for s in a.seeds:
-                if _arch in ("lightgbm", "catboost", "xgboost"):
+            for s in seeds:
+                if arch in ("lightgbm", "catboost", "xgboost"):
                     from omop_etl.gbm_models import make_gbm_fit_predict
 
-                    ps.append(make_gbm_fit_predict(_arch, random_state=s, num_threads=a.num_threads)(xtr, ytr, xte))
+                    ps.append(make_gbm_fit_predict(arch, random_state=s, num_threads=a.num_threads)(xtr, ytr, xte))
                     continue
-                fp = make_mlp_fit_predict(arch=_arch, hidden=a.hidden, blocks=a.blocks, width=a.width, dropout=a.dropout, epochs=a.epochs,
-                                          batch_size=a.batch_size, lr=a.lr, device=a.device, random_state=s, num_threads=a.num_threads,
-                                          tokens=hist if _arch == "sard" else tokens, visit_days=hist_days, d_token=a.d_token,
-                                          d_model=a.d_model, n_layers=a.n_layers, n_heads=a.n_heads)
-                ps.append(fp(xtr, ytr, xte))
+                prm = dict(params)
+                if arch not in ("seq", "fused"):
+                    prm["pretrain_epochs"] = 0
+                arrays = {"seq": dict(tokens=tokens), "sard": dict(tokens=hist, visit_days=hist_days),
+                          "fused": dict(tokens=tokens, history=hist, history_days=hist_days)}.get(arch, {})
+                ps.append(make_mlp_fit_predict(arch=arch, device=a.device, random_state=s, num_threads=a.num_threads, **arrays, **prm)(xtr, ytr, xte))
             return np.mean(ps, axis=0)
+        return fit_predict
 
+    row_archs = ("seq", "sard", "fused")
+    for arch in a.archs:
+        params = dict(base_params)
+        if a.tune and arch not in ("lightgbm", "catboost", "xgboost"):
+            from omop_etl.challenger import inner_cutoff
+
+            pre_rows, tune_date = inner_cutoff(df, a.cutoff, val_share=a.tune_val_share)
+            trials = [{}] + sample_space(arch, a.tune - 1, a.tune_seed)
+            table = []
+            for i, change in enumerate(trials):
+                prm = {**base_params, **change}
+                t1 = time.time()
+                r = fit_temporal_challenger(df, make_fp(arch, prm, a.seeds[:1]), cutoff=tune_date, rows=pre_rows, name=arch,
+                                            row_ids=(arch in row_archs))
+                rep = r["report"][arch]
+                table.append({"trial": i, **{k: v for k, v in change.items()}, "auroc": rep["auroc"], "slope": rep["slope"],
+                              "seconds": round(time.time() - t1, 1)})
+                print(f"tune {arch} trial {i}: {change or 'command-line setting'} -> AUROC {rep['auroc']:.3f}, slope {rep['slope']:.3f} "
+                      f"({table[-1]['seconds']} s)", flush=True)
+            best = max(range(len(table)), key=lambda j: table[j]["auroc"])
+            params = {**base_params, **trials[best]}
+            (out / f"{arch}_tune.json").write_text(json.dumps({"tuning_cutoff": tune_date, "val_share": a.tune_val_share, "trials": table,
+                                                                "best_trial": best, "best": trials[best]}, indent=1, default=str), encoding="utf-8")
+            print(f"tune {arch}: best trial {best} {trials[best] or '(command-line setting)'}; tuning slice admitted from {tune_date}, before the cutoff")
         t1 = time.time()
-        res = fit_temporal_challenger(df, fit_predict, cutoff=a.cutoff, champion_bundle=a.champion_bundle, benchmark_manifest=a.benchmark, name=arch,
-                                       row_ids=(arch in ("seq", "sard")))
+        res = fit_temporal_challenger(df, make_fp(arch, params, a.seeds), cutoff=a.cutoff, champion_bundle=a.champion_bundle, benchmark_manifest=a.benchmark,
+                                      name=arch, row_ids=(arch in row_archs))
+        res["provenance"]["params"] = {k: params[k] for k in sorted(params)} if arch not in ("lightgbm", "catboost", "xgboost") else None
         scored[arch] = res
         judge(arch, res["scores"], res["scores"]["p_challenger"].to_numpy(), res["report"], res["provenance"], time.time() - t1)
+
+    if a.external:
+        from omop_etl.challenger import join_external_scores
+
+        base = next(iter(scored.values()))["scores"] if scored else None
+        champ_rep = next(iter(scored.values()))["report"]["champion"] if scored else None
+        prov0 = next(iter(scored.values()))["provenance"] if scored else None
+        if base is None:
+            r0 = fit_temporal_challenger(df, None, cutoff=a.cutoff, champion_bundle=a.champion_bundle, benchmark_manifest=a.benchmark)
+            base, champ_rep, prov0 = r0["scores"], r0["report"]["champion"], r0["provenance"]
+        for spec in a.external:
+            if "=" not in spec:
+                p.error("--external takes NAME=PATH")
+            name, path = spec.split("=", 1)
+            p_ext = join_external_scores(base, pd.read_parquet(path))
+            sc = base.drop(columns=["p_challenger"], errors="ignore").assign(p_challenger=p_ext)
+            rep = {name: heldout_report(sc["y"], p_ext), "champion": champ_rep}
+            prov = {**prov0, "name": name, "source": "external probabilities (fitted outside this script)"}
+            scored[name] = {"scores": sc, "report": rep, "provenance": prov}
+            judge(name, sc, p_ext, rep, prov, 0.0)
     if a.blend:
         base = next(iter(scored.values()))["scores"]
         groups = {f"blend_{arch}": [scored[arch]["scores"]["p_challenger"].to_numpy()] for arch in scored}
