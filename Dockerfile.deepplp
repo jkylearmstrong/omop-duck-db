@@ -16,7 +16,10 @@ ARG BASE_IMAGE=nvcr.io/nvidia/pytorch:${NGC_TAG}
 FROM ${BASE_IMAGE}
 
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 DEBIAN_FRONTEND=noninteractive \
-    RETICULATE_PYTHON=/usr/bin/python3 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+    RETICULATE_PYTHON=/usr/bin/python3 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
+    RENV_ACTIVATE_PROJECT=FALSE
+# RENV_ACTIVATE_PROJECT=FALSE: the repository's .Rprofile would otherwise switch to its renv library when the clone is mounted at /repo,
+# hiding the packages installed here (D03c).
 
 # Python side of DeepPLP, without replacing the NGC torch or NumPy (constraint file, as in Dockerfile.dgx).
 RUN python -c "import numpy, torch; open('/tmp/c.txt','w').write('torch==' + torch.__version__.split('+')[0] + '\nnumpy==' + numpy.__version__ + '\n')" \

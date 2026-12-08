@@ -76,7 +76,7 @@ make_model <- function(m) switch(m,
   transformer = setDefaultTransformer(estimatorSettings = est()),
   mlp = setMultiLayerPerceptron(numLayers = 3L, sizeHidden = 256L, dropout = 0.2, sizeEmbedding = 64L, estimatorSettings = est(),
                                 hyperParamSearch = "random", randomSample = 1L, randomSampleSeed = seed),
-  realmlp = setRealMLP(numLayers = 3L, sizeHidden = 256L, dropout = 0.15, estimatorSettings = est()),
+  realmlp = setRealMLP(numLayers = 3L, sizeHidden = 256L, dropout = 0.15, device = device),  # 2.4.0 takes device, not estimatorSettings (D03c)
   stop("unknown model ", m))
 
 for (m in models) {
