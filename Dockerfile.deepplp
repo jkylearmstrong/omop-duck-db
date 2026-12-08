@@ -23,16 +23,23 @@ RUN python -c "import numpy, torch; open('/tmp/c.txt','w').write('torch==' + tor
     && pip install -c /tmp/c.txt "polars>=1.31" duckdb pyarrow tqdm nvidia-ml-py \
     && python -c "import torch, polars; print('torch', torch.__version__, 'polars', polars.__version__)"
 
-# R from the distribution, plus the system libraries HADES packages compile against.
-RUN apt-get update && apt-get install -y --no-install-recommends r-base-core r-base-dev libcurl4-openssl-dev libssl-dev libxml2-dev \
-        libfontconfig1-dev libharfbuzz-dev libfribidi-dev libfreetype6-dev libpng-dev libtiff5-dev libjpeg-dev default-jdk \
+# R 4.5 from CRAN's Ubuntu repository (noble's own r-base is 4.3, too old for current Matrix and DeepPLP: D03), plus the system libraries
+# HADES packages compile against (libtirpc-dev for rJava, BLAS/LAPACK and gfortran for Matrix / survival / Cyclops).
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates gnupg wget lsb-release \
+    && wget -qO- https://cloud.r-project.org/bin/linux/ubuntu/marutter_pubkey.asc | gpg --dearmor -o /usr/share/keyrings/cran.gpg \
+    && echo "deb [signed-by=/usr/share/keyrings/cran.gpg] https://cloud.r-project.org/bin/linux/ubuntu $(lsb_release -cs)-cran40/" > /etc/apt/sources.list.d/cran.list \
+    && apt-get update && apt-get install -y --no-install-recommends r-base-core r-base-dev gfortran libblas-dev liblapack-dev libtirpc-dev \
+        libcurl4-openssl-dev libssl-dev libxml2-dev libfontconfig1-dev libharfbuzz-dev libfribidi-dev libfreetype6-dev libpng-dev \
+        libtiff5-dev libjpeg-dev libbz2-dev liblzma-dev libzstd-dev default-jdk \
+    && R --version | head -n 1 && Rscript -e "stopifnot(getRversion() >= '4.4.0')" \
     && R CMD javareconf && rm -rf /var/lib/apt/lists/*
 
 # HADES from the OHDSI r-universe, everything else from Posit Package Manager (arm64 binaries where offered, else source).
 ARG DEEPPLP_VERSION=2.4.0
 RUN codename="$(. /etc/os-release && echo $VERSION_CODENAME)" \
-    && Rscript -e "options(repos = c(OHDSI = 'https://ohdsi.r-universe.dev', CRAN = 'https://packagemanager.posit.co/cran/__linux__/${codename}/latest'), Ncpus = parallel::detectCores()); \
-         install.packages(c('reticulate', 'duckdb', 'jsonlite', 'Andromeda', 'FeatureExtraction', 'PatientLevelPrediction', 'DeepPatientLevelPrediction')); \
+    && Rscript -e "options(repos = c(OHDSI = 'https://ohdsi.r-universe.dev', CRAN = 'https://packagemanager.posit.co/cran/__linux__/${codename}/latest'), Ncpus = parallel::detectCores(), \
+                          HTTPUserAgent = sprintf('R/%s R (%s)', getRversion(), paste(getRversion(), R.version['platform'], R.version['arch'], R.version['os']))); \
+         install.packages(c('Matrix', 'survival', 'rJava', 'reticulate', 'duckdb', 'jsonlite', 'Andromeda', 'FeatureExtraction', 'PatientLevelPrediction', 'DeepPatientLevelPrediction')); \
          stopifnot(packageVersion('DeepPatientLevelPrediction') >= '${DEEPPLP_VERSION}', packageVersion('PatientLevelPrediction') >= '6.4.0')" \
     && Rscript -e "cat('DeepPLP', as.character(packageVersion('DeepPatientLevelPrediction')), 'PLP', as.character(packageVersion('PatientLevelPrediction')), '\n')"
 
