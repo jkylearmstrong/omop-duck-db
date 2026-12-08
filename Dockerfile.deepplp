@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.6
 #
-# OHDSI DeepPatientLevelPrediction (DeepPLP) on an NVIDIA DGX Spark (GB10, aarch64), for scripts/run_deepplp_challenger.R (0.45.0).
+# OHDSI DeepPatientLevelPrediction (DeepPLP, from its GitHub release) on an NVIDIA DGX Spark (GB10, aarch64), for scripts/run_deepplp_challenger.R (0.45.0).
 #
 # Separate from Dockerfile.dgx on purpose: DeepPLP 2.4 needs torch >= 2.7, while the dgx image keeps the NGC 25.01 build (torch 2.6) that
 # the deep-arm runs were made with. This image is R + PatientLevelPrediction + DeepPatientLevelPrediction on a newer NGC PyTorch base;
@@ -35,11 +35,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && R CMD javareconf && rm -rf /var/lib/apt/lists/*
 
 # HADES from the OHDSI r-universe, everything else from Posit Package Manager (arm64 binaries where offered, else source).
+# DeepPatientLevelPrediction is on neither (D03b): it comes from its GitHub release tag.
 ARG DEEPPLP_VERSION=2.4.0
 RUN codename="$(. /etc/os-release && echo $VERSION_CODENAME)" \
     && Rscript -e "options(repos = c(OHDSI = 'https://ohdsi.r-universe.dev', CRAN = 'https://packagemanager.posit.co/cran/__linux__/${codename}/latest'), Ncpus = parallel::detectCores(), \
                           HTTPUserAgent = sprintf('R/%s R (%s)', getRversion(), paste(getRversion(), R.version['platform'], R.version['arch'], R.version['os']))); \
-         install.packages(c('Matrix', 'survival', 'rJava', 'reticulate', 'duckdb', 'jsonlite', 'Andromeda', 'FeatureExtraction', 'PatientLevelPrediction', 'DeepPatientLevelPrediction')); \
+         install.packages(c('Matrix', 'survival', 'rJava', 'reticulate', 'duckdb', 'jsonlite', 'remotes', 'Andromeda', 'FeatureExtraction', 'PatientLevelPrediction')); \
+         remotes::install_github('OHDSI/DeepPatientLevelPrediction@v${DEEPPLP_VERSION}', upgrade = 'never'); \
          stopifnot(packageVersion('DeepPatientLevelPrediction') >= '${DEEPPLP_VERSION}', packageVersion('PatientLevelPrediction') >= '6.4.0')" \
     && Rscript -e "cat('DeepPLP', as.character(packageVersion('DeepPatientLevelPrediction')), 'PLP', as.character(packageVersion('PatientLevelPrediction')), '\n')"
 
