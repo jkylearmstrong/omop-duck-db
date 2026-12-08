@@ -7,6 +7,7 @@ Examples:
     python scripts/check_env.py --policy exact                     # fail if any version differs from reference_env.json
     python scripts/check_env.py --image omopduckdb:ci --policy pinned
     python scripts/check_env.py --image omopduckdb:dgx --dgx --policy compatible
+    python scripts/check_env.py --paper --policy pinned           # the paper's reproduction environment (duckdb 1.5.6)
 
 Components listed under "optional" in reference_env.json (torch) may be absent: a site environment without the [deep] extra
 still passes; when present they must be in range. --dgx compares against the "dgx" block (the NGC PyTorch build).
@@ -141,12 +142,16 @@ def compare_environment(
     skip_r: bool = False,
     skip_pinned_python: bool = False,
     dgx: bool = False,
+    paper: bool = False,
 ) -> list[dict[str, Any]]:
     versions: dict[str, str] = dict(ref_data.get("versions", {}))
     if dgx:
         versions.update(ref_data.get("dgx", {}).get("versions", {}))
     optional = set(ref_data.get("optional", []))
     pinned = set(ref_data.get("pinned", []))
+    if paper:  # the paper's reproduction path: its own versions (duckdb 1.5.6), held exactly
+        versions.update(ref_data.get("paper", {}).get("versions", {}))
+        pinned.update(ref_data.get("paper", {}).get("pinned", []))
     if skip_pinned_python:
         pinned.discard("python")
     ranges: dict[str, str] = dict(ref_data.get("compatible_ranges", {}))
@@ -186,6 +191,8 @@ def main(argv: list[str] | None = None) -> int:
                         "'compatible' enforces library ranges + quarto (allows base-image Python on DGX); 'exact' enforces all exact.")
     p.add_argument("--skip-r", action="store_true", help="Skip R check (for Python-only environments)")
     p.add_argument("--dgx", action="store_true", help="Compare torch against the reference's 'dgx' block (NGC PyTorch build)")
+    p.add_argument("--paper", action="store_true",
+                   help="Compare against the reference's 'paper' block: the DuckDB the paper's runs used (1.5.6), held exactly")
     p.add_argument("--json", action="store_true", help="Emit JSON report")
     args = p.parse_args(argv)
 
@@ -197,6 +204,7 @@ def main(argv: list[str] | None = None) -> int:
         skip_r=args.skip_r,
         skip_pinned_python=(args.policy == "compatible"),
         dgx=args.dgx,
+        paper=args.paper,
     )
 
     diffs = [r for r in rows if not r["exact"]]

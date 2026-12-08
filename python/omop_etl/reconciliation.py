@@ -93,7 +93,7 @@ def cohort_from_index_stays(
 
         # 2. Map visit occurrence if encounter col present
         visit_join = ""
-        visit_sel = "NULL AS visit_occurrence_id"
+        visit_sel = "CAST(NULL AS INTEGER) AS visit_occurrence_id"  # typed: on DuckDB 2.x a bare NULL has type NULL (an object column)
         if actual_vis_col and actual_vis_col in input_df.columns:
             visit_join = f"LEFT JOIN visit_occurrence vo ON vo.person_id = p.person_id AND UPPER(TRIM(CAST(vo.visit_source_value AS VARCHAR))) = UPPER(TRIM(CAST(s.{actual_vis_col} AS VARCHAR)))"
             visit_sel = "vo.visit_occurrence_id"

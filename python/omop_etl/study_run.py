@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 
 import json
+import os
 import re
 import shutil
 from pathlib import Path
@@ -342,6 +343,10 @@ def _site_frame(db_dir: Path, site: str, *, start: str, end: str, params: Mappin
 
     con = duckdb.connect()
     try:
+        # OMOP_DUCKDB_THREADS=1 fixes the order of DuckDB's parallel sums, for runs that must reproduce floats bit for bit
+        # (unset: DuckDB's own default, as every run so far).
+        if os.environ.get("OMOP_DUCKDB_THREADS"):
+            con.execute(f"SET threads = {int(os.environ['OMOP_DUCKDB_THREADS'])}")
         con.execute(f"ATTACH '{(db_dir / f'omop_{site}.duckdb').as_posix()}' AS site_db (READ_ONLY); USE site_db;")
         if transfer_source_values:
             vals = ", ".join("'" + v.upper().replace("'", "''") + "'" for v in transfer_source_values)

@@ -80,10 +80,10 @@ RUN arch="$(dpkg --print-architecture)" \
 # R, pinned to the exact version of ./Dockerfile and config/reference_env.json (CI checks it). Ubuntu's own r-base is too old (noble: 4.3;
 # current Matrix / survival / PatientLevelPrediction need >= 4.5), so this takes Posit's prebuilt R for the base image's Ubuntu release
 # and architecture (/opt/R/<version>, linked onto the PATH). R packages go to /rlib, as in ./Dockerfile; Posit Package Manager serves
-# binaries only when R's HTTPUserAgent is set (Rprofile.site below). The CRAN snapshot predates duckdb 2.0 (the study pins duckdb < 2.0;
-# same date as .github/scripts/install_pinned_duckdb.R, checked by tests/test_duckdb_pin.py).
+# binaries only when R's HTTPUserAgent is set (Rprofile.site below). The CRAN snapshot carries R duckdb 2.x, as Python's
+# duckdb is (same date as .github/scripts/install_duckdb.R, checked by tests/test_duckdb_versions.py).
 ARG R_VERSION=4.6.1
-ARG CRAN_SNAPSHOT=2026-10-15
+ARG CRAN_SNAPSHOT=2026-12-07
 ENV R_LIBS=/rlib
 RUN . /etc/os-release && arch="$(dpkg --print-architecture)" && ubuntu="ubuntu-$(echo "${VERSION_ID}" | tr -d .)" \
     && apt-get update \
@@ -98,7 +98,7 @@ RUN . /etc/os-release && arch="$(dpkg --print-architecture)" && ubuntu="ubuntu-$
          "${VERSION_CODENAME}" "${CRAN_SNAPSHOT}" >> "/opt/R/${R_VERSION}/lib/R/etc/Rprofile.site" \
     && test "$(Rscript -e 'cat(as.character(getRversion()))')" = "${R_VERSION}" && R --version | head -n 1
 RUN mkdir -p /rlib \
-    && Rscript -e 'install.packages(c("DBI", "digest", "duckdb", "jsonlite", "stringr", "yaml", "rmarkdown", "knitr", "quarto", "reticulate"), lib = "/rlib", Ncpus = parallel::detectCores()); stopifnot(packageVersion("duckdb", lib.loc = "/rlib") < "2.0.0")' \
+    && Rscript -e 'install.packages(c("DBI", "digest", "duckdb", "jsonlite", "stringr", "yaml", "rmarkdown", "knitr", "quarto", "reticulate"), lib = "/rlib", Ncpus = parallel::detectCores()); stopifnot(packageVersion("duckdb", lib.loc = "/rlib") >= "2.0.0")' \
     && R CMD INSTALL --no-multiarch --library=/rlib /workspace/ederri/omop-duck-db \
     && Rscript -e 'suppressMessages(library(omopduckdb)); cat("omopduckdb", as.character(packageVersion("omopduckdb")), "| R duckdb", as.character(packageVersion("duckdb")), "\n")'
 # reticulate (R -> Python) uses this image's Python and its NGC CUDA torch.

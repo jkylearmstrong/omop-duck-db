@@ -73,7 +73,7 @@ cohort_from_index_stays <- function(con, stays, id_type = "person_source_value",
 
   # Visit join
   visit_join <- ""
-  visit_sel <- "NULL AS visit_occurrence_id"
+  visit_sel <- "CAST(NULL AS INTEGER) AS visit_occurrence_id"  # typed: on DuckDB 2.x a bare NULL has type NULL
   if (!is.null(actual_vis_col) && actual_vis_col %in% names(input_df)) {
     visit_join <- sprintf("LEFT JOIN visit_occurrence vo ON vo.person_id = p.person_id AND UPPER(TRIM(CAST(vo.visit_source_value AS VARCHAR))) = UPPER(TRIM(CAST(s.%s AS VARCHAR)))", actual_vis_col)
     visit_sel <- "vo.visit_occurrence_id"
