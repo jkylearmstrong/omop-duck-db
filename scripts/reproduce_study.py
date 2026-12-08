@@ -111,8 +111,9 @@ def main(argv=None) -> int:
         return 0
     if not (a.db_dir and a.out and a.sites):
         p.error("--db-dir, --out and --sites are required")
-    if a.labels and len(a.labels) == 1 and len(a.sites) != 1:
-        labels = a.labels[0]
+    one = a.labels[0] if a.labels and len(a.labels) == 1 else None
+    if one is not None and (len(a.sites) != 1 or one in ("random", "ordered") or one.lower().endswith(".json") or Path(one).is_file()):
+        labels = one  # 'random', 'ordered' or a JSON mapping file; with one site too (it used to become that site's label text)
     elif a.labels and len(a.labels) != len(a.sites):
         p.error(f"--labels has {len(a.labels)} label(s) for {len(a.sites)} site(s); give one per site in the same order, or a JSON mapping file, or 'random'")
     else:
