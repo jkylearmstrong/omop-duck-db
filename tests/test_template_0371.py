@@ -25,7 +25,7 @@ def test_package_picks_the_v0371_template():
     import omop_etl
     from omop_etl.manuscript_text import template_dir
 
-    assert omop_etl.__version__ in ("0.37.1", "0.37.2", "0.37.3", "0.38.0", "0.39.0", "0.39.1", "0.39.2", "0.40.0", "0.41.0", "0.42.0", "0.43.0", "0.43.1", "0.44.0", "0.45.0", "0.46.0", "0.46.1")
+    assert omop_etl.__version__ in ("0.37.1", "0.37.2", "0.37.3", "0.38.0", "0.39.0", "0.39.1", "0.39.2", "0.40.0", "0.41.0", "0.42.0", "0.43.0", "0.43.1", "0.44.0", "0.45.0", "0.46.0", "0.46.1", "0.47.0")
     assert template_dir("0.37.1").name == "v0.37.1"
     assert template_dir("0.37.0").name == "v0.37.0"  # the released template is kept as it was
 

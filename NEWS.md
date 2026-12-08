@@ -1,13 +1,15 @@
+# omopduckdb 0.47.0
+
+Minor release (2026-12-08) that collects the work merged since 0.46.1: champion v2 as a blend bundle (opt-in), DeepPLP from the main images, exact DeepPLP visit ids and README guide links. No default, model, table or manuscript-text change: the shallow-models paper path is unchanged. Run C470 reruns that manuscript from the real data on DuckDB 2.x with this release.
+
+- **`Dockerfile.deepplp` removed.** DeepPLP now comes from the main images (0.46.0, `WITH_DEEPPLP`): `docker build -f Dockerfile.dgx --build-arg NGC_TAG=25.10-py3 --build-arg WITH_DEEPPLP=true` on the DGX Spark, or `docker build --build-arg WITH_DEEPPLP=true` on x86. `scripts/run_deepplp_challenger.R` says so in its header.
+- **DeepPLP scores keep exact ids.** `scripts/run_deepplp_challenger.R` read the split's BIGINT ids as R doubles, so ids above 2^53 lost digits and `run_challenger.py --external` could not join most held-out stays back (D05). It now reads and writes them as text (and numbers persons for PLP by position), and `join_external_scores` refuses floating-point ids above 2^53 with a clear message instead of reporting missing stays.
+
 # omopduckdb 0.46.1
 
 Fix found by C460, the DuckDB 2.x check on real data (2026-12-08). No model, table or manuscript-text change.
 
 - **`reproduce_study.py --sites <one site> --labels <file>`** read the labels file. Before, with one site, a single `--labels` value was always taken as that site's label text, so a JSON mapping file's path went into the site-label column (and the run's privacy check then failed). A JSON file, `random` or `ordered` is now passed through as with several sites; any other single value is still that site's label.
-
-# omopduckdb (development version)
-
-- **`Dockerfile.deepplp` removed.** DeepPLP now comes from the main images (0.46.0, `WITH_DEEPPLP`): `docker build -f Dockerfile.dgx --build-arg NGC_TAG=25.10-py3 --build-arg WITH_DEEPPLP=true` on the DGX Spark, or `docker build --build-arg WITH_DEEPPLP=true` on x86. `scripts/run_deepplp_challenger.R` says so in its header.
-- **DeepPLP scores keep exact ids.** `scripts/run_deepplp_challenger.R` read the split's BIGINT ids as R doubles, so ids above 2^53 lost digits and `run_challenger.py --external` could not join most held-out stays back (D05). It now reads and writes them as text (and numbers persons for PLP by position), and `join_external_scores` refuses floating-point ids above 2^53 with a clear message instead of reporting missing stays.
 
 # omopduckdb 0.46.0
 
