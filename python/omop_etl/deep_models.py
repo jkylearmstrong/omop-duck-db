@@ -109,7 +109,7 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
                          d_model: int = 64, visit_days: np.ndarray | None = None, n_layers: int = 2, n_heads: int = 2,
                          npools: int = 4, k: int = 8, history: np.ndarray | None = None, history_days: np.ndarray | None = None,
                          distill: float = 0.0, distill_epochs: int = 0, teacher_c: float = 0.1, pretrain_epochs: int = 0,
-                         mask_rate: float = 0.15) -> Callable[[np.ndarray, np.ndarray, np.ndarray], np.ndarray]:
+                         mask_rate: float = 0.15, capture: list | None = None) -> Callable[[np.ndarray, np.ndarray, np.ndarray], np.ndarray]:
     """A ``fit_predict(x_train, y_train, x_test)`` for a multilayer perceptron (``hidden`` widths, ReLU, dropout, Adam, binary cross entropy).
 
     Inside each call: columns that are NaN throughout the training rows are dropped, remaining NaN are filled with training medians, features
@@ -155,7 +155,11 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
       BCE(teacher)``. Early stopping watches the label loss of the second stage only.
     * ``pretrain_epochs`` (``seq`` and ``fused`` with ``tokens``) - self-supervised pretraining of the stay encoder before supervised
       training: ``mask_rate`` of the stay tokens are replaced by a mask token and predicted from the GRU state of their day. Only the
-      training rows' tokens are used (no held-out stay is seen)."""
+      training rows' tokens are used (no held-out stay is seen).
+
+    ``capture`` (0.47.0): a list to which each call appends what a bundle needs to rebuild the fitted network without the training data:
+    ``state`` (the weights, on the CPU, without the per-stay token buffers), ``keep`` (the columns kept), ``med`` / ``mu`` / ``sd`` (the
+    imputation and scaling fitted on the training rows) and ``config``. Probabilities are unchanged; see :mod:`omop_etl.blend_bundle`."""
     if arch not in ARCHS:
         raise ValueError("arch must be one of " + ", ".join(repr(a) for a in ARCHS) + ".")
     if arch in ("seq", "sard") and (tokens is None or np.asarray(tokens).ndim != 3):
@@ -426,6 +430,16 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
         if best_state is not None:
             net.load_state_dict(best_state)
         net.eval()
+        if capture is not None:
+            seq_enc = getattr(net, "seq", None)
+            capture.append({"arch": arch, "state": {kk: t.detach().cpu().clone() for kk, t in net.state_dict().items()
+                                                    if not kk.endswith(".tok") and not kk.endswith(".age")},
+                            "keep": keep.copy(), "med": med.copy(), "mu": mu.copy(), "sd": sd.copy(), "random_state": random_state,
+                            "config": {"hidden": [int(h) for h in hidden], "d_token": int(d_token), "d_model": int(d_model), "dropout": float(dropout),
+                                       "vocab": int(seq_enc.vocab) if seq_enc is not None else None,
+                                       "with_mask": bool(seq_enc is not None and seq_enc.mask_id is not None),
+                                       "days": int(seq_arr.shape[1]) if seq_arr is not None else None,
+                                       "tokens_per_day": int(seq_arr.shape[2]) if seq_arr is not None else None}})
         out = []
         with torch.no_grad():
             for i in range(0, len(xte), 8192):
