@@ -118,3 +118,38 @@ def test_check_env_paper_holds_duckdb_exactly():
     assert paper["duckdb"]["status"] == "match" and paper["duckdb"]["pinned"] is True
     off = {r["component"]: r for r in check_env.compare_environment(dict(ref["versions"]), ref, paper=True)}
     assert off["duckdb"]["compatible"] is False  # 2.x is not the paper's environment
+
+
+@pytest.mark.parametrize("value, expected", [(None, []), ("1", ["SET threads = 1"])])
+def test_omop_duckdb_threads_sets_the_site_extraction_threads(tmp_path, monkeypatch, value, expected):
+    """OMOP_DUCKDB_THREADS fixes DuckDB's thread count for a site's extraction (repeatable float sums); unset, DuckDB's default."""
+    import sys
+
+    sys.path.insert(0, str(ROOT / "python"))
+    from omop_etl import study_run
+
+    statements = []
+    real_connect = duckdb.connect
+
+    class Recorder:
+        def __init__(self, con):
+            self._con = con
+
+        def execute(self, sql, *args, **kwargs):
+            statements.append(sql)
+            return self._con.execute(sql, *args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(self._con, name)
+
+    if value is None:
+        monkeypatch.delenv("OMOP_DUCKDB_THREADS", raising=False)
+    else:
+        monkeypatch.setenv("OMOP_DUCKDB_THREADS", value)
+    monkeypatch.setattr(duckdb, "connect", lambda *a, **k: Recorder(real_connect(*a, **k)))
+    with pytest.raises(duckdb.Error):  # no site database here: the extraction stops at ATTACH, after the thread setting
+        study_run._site_frame(tmp_path, "nosite", start="2020-01-01", end="2020-12-31", params={}, profile=None, pinned=None,
+                              ruca=None, sdi=None, cuts=None, address_table=None, transfer_source_values=(), feature_kwargs={},
+                              work=tmp_path)
+    assert [s for s in statements if s.startswith("SET threads")] == expected
+    assert statements and "ATTACH" in statements[-1]
