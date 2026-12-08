@@ -1,5 +1,11 @@
 # omopduckdb (development version)
 
+- **Champion v2 as a blend bundle** (planned 0.47.0): the champion XGBoost blended with the intra-stay sequence network of deep arm B (index-stay tokens only, no prior visits), scored as one hash-verified bundle the registry can hold. Opt-in; existing bundles load and score as before.
+  - `model_bundle`: each component may carry its own Platt `calibration` (the prevalence step of a 50/50-trained model) applied before blending; a TorchScript component with `"input": "dense_tokens"` is called as `model(X, tokens)` with the stay's `(N, days, tokens_per_day)` tokens and refuses to score without them (`token_shape`, hash-listed `vocabulary`); `write_model_bundle(extra_files=)`; **every file listed in `model_sha256` is now hash-verified on load**, not only the components. `export_to_onnx` and `explain_rows` refuse token bundles.
+  - `make_mlp_fit_predict(capture=[])` records each fitted network's weights (without the per-stay token tables), kept columns, medians and scaling. Probabilities unchanged.
+  - New `omop_etl.blend_bundle`: `export_seq_scorer` (all seeds in one TorchScript file; refuses if the networks' medians are not the bundle's imputation values; unseen token ids fall back to `[UNK]`), `compose_blend_bundle`, `choose_blend_weight` (grid search by AUROC on a tuning slice), `bundle_stay_tokens` (tokenise new stays with the bundle's own vocabulary).
+  - New `scripts/export_blend.py`: picks the champion's weight on the latest pre-cutoff stays (never the held-out stays), builds the pre-cutoff blend bundle from the champion's comparator and a pre-cutoff sequence network, checks it reproduces the in-memory blend, judges it with the registry gate on the held-out stays, then builds the all-stays bundle (champion v1's own XGBoost file plus the sequence network refitted on every stay, capacity tiers). Registers and promotes nothing.
+
 - **`Dockerfile.deepplp` removed.** DeepPLP now comes from the main images (0.46.0, `WITH_DEEPPLP`): `docker build -f Dockerfile.dgx --build-arg NGC_TAG=25.10-py3 --build-arg WITH_DEEPPLP=true` on the DGX Spark, or `docker build --build-arg WITH_DEEPPLP=true` on x86. `scripts/run_deepplp_challenger.R` says so in its header.
 
 # omopduckdb 0.46.0
