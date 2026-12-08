@@ -52,7 +52,7 @@ jobs:
       - name: R in the DGX image is the pinned version and loads omopduckdb
         run: |
           want="$(python3 -c 'import json; print(json.load(open("config/reference_env.json"))["versions"]["R"])')"
-          got="$(docker run --rm omopduckdb:dgx-ci Rscript -e 'suppressMessages(library(omopduckdb)); cat(as.character(getRversion()))')"
+          got="$(docker run --rm --entrypoint Rscript omopduckdb:dgx-ci -e 'suppressMessages(library(omopduckdb)); cat(as.character(getRversion()))')"
           echo "R in image: $got (reference $want)"; test "$got" = "$want"
 
       - name: Non-GPU study smoke check inside DGX image (Python + R)
