@@ -316,3 +316,19 @@ def test_ft_transformer_learns_and_is_seeded():
     p2 = dm.make_mlp_fit_predict(**kw)(x[:600], y[:600], x[600:])
     assert p1.shape == (200,) and np.allclose(p1, p2) and ((p1 >= 0) & (p1 <= 1)).all()
     assert sr.classification_metrics(y[600:], p1)["auc_raw"] > 0.75
+
+
+def test_export_challenger_script_judges_an_early_stopped_bundle(cohort, comparator, tmp_path):
+    for site, d in cohort.groupby("site_source"):
+        d.to_parquet(tmp_path / f"features_{site.replace(' ', '')}.parquet")
+    (tmp_path / "Study_run.json").write_text(json.dumps({"decisions": {}}))
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+    import export_challenger
+
+    out = tmp_path / "v2"
+    assert export_challenger.main(["--private-dir", str(tmp_path), "--run-json", str(tmp_path / "Study_run.json"), "--champion-bundle", str(comparator),
+                                   "--cutoff", CUTOFF, "--n-boot", "50", "--out-dir", str(out)]) == 0
+    ev = json.loads((out / "challenger_evidence.json").read_text())
+    assert ev["challenger_config"] == "early_stopping" and ev["passed"] in (True, False) and ev["provenance_challenger"]["best_iteration"] >= 0
+    assert set(ev["heldout"]) == {"challenger", "champion"} and "person_id" not in json.dumps(ev)
+    assert (out / f"pre_{CUTOFF}").is_dir() and (out / "full").is_dir() and (out / "heldout_scores.parquet").is_file()

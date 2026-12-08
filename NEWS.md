@@ -1,3 +1,10 @@
+# omopduckdb 0.44.0
+
+Champion v2 candidate: early-stopped XGBoost through the registry gate (2026-12-07). Opt-in; no default, model, table or manuscript-text change.
+
+- **`export_study_bundle(config="early_stopping")`**: XGBoost with up to 1,000 trees, learning rate 0.05, depth 6, row and column sub-sampling 0.8 and early stopping (50 rounds) on a validation slice taken by distinct row from the upsampled training sample. The saved booster is cut at the best iteration so the native model predicts like the fitted estimator, and `best_iteration` is recorded in the bundle's provenance. C392 found this setting beats the champion's fixed 300 trees on the temporal hold-out (AUROC 0.716 against 0.713, slope 1.006).
+- **`scripts/export_challenger.py`**: fits that configuration on the stays before the cutoff exactly as the champion's comparator was fitted, also fits it on every stay (the bundle that would be registered), scores the held-out stays with both bundles, runs the registry's promotion gate and writes aggregate evidence JSON plus a private row-level scores file. It registers and promotes nothing.
+
 # omopduckdb 0.43.1
 
 Baseline run fixes after C390 (2026-12-07). Opt-in paths only; no default, model, table or manuscript-text change.
