@@ -1,0 +1,7 @@
+# The paper's reproduction path: runs C370, C371 and C372 (the shallow-models manuscript) used DuckDB 1.5.6 in Python
+# and in R. The package supports DuckDB 1.x and 2.x; to repeat those runs exactly, install with this constraint:
+#   pip install -c constraints/paper-duckdb.txt "omop-duck-db[...]"
+# and take R duckdb 1.5.6 with: Rscript .github/scripts/install_duckdb.R --paper
+# The released image ghcr.io/jkylearmstrong/omop-duck-db:0.37.2 also carries 1.5.6 in both languages.
+# DuckDB 2.x needs Python >= 3.11; on Python 3.10 pip picks 1.5.6 without this file.
+duckdb==1.5.6

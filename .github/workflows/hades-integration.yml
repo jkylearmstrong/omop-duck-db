@@ -28,19 +28,19 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Take R packages from the pre-duckdb-2.0 snapshot
-        # duckdb < 2.0 (DESCRIPTION): CRAN's current duckdb is 2.x, and pak only looks at the first repository that has
-        # a package, so this job's R packages come from a dated snapshot taken before duckdb 2.0 (binaries for this
-        # runner's own Ubuntu release). Same date as .github/scripts/install_pinned_duckdb.R (tests/test_duckdb_pin.py).
+      - name: Take R packages from the dated snapshot (duckdb 2.x)
+        # One dated snapshot for every R package (binaries for this runner's own Ubuntu release), so CI tests one known
+        # duckdb 2.x build; pak only looks at the first repository that has a package. Same date as
+        # .github/scripts/install_duckdb.R (tests/test_duckdb_versions.py).
         shell: bash
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
-            echo "RSPM=https://packagemanager.posit.co/cran/__linux__/$(lsb_release -cs)/2026-10-15" >> "$GITHUB_ENV"
+            echo "RSPM=https://packagemanager.posit.co/cran/__linux__/$(lsb_release -cs)/2026-12-07" >> "$GITHUB_ENV"
           else
-            echo "RSPM=https://packagemanager.posit.co/cran/2026-10-15" >> "$GITHUB_ENV"
+            echo "RSPM=https://packagemanager.posit.co/cran/2026-12-07" >> "$GITHUB_ENV"
           fi
-          # The CRAN entry too: with only RSPM pinned, pak on Windows still could not pick duckdb 1.x.
-          echo "CRAN=https://packagemanager.posit.co/cran/2026-10-15" >> "$GITHUB_ENV"
+          # The CRAN entry too: with only RSPM set, pak on Windows took packages from elsewhere.
+          echo "CRAN=https://packagemanager.posit.co/cran/2026-12-07" >> "$GITHUB_ENV"
 
       - uses: r-lib/actions/setup-r@v2
         with:
@@ -51,8 +51,8 @@ jobs:
           extra-packages: any::testthat, any::CohortGenerator, any::DatabaseConnector, any::SqlRender, any::duckdb
           needs: check
 
-      - name: Check R duckdb is pinned below 2.0
-        run: Rscript .github/scripts/install_pinned_duckdb.R --check
+      - name: Check R duckdb is 2.x
+        run: Rscript .github/scripts/install_duckdb.R --check
 
       - name: Run CohortGenerator on the DuckDB fixture
         run: |

@@ -1,3 +1,15 @@
+# omopduckdb 0.46.0
+
+DuckDB 2.x is the supported default (2026-12-08). No model, table or manuscript-text change on the same data; the shallow-models paper's DuckDB 1.5.6 path stays reproducible and tested.
+
+- **DuckDB 1.x and 2.x both supported**: Python `duckdb>=1.0,<3.0` (was `<2.0`), R `duckdb (>= 1.0.0)` (was `< 2.0.0`). A new install takes 2.x. DuckDB 2.x needs Python 3.11 or newer; on Python 3.10 pip installs 1.5.6.
+- **CI tests 2.x by default** in both languages: every R job takes its packages from the Posit Package Manager snapshot of 2026-12-07 (R duckdb 2.0.1) and checks it got 2.x; Python jobs on 3.11 and 3.12 get duckdb 2.0.1 and check it. The Python 3.10 cells run 1.5.6 in both languages.
+- **The paper's path stays pinned and blocking**: runs C370 to C372 used duckdb 1.5.6 in Python and R. `constraints/paper-duckdb.txt` (`pip install -c constraints/paper-duckdb.txt ...`), `Rscript .github/scripts/install_duckdb.R --paper` (renamed from `install_pinned_duckdb.R`) and the `paper` block of `config/reference_env.json` (`scripts/check_env.py --paper`) record it. The new CI job `paper-duckdb-1x` runs the whole suite on 1.5.6 and blocks a merge (it replaces the non-blocking `python-duckdb-next`). The released image `ghcr.io/jkylearmstrong/omop-duck-db:0.37.2` still carries 1.5.6.
+- **Docker image**: R duckdb 2.x from the 2026-12-07 snapshot, so R and Python in the image are both 2.x. `config/reference_env.json` records duckdb 2.0.1, range `>=1.0,<3.0`.
+- **Typed NULL in reconciliation**: on DuckDB 2.x a bare `NULL` has its own type (an object column in pandas, a `NULL`-typed column in a `CREATE TABLE ... AS`). `cohort_from_index_stays()`'s visit id, when the stays have neither an encounter nor an index-date column, is now `CAST(NULL AS INTEGER)`, which is what 1.x gave.
+- **`OMOP_DUCKDB_THREADS`**: set it (for example to 1) and the study run's per-site extraction uses that many DuckDB threads, which fixes the order of parallel float sums for bit-for-bit comparisons. Unset, nothing changes.
+- **Database files**: DuckDB 2.x reads and writes files made by 1.x and keeps their storage version, so the site databases open unchanged. A *new* file written by 2.x cannot be opened by 1.x; keep R and Python on the same DuckDB line on one machine.
+
 # omopduckdb 0.45.0
 
 More deep challengers for the DGX Spark, and a way to judge OHDSI DeepPatientLevelPrediction on the same gate (2026-12-08). Opt-in; no default, model, table or manuscript-text change. The five existing architectures give the same seeded probabilities as in 0.44.0.
