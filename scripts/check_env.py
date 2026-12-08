@@ -6,7 +6,7 @@ Examples:
     python scripts/check_env.py --policy pinned                    # fail if pinned tools or compatible library ranges fail
     python scripts/check_env.py --policy exact                     # fail if any version differs from reference_env.json
     python scripts/check_env.py --image omopduckdb:ci --policy pinned
-    python scripts/check_env.py --image omopduckdb:dgx --skip-r --dgx --policy compatible
+    python scripts/check_env.py --image omopduckdb:dgx --dgx --policy compatible
     python scripts/check_env.py --paper --policy pinned           # the paper's reproduction environment (duckdb 1.5.6)
 
 Components listed under "optional" in reference_env.json (torch) may be absent: a site environment without the [deep] extra
@@ -189,7 +189,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--policy", choices=("report", "pinned", "compatible", "exact"), default="report",
                    help="Exit policy: 'report' prints diffs and exits 0; 'pinned' enforces exact pinned tools + library ranges; "
                         "'compatible' enforces library ranges + quarto (allows base-image Python on DGX); 'exact' enforces all exact.")
-    p.add_argument("--skip-r", action="store_true", help="Skip R check (for Python-only or DGX containers)")
+    p.add_argument("--skip-r", action="store_true", help="Skip R check (for Python-only environments)")
     p.add_argument("--dgx", action="store_true", help="Compare torch against the reference's 'dgx' block (NGC PyTorch build)")
     p.add_argument("--paper", action="store_true",
                    help="Compare against the reference's 'paper' block: the DuckDB the paper's runs used (1.5.6), held exactly")

@@ -1,5 +1,5 @@
 {
-  "_about": "Checked-in reference environment for omop-duck-db releases and multi-site benchmark studies (0.36.0, M3). Pinned runtimes (python, R, quarto) come from Dockerfile; library versions record the verified study container (ghcr.io/jkylearmstrong/omop-duck-db:0.31.0, confirmed against run C22's Study_Manuscript.bib) against which site and CI environments are compared via scripts/check_env.py. Next release: torch added (CPU wheel 2.15.0 in the Docker image, as installed by the v0.37.3 release build; NGC 25.01 build 2.6.0 in the DGX image); torch is optional, so an environment without the [deep] extra still passes. DuckDB: the package supports 1.x and 2.x; the image moves to 2.x (2.0.1, Python and R) and the paper's 1.5.6 is kept in the paper block (check_env.py --paper).",
+  "_about": "Checked-in reference environment for omop-duck-db releases and multi-site benchmark studies (0.36.0, M3). Pinned runtimes (python, R, quarto) come from Dockerfile; library versions record the verified study container (ghcr.io/jkylearmstrong/omop-duck-db:0.31.0, confirmed against run C22's Study_Manuscript.bib) against which site and CI environments are compared via scripts/check_env.py. Next release: torch added (CPU wheel 2.15.0 in the Docker image, as installed by the v0.37.3 release build; NGC 25.01 build 2.6.0 in the DGX image); torch is optional, so an environment without the [deep] extra still passes. R raised from 4.4.2 to 4.6.1 (newest rocker/r-ver on Ubuntu noble) so OHDSI PatientLevelPrediction / DeepPatientLevelPrediction install; Dockerfile.dgx now carries the same R, so --dgx checks R too. DuckDB: the package supports 1.x and 2.x; the image moves to 2.x (2.0.1, Python and R) and the paper's 1.5.6 is kept in the paper block (check_env.py --paper).",
   "pinned": [
     "python",
     "R",
@@ -13,7 +13,7 @@
     "scikit-learn": "1.9.1",
     "xgboost": "3.4.1",
     "numpy": "2.5.5",
-    "R": "4.4.2",
+    "R": "4.6.1",
     "quarto": "1.10.19",
     "torch": "2.15.0"
   },

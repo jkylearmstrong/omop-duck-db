@@ -1,0 +1,74 @@
+name: DeepPLP image builds (opt-in WITH_DEEPPLP)
+
+# Builds both images with --build-arg WITH_DEEPPLP=true (OHDSI PatientLevelPrediction + DeepPatientLevelPrediction driven from R through
+# reticulate): ./Dockerfile on amd64 (CBE, CPU torch) and Dockerfile.dgx on arm64 with a newer NGC base (DGX Spark; DeepPLP 2.4 needs
+# torch >= 2.7). Checks that R is the pinned version and that DeepPLP loads and imports torch. No GPU and no data.
+# Slow (HADES packages compile from source where no binary exists), so it runs only when the image recipes change, weekly, or by hand.
+
+on:
+  pull_request:
+    paths:
+      - "Dockerfile"
+      - "Dockerfile.dgx"
+      - "scripts/install_deepplp.sh"
+      - "config/reference_env.json"
+      - ".github/workflows/deepplp-build.yml"
+  schedule:
+    - cron: "0 8 * * 1"
+  workflow_dispatch:
+
+jobs:
+  deepplp:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: cbe-amd64
+            runner: ubuntu-latest
+            file: Dockerfile
+            build_args: |
+              WITH_DEEPPLP=true
+          - name: dgx-arm64
+            runner: ubuntu-24.04-arm
+            file: Dockerfile.dgx
+            build_args: |
+              WITH_DEEPPLP=true
+              NGC_TAG=25.10-py3
+    name: deepplp (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free runner disk space (NGC base image and HADES builds)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build ${{ matrix.file }} with DeepPLP
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          push: false
+          load: true
+          tags: omopduckdb:deepplp-ci
+          build-args: ${{ matrix.build_args }}
+          cache-from: type=gha,scope=deepplp-${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=deepplp-${{ matrix.name }},ignore-error=true
+
+      - name: R is the pinned version; DeepPLP loads and reaches torch through reticulate
+        run: |
+          want="$(python3 -c 'import json; print(json.load(open("config/reference_env.json"))["versions"]["R"])')"
+          docker run --rm omopduckdb:deepplp-ci Rscript -e "
+            stopifnot(as.character(getRversion()) == '${want}');
+            suppressMessages({library(omopduckdb); library(DeepPatientLevelPrediction)});
+            torch <- reticulate::import('torch');
+            cat('R', as.character(getRversion()), '| omopduckdb', as.character(packageVersion('omopduckdb')),
+                '| PLP', as.character(packageVersion('PatientLevelPrediction')),
+                '| DeepPLP', as.character(packageVersion('DeepPatientLevelPrediction')),
+                '| duckdb (R)', as.character(packageVersion('duckdb')),
+                '| torch', reticulate::py_to_r(torch[['__version__']]), '\n');
+            stopifnot(packageVersion('duckdb') >= '2.0.0')"
