@@ -7,6 +7,10 @@ score the stays admitted on or after the date, and :func:`omop_etl.registry.chec
 * :func:`load_study_frame`      - the study's pooled analysed frame rebuilt from the private per-site feature files of a run, so a
   challenger sees exactly the rows and columns of the run it is compared with (guarded against the frozen benchmark's hash).
 * :func:`fit_temporal_challenger` - fit on the pre-cutoff stays, score the held-out stays, score the champion bundle on the same rows.
+* :func:`inner_cutoff`          - a date inside the pre-cutoff stays, so hyperparameters are tuned on a later pre-cutoff slice (0.45.0).
+* :func:`export_split_frame`    - the modelling matrix with a split column, for trainers outside the package such as OHDSI
+  DeepPatientLevelPrediction (``scripts/run_deepplp_challenger.R``); :func:`join_external_scores` brings their held-out
+  probabilities back for the gate (0.45.0).
 * :func:`heldout_report`        - AUROC, AUPRC, Brier, calibration slope / intercept, observed / expected and the top-fraction
   sensitivity and PPV, from a vector of probabilities.
 
@@ -24,7 +28,7 @@ import numpy as np
 import pandas as pd
 
 __all__ = ["load_study_frame", "temporal_split_rows", "prevalence_shift", "heldout_report", "blend_probabilities", "fit_temporal_challenger",
-           "ChallengerError"]
+           "inner_cutoff", "export_split_frame", "join_external_scores", "ChallengerError"]
 
 
 class ChallengerError(RuntimeError):
@@ -101,10 +105,11 @@ def blend_probabilities(*probs: Any, weights: Sequence[float] | None = None) -> 
     return (arr * (w / w.sum())[:, None]).sum(axis=0)
 
 
-def fit_temporal_challenger(df: pd.DataFrame, fit_predict: Callable[[np.ndarray, np.ndarray, np.ndarray], np.ndarray], *, cutoff: str,
+def fit_temporal_challenger(df: pd.DataFrame, fit_predict: Callable[[np.ndarray, np.ndarray, np.ndarray], np.ndarray] | None, *, cutoff: str,
                             champion_bundle: str | Path | None = None, benchmark_manifest: Mapping[str, Any] | str | Path | None = None,
                             label_col: str = "readmitted_30d", date_col: str = "admit_date", random_state: int = 42, calibration: str | None = "prevalence",
-                            top_fraction: float = 0.10, name: str = "challenger", row_ids: bool = False) -> dict[str, Any]:
+                            top_fraction: float = 0.10, name: str = "challenger", row_ids: bool = False,
+                            rows: Sequence[int] | np.ndarray | None = None) -> dict[str, Any]:
     """Fit ``fit_predict`` on the stays admitted before ``cutoff`` and score the rest.
 
     Preparation matches :func:`omop_etl.champion.export_study_bundle`: :func:`omop_etl.study_report.prepare_model_matrix`, the 50/50
@@ -114,6 +119,10 @@ def fit_temporal_challenger(df: pd.DataFrame, fit_predict: Callable[[np.ndarray,
     ``row_ids=True`` appends each stay's row number in ``df`` as a last column of the matrices handed to ``fit_predict`` (for networks that
     look up per-stay arrays, :func:`omop_etl.deep_models.make_mlp_fit_predict` with ``arch="seq"``).
     With ``benchmark_manifest`` the modelling matrix must have the benchmark's feature hash, else :class:`ChallengerError`.
+    ``rows`` (0.45.0) restricts the fit and the scoring to those row positions of ``df`` (split at ``cutoff`` among them): with the
+    pre-cutoff rows and an earlier date it tunes on a validation slice that never touches the held-out stays. Row numbers handed to
+    ``fit_predict`` stay positions in the whole ``df``. ``fit_predict=None`` (0.45.0) fits nothing and scores only the champion, for
+    judging probabilities produced elsewhere (for example by OHDSI DeepPatientLevelPrediction).
 
     Returns ``{"scores": row-level DataFrame (ids, site, y, p_challenger[, p_champion]) -- private, "report": {name: heldout_report},
     "provenance": {...aggregate...}}``."""
@@ -129,21 +138,28 @@ def fit_temporal_challenger(df: pd.DataFrame, fit_predict: Callable[[np.ndarray,
             raise ChallengerError(f"the modelling matrix (feature hash {sha[:12]}) is not the benchmark's ({str(bm.get('feature_spec_sha256'))[:12]}).")
         if bm.get("n") is not None and int(bm["n"]) != len(y):
             raise ChallengerError("the frame does not have the benchmark's number of stays.")
-    tr, te = temporal_split_rows(df, cutoff, date_col=date_col)
+    if rows is not None:
+        rows = np.asarray(rows, dtype="int64")
+        tr_l, te_l = temporal_split_rows(df.iloc[rows], cutoff, date_col=date_col)
+        tr, te = rows[tr_l], rows[te_l]
+    else:
+        tr, te = temporal_split_rows(df, cutoff, date_col=date_col)
     ytr, yte = y.iloc[tr].to_numpy().astype(int), y.iloc[te].to_numpy().astype(int)
     keep = balanced_training_indices(ytr, random_state=random_state)
     Atr, Ate = X.iloc[tr].to_numpy("float64"), X.iloc[te].to_numpy("float64")
     if row_ids:
         Atr, Ate = np.hstack([Atr, tr[:, None].astype("float64")]), np.hstack([Ate, te[:, None].astype("float64")])
-    raw = np.asarray(fit_predict(Atr[keep], ytr[keep], Ate), dtype="float64")
     rate, rate_bal = float(ytr.mean()), float(ytr[keep].mean())
-    p_new = prevalence_shift(raw, rate, rate_bal) if calibration == "prevalence" else raw
-
     ids = [c for c in ("person_id", "visit_occurrence_id", "site_anon") if c in df.columns]
-    scores = df.iloc[te][ids].reset_index(drop=True).assign(y=yte, p_challenger=p_new)
-    report = {name: heldout_report(yte, p_new, top_fraction=top_fraction)}
+    scores = df.iloc[te][ids].reset_index(drop=True).assign(y=yte)
+    report: dict[str, Any] = {}
+    if fit_predict is not None:
+        raw = np.asarray(fit_predict(Atr[keep], ytr[keep], Ate), dtype="float64")
+        p_new = prevalence_shift(raw, rate, rate_bal) if calibration == "prevalence" else raw
+        scores["p_challenger"] = p_new
+        report[name] = heldout_report(yte, p_new, top_fraction=top_fraction)
     prov: dict[str, Any] = {"name": name, "cutoff": cutoff, "feature_spec_sha256": sha, "n_features": int(X.shape[1]), "train_rate": round(rate, 6),
-                            "random_state": random_state, "calibration": calibration, "heldout_share": round(len(te) / len(y), 4)}
+                            "random_state": random_state, "calibration": calibration, "heldout_share": round(len(te) / (len(rows) if rows is not None else len(y)), 4)}
     if champion_bundle is not None:
         from omop_etl.model_bundle import load_model_bundle
 
@@ -155,3 +171,81 @@ def fit_temporal_challenger(df: pd.DataFrame, fit_predict: Callable[[np.ndarray,
         scores["p_champion"] = bundle.predict_proba(filled[bundle.feature_names].to_numpy("float64"))
         report["champion"] = heldout_report(yte, scores["p_champion"].to_numpy(), top_fraction=top_fraction)
     return {"scores": scores, "report": report, "provenance": prov}
+
+
+def inner_cutoff(df: pd.DataFrame, cutoff: str, *, val_share: float = 0.15, date_col: str = "admit_date") -> tuple[np.ndarray, str]:
+    """``(pre_cutoff_rows, date)``: the row positions admitted before ``cutoff`` and the admission date that leaves the latest
+    ``val_share`` of them as a tuning slice. Tune on ``fit_temporal_challenger(df, fp, cutoff=date, rows=pre_cutoff_rows)``: the held-out
+    stays are never seen while choosing hyperparameters."""
+    if not 0.0 < val_share < 0.5:
+        raise ValueError("val_share must be in (0, 0.5).")
+    tr, _ = temporal_split_rows(df, cutoff, date_col=date_col)
+    dates = pd.to_datetime(df[date_col]).reset_index(drop=True).iloc[tr]
+    date = pd.Timestamp(dates.quantile(1.0 - val_share)).normalize()
+    return tr, date.strftime("%Y-%m-%d")
+
+
+def export_split_frame(df: pd.DataFrame, cutoff: str, *, n_folds: int = 3, label_col: str = "readmitted_30d", date_col: str = "admit_date",
+                       random_state: int = 42) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """The modelling matrix of :func:`fit_temporal_challenger` ready for an outside trainer (row-level: keep it private).
+
+    Returns ``(frame, meta)``. ``frame`` holds the identifiers, ``y``, ``admit_date``, ``split_index`` (``-1`` for stays admitted on or
+    after ``cutoff``, else a stratified fold ``1..n_folds`` -- the ``index`` of PatientLevelPrediction's ``createExistingSplitSettings``)
+    and the features as ``f0000``, ``f0001``, ...: missing values filled with the pre-cutoff medians and every column standardised with
+    pre-cutoff statistics, plus a 0/1 ``<f>_missing`` column for each feature that has missing values. ``meta`` (aggregate only) maps the
+    column names back to the study's feature names and carries the feature hash."""
+    from sklearn.model_selection import StratifiedKFold
+
+    from omop_etl.study_report import prepare_model_matrix
+
+    X, y = prepare_model_matrix(df, label_col=label_col)
+    tr, te = temporal_split_rows(df, cutoff, date_col=date_col)
+    A = X.to_numpy("float64")
+    pre = A[tr]
+    med = np.nanmedian(pre, axis=0)
+    med = np.where(np.isnan(med), 0.0, med)
+    miss = np.isnan(A)
+    filled = np.where(miss, med, A)
+    mu, sd = filled[tr].mean(axis=0), filled[tr].std(axis=0)
+    sd = np.where(sd < 1e-8, 1.0, sd)
+    Z = (filled - mu) / sd
+    names = {f"f{j:04d}": str(c) for j, c in enumerate(X.columns)}
+    cols: dict[str, Any] = {k: Z[:, j] for j, k in enumerate(names)}
+    for j, k in enumerate(list(names)):
+        if miss[:, j].any():
+            cols[f"{k}_missing"] = miss[:, j].astype("float64")
+            names[f"{k}_missing"] = f"{X.columns[j]} (missing)"
+    split = np.full(len(y), -1, dtype="int64")
+    yv = y.to_numpy().astype(int)
+    for f, (_, va) in enumerate(StratifiedKFold(n_splits=n_folds, shuffle=True, random_state=random_state).split(tr, yv[tr]), start=1):
+        split[tr[va]] = f
+    ids = [c for c in ("person_id", "visit_occurrence_id", "site_anon") if c in df.columns]
+    frame = pd.concat([df[ids].reset_index(drop=True), pd.DataFrame({"y": yv, "admit_date": pd.to_datetime(df[date_col]).reset_index(drop=True),
+                                                                     "split_index": split}), pd.DataFrame(cols)], axis=1)
+    meta = {"cutoff": cutoff, "n_folds": n_folds, "feature_spec_sha256": _feature_sha(X), "n_features": int(X.shape[1]),
+            "columns": names, "heldout_share": round(len(te) / len(y), 4), "random_state": random_state}
+    return frame, meta
+
+
+def join_external_scores(scores: pd.DataFrame, external: pd.DataFrame, *, prob_col: str = "p") -> np.ndarray:
+    """Probabilities from ``external`` (one row per held-out stay, keyed by ``site_anon`` and ``visit_occurrence_id`` where present, else
+    ``person_id``) in the row order of ``scores`` (the frame :func:`fit_temporal_challenger` returns). Every held-out stay must have
+    exactly one probability, else :class:`ChallengerError`."""
+    keys = [c for c in ("site_anon", "visit_occurrence_id") if c in scores.columns and c in external.columns] or \
+        [c for c in ("person_id",) if c in scores.columns and c in external.columns]
+    if not keys:
+        raise ChallengerError("external scores share no key column (site_anon, visit_occurrence_id, person_id) with the held-out stays.")
+    if prob_col not in external.columns:
+        raise ChallengerError(f"external scores have no {prob_col!r} column.")
+    ext, left = external[keys + [prob_col]].copy(), scores[keys].copy()
+    for k in keys:  # ids written by R arrive as doubles: compare as integers where both sides are numeric
+        if pd.api.types.is_numeric_dtype(ext[k]) and pd.api.types.is_numeric_dtype(left[k]):
+            ext[k], left[k] = ext[k].astype("int64"), left[k].astype("int64")
+        else:
+            ext[k], left[k] = ext[k].astype(str), left[k].astype(str)
+    if ext.duplicated(keys).any():
+        raise ChallengerError("external scores have more than one row for a stay.")
+    merged = left.merge(ext, on=keys, how="left", validate="one_to_one")
+    if merged[prob_col].isna().any():
+        raise ChallengerError(f"{int(merged[prob_col].isna().sum())} held-out stays have no external probability.")
+    return merged[prob_col].to_numpy("float64")
