@@ -184,3 +184,104 @@ def test_export_blend_script_register_promote_rollback(cohort, tmp_path, capsys)
     with pytest.raises(SystemExit):
         export_blend.main(["--private-dir", str(tmp_path), "--run-json", str(tmp_path / "Study_run.json"), "--champion-bundle", str(pre_champ),
                            "--tokens", str(toks), "--out-dir", str(out)])  # neither --champion-full nor --skip-full
+
+
+def _rewrite(bundle_dir: Path, edit) -> None:
+    """Edit blend.json with ``edit(blend)`` and re-hash it in the manifest (a well-formed but different bundle)."""
+    bp, mp = bundle_dir / "blend.json", bundle_dir / "manifest.json"
+    blend = json.loads(bp.read_text())
+    edit(blend)
+    bp.write_text(json.dumps(blend))
+    man = json.loads(mp.read_text())
+    man["model_sha256"]["blend.json"] = mb.sha256_file(bp)
+    mp.write_text(json.dumps(man))
+
+
+def test_scorer_in_python_equals_scripted_and_guards(cohort, comparator, seq_fit, tmp_path):
+    X, _ = sr.prepare_model_matrix(cohort)
+    _, te = ch.temporal_split_rows(cohort, CUTOFF)
+    caps = seq_fit["caps"]
+    n = X.shape[1]
+    eager = bb._build_scorer(caps, n)                                    # the same module, not compiled: same numbers
+    path = bb.export_seq_scorer(caps, tmp_path / "s.ts", n_features=n)
+    x = torch.as_tensor(X.iloc[te].fillna(0.0).to_numpy("float64"))
+    t = torch.as_tensor(seq_fit["tok"][te]).long()
+    with torch.no_grad():
+        assert torch.allclose(eager(x, t), torch.jit.load(str(path))(x, t), atol=1e-6)
+        with pytest.raises(ValueError, match="dense features"):
+            eager(x[:, :-1], t)
+    with pytest.raises(bb.BlendBundleError, match="do not fit"):
+        bb._build_scorer([{**caps[0], "state": {**caps[0]["state"], "extra.weight": torch.zeros(1)}}], n)
+    with pytest.raises(bb.BlendBundleError, match="no captured"):
+        bb.export_seq_scorer([], tmp_path / "x.ts", n_features=n)
+    with pytest.raises(bb.BlendBundleError, match="share one token shape"):
+        bb.export_seq_scorer([caps[0], {**caps[1], "config": {**caps[1]["config"], "vocab": 999}}], tmp_path / "x.ts", n_features=n)
+    with pytest.raises(bb.BlendBundleError, match="fitted on"):
+        bb.export_seq_scorer(caps, tmp_path / "x.ts", n_features=n + 1)
+
+
+def test_compose_and_load_guards(cohort, comparator, seq_fit, tmp_path):
+    import shutil
+
+    X, _ = sr.prepare_model_matrix(cohort)
+    scorer = bb.export_seq_scorer(seq_fit["caps"], tmp_path / "s.ts", n_features=X.shape[1])
+    voc = _vocab(tmp_path / "v.json")
+    shape = seq_fit["tok"].shape[1:]
+    kw = dict(weight_champion=0.5, seq_calibration=None, token_shape=shape)
+    blend = bb.compose_blend_bundle(tmp_path / "blend", comparator, scorer, voc, **kw)
+    with pytest.raises(bb.BlendBundleError, match="not a blend"):
+        bb.compose_blend_bundle(tmp_path / "b2", blend, scorer, voc, **kw)
+    two = tmp_path / "two"
+    shutil.copytree(comparator, two)
+    _rewrite(two, lambda b: b["components"].append(dict(b["components"][0])))
+    with pytest.raises(bb.BlendBundleError, match="one XGBoost component"):
+        bb.compose_blend_bundle(tmp_path / "b3", two, scorer, voc, **kw)
+    (tmp_path / "notvoc.json").write_text(json.dumps({"x": 1}))
+    with pytest.raises(bb.BlendBundleError, match="not a concept vocabulary"):
+        bb.compose_blend_bundle(tmp_path / "b4", comparator, scorer, tmp_path / "notvoc.json", **kw)
+
+    def variant(name, edit):
+        d = tmp_path / name
+        shutil.copytree(blend, d)
+        _rewrite(d, edit)
+        return d
+
+    cases = {
+        "kind": (lambda b: b["components"][1].update(kind="deep_residual"), "needs a 'torchscript'"),
+        "voc": (lambda b: b["components"][1].update(vocabulary="other.json"), "vocabulary file"),
+        "shape": (lambda b: b["components"][1].update(token_shape=[4]), "token_shape"),
+    }
+    for name, (edit, msg) in cases.items():
+        with pytest.raises(mb.BundleIntegrityError, match=msg):
+            mb.load_model_bundle(variant(name, edit))
+    d = variant("iso", lambda b: b["components"][0].update(calibration={"method": "isotonic", "x": [0, 1], "y": [0, 1]}))
+    filled = X.head(5).fillna(0.0).to_numpy("float64")
+    with pytest.raises(mb.BundleIntegrityError, match="only 'platt'"):
+        mb.load_model_bundle(d).predict_proba(filled, X_seq=seq_fit["tok"][:5])
+    for bad in ("../x.json", "gone.json"):
+        d = tmp_path / f"listed_{bad.strip('./')}"
+        shutil.copytree(blend, d)
+        man = json.loads((d / "manifest.json").read_text())
+        man["model_sha256"][bad] = "0" * 64
+        (d / "manifest.json").write_text(json.dumps(man))
+        with pytest.raises(mb.BundleIntegrityError, match="plain file name|missing"):
+            mb.load_model_bundle(d)
+
+
+def test_bundle_stay_tokens_uses_the_bundle_vocabulary(cohort, comparator, seq_fit, tmp_path):
+    from _bf_fixture import make_db
+    from omop_etl import define_study_cohort, export_concept_vocabulary, extract_benchmark_features, extract_intra_stay_tokens
+
+    con = make_db()
+    define_study_cohort(con, materialise=True, table_name="cohort_t", min_age=18, washin_days=0, min_los_days=0, followup_days=30,
+                        require_verified_followup=False)
+    feats = extract_benchmark_features(con, "cohort_t")
+    ref = extract_intra_stay_tokens(con, feats, max_days=4, max_tokens_per_day=5)
+    voc = tmp_path / "db_vocab.json"
+    export_concept_vocabulary(ref["tokenizer"], voc, name="intra_stay")
+    X, _ = sr.prepare_model_matrix(cohort)
+    scorer = bb.export_seq_scorer(seq_fit["caps"], tmp_path / "s.ts", n_features=X.shape[1])
+    b = bb.compose_blend_bundle(tmp_path / "blend", comparator, scorer, voc, weight_champion=0.5, seq_calibration=None, token_shape=(4, 5))
+    got = bb.bundle_stay_tokens(con, feats, b)
+    assert got.shape == (len(feats), 4, 5)
+    np.testing.assert_array_equal(got, ref["intra_tensor"])

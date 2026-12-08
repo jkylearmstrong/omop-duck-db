@@ -163,9 +163,7 @@ def compose_blend_bundle(out_dir: str | Path, champion_bundle: str | Path, seq_s
         raise BlendBundleError("weight_champion must be strictly between 0 and 1.")
     champ = load_model_bundle(champion_bundle)
     if len(champ.components) != 1 or champ.components[0].kind != "xgboost_json":
-        raise BlendBundleError("the champion bundle must hold one XGBoost component.")
-    if champ.needs_tokens:
-        raise BlendBundleError("the champion bundle is already a stay-token blend.")
+        raise BlendBundleError("the champion bundle must hold one XGBoost component (not a blend).")
     voc = json.loads(Path(vocabulary).read_text(encoding="utf-8"))
     if voc.get("format") is None or "tokens" not in voc:
         raise BlendBundleError(f"{Path(vocabulary).name} is not a concept vocabulary manifest.")

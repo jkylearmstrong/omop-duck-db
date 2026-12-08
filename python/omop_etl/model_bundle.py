@@ -144,7 +144,7 @@ class _Component:
     def _predict_dense_tokens(self, X: np.ndarray, X_seq: np.ndarray | None) -> np.ndarray:
         try:
             import torch
-        except ImportError as exc:
+        except ImportError as exc:  # pragma: no cover - torch is installed wherever a token bundle is built
             raise ImportError("torch is required for stay-token components: pip install 'omop-duck-db[deep]'") from exc
         if X_seq is None:
             raise ValueError(f"component {self.name!r} needs the stays' intra-stay tokens (X_seq): see omop_etl.blend_bundle.bundle_stay_tokens.")
