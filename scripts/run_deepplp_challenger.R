@@ -13,7 +13,9 @@
 #   python scripts/run_challenger.py ... --archs --external deepplp_resnet=run_D04_private/deepplp/resnet_heldout.parquet
 #
 # Needs: PatientLevelPrediction (>= 6.4, createExistingSplitSettings), DeepPatientLevelPrediction (>= 2.4), FeatureExtraction, Andromeda,
-# duckdb, jsonlite; Python with torch (>= 2.7 for DeepPLP 2.4) and polars for reticulate (RETICULATE_PYTHON). Dockerfile.deepplp builds it.
+# duckdb, jsonlite; Python with torch (>= 2.7 for DeepPLP 2.4) and polars for reticulate (RETICULATE_PYTHON). On the DGX Spark build the dgx image
+# with DeepPLP: docker build -f Dockerfile.dgx --build-arg NGC_TAG=25.10-py3 --build-arg WITH_DEEPPLP=true -t omop-duck-db:dgx-deepplp .
+# (on CBE: docker build --build-arg WITH_DEEPPLP=true -t omop-duck-db:deepplp .), then run this script in it with the clone mounted.
 # Python torch must be imported before duckdb and HADES load their native libraries (see scripts/ohdsi_parity_deepplp.R).
 invisible(reticulate::import("torch"))
 suppressMessages({library(PatientLevelPrediction); library(DeepPatientLevelPrediction); library(Andromeda)})
