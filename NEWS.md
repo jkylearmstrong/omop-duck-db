@@ -1,3 +1,9 @@
+# omopduckdb 0.46.1
+
+Fix found by C460, the DuckDB 2.x check on real data (2026-12-08). No model, table or manuscript-text change.
+
+- **`reproduce_study.py --sites <one site> --labels <file>`** read the labels file. Before, with one site, a single `--labels` value was always taken as that site's label text, so a JSON mapping file's path went into the site-label column (and the run's privacy check then failed). A JSON file, `random` or `ordered` is now passed through as with several sites; any other single value is still that site's label.
+
 # omopduckdb (development version)
 
 - **`Dockerfile.deepplp` removed.** DeepPLP now comes from the main images (0.46.0, `WITH_DEEPPLP`): `docker build -f Dockerfile.dgx --build-arg NGC_TAG=25.10-py3 --build-arg WITH_DEEPPLP=true` on the DGX Spark, or `docker build --build-arg WITH_DEEPPLP=true` on x86. `scripts/run_deepplp_challenger.R` says so in its header.
