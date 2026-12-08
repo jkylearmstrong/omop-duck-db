@@ -88,8 +88,11 @@ ENV R_LIBS=/rlib
 RUN . /etc/os-release && arch="$(dpkg --print-architecture)" && ubuntu="ubuntu-$(echo "${VERSION_ID}" | tr -d .)" \
     && apt-get update \
     && curl -fsSLo /tmp/r.deb "https://cdn.posit.co/r/${ubuntu}/pkgs/r-${R_VERSION}_1_${arch}.deb" \
-    && apt-get install -y --no-install-recommends /tmp/r.deb gfortran libicu-dev libcurl4-openssl-dev libssl-dev libxml2-dev \
+    && apt-get install -y --no-install-recommends /tmp/r.deb libblas3 liblapack3 gfortran libicu-dev libcurl4-openssl-dev libssl-dev libxml2-dev \
     && rm -rf /tmp/r.deb /var/lib/apt/lists/* \
+    && triplet="$(uname -m)-linux-gnu" \
+    && printf '\n# NGC image: the system libblas.so.3 is not a standalone BLAS (R fails with "undefined symbol: gotoblas"), so R alone uses the\n# reference BLAS/LAPACK from libblas3 / liblapack3. Python and torch keep their own.\nLD_LIBRARY_PATH="/usr/lib/%s/blas:/usr/lib/%s/lapack:${LD_LIBRARY_PATH}"\nexport LD_LIBRARY_PATH\n' \
+         "${triplet}" "${triplet}" >> "/opt/R/${R_VERSION}/lib/R/etc/ldpaths" \
     && ln -sf "/opt/R/${R_VERSION}/bin/R" /usr/local/bin/R && ln -sf "/opt/R/${R_VERSION}/bin/Rscript" /usr/local/bin/Rscript \
     && printf 'local({\n  r <- getOption("repos"); r["CRAN"] <- "https://packagemanager.posit.co/cran/__linux__/%s/%s"; options(repos = r)\n  options(HTTPUserAgent = sprintf("R/%%s R (%%s)", getRversion(), paste(getRversion(), R.version["platform"], R.version["arch"], R.version["os"])))\n})\n' \
          "${VERSION_CODENAME}" "${CRAN_SNAPSHOT}" >> "/opt/R/${R_VERSION}/lib/R/etc/Rprofile.site" \
