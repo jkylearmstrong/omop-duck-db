@@ -239,6 +239,9 @@ def join_external_scores(scores: pd.DataFrame, external: pd.DataFrame, *, prob_c
         raise ChallengerError(f"external scores have no {prob_col!r} column.")
     ext, left = external[keys + [prob_col]].copy(), scores[keys].copy()
     for k in keys:  # ids written by R arrive as doubles: compare as integers where both sides are numeric
+        if pd.api.types.is_float_dtype(ext[k]) and (ext[k].abs() > 2 ** 53).any():
+            raise ChallengerError(f"external {k!r} is floating point with values above 2^53, so ids have lost digits; write ids as "
+                                  "integers or text (scripts/run_deepplp_challenger.R writes them as text).")
         if pd.api.types.is_numeric_dtype(ext[k]) and pd.api.types.is_numeric_dtype(left[k]):
             ext[k], left[k] = ext[k].astype("int64"), left[k].astype("int64")
         else:
