@@ -23,7 +23,7 @@ from typing import Any, Callable, Mapping, Sequence
 import numpy as np
 import pandas as pd
 
-__all__ = ["device_report", "make_mlp_fit_predict", "deep_oof_predictions", "deep_study_tables"]
+__all__ = ["ARCHS", "device_report", "make_mlp_fit_predict", "deep_oof_predictions", "deep_study_tables"]
 
 
 def _torch():
@@ -73,12 +73,43 @@ def _validation_split(x: np.ndarray, val_fraction: float, rng: np.random.Generat
     return np.flatnonzero(is_val), np.flatnonzero(~is_val)
 
 
+ARCHS = ("mlp", "resnet", "seq", "sard", "ft", "tabm", "fused")
+
+
+def _teacher_probs(dense: np.ndarray, rows: np.ndarray | None, arrays: Sequence[np.ndarray], y: np.ndarray, fit_rows: np.ndarray, c: float,
+                   random_state: int) -> np.ndarray:
+    """Probabilities of a logistic-regression teacher for every row of ``dense`` (SARD's reverse distillation, Kodialam et al. 2021).
+
+    The teacher sees the standardised dense features and, for each integer array in ``arrays`` (indexed by ``rows``), a multi-hot bag of
+    the concept tokens of the stay (pad and special ids 0-3 left out). It is fitted on ``fit_rows`` only (the training slice, never the
+    early-stopping slice), with L2 strength ``1 / c``."""
+    from scipy import sparse
+    from sklearn.linear_model import LogisticRegression
+
+    blocks = [sparse.csr_matrix(dense)]
+    for arr in arrays:
+        flat = np.asarray(arr)[rows.astype("int64")].reshape(len(rows), -1).astype("int64")
+        r_idx = np.repeat(np.arange(len(rows)), flat.shape[1])
+        keep = flat.ravel() > 3
+        m = sparse.csr_matrix((np.ones(int(keep.sum())), (r_idx[keep], flat.ravel()[keep])), shape=(len(rows), int(np.asarray(arr).max()) + 1))
+        m.data[:] = 1.0
+        m.sum_duplicates()
+        m.data = np.minimum(m.data, 1.0)
+        blocks.append(m)
+    Z = sparse.hstack(blocks).tocsr()
+    lr = LogisticRegression(C=c, max_iter=300, random_state=random_state)
+    lr.fit(Z[fit_rows], y[fit_rows])
+    return lr.predict_proba(Z)[:, 1].astype("float32")
+
+
 def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float = 0.2, epochs: int = 40, batch_size: int = 256, lr: float = 2e-3,
                          weight_decay: float = 1e-4, patience: int = 5, val_fraction: float = 0.1, device: str = "auto", random_state: int = 42,
                          num_threads: int | None = None, arch: str = "mlp", blocks: int = 2, width: int = 128,
                          expansion: int = 2, tokens: np.ndarray | None = None, d_token: int = 32,
                          d_model: int = 64, visit_days: np.ndarray | None = None, n_layers: int = 2, n_heads: int = 2,
-                         npools: int = 4) -> Callable[[np.ndarray, np.ndarray, np.ndarray], np.ndarray]:
+                         npools: int = 4, k: int = 8, history: np.ndarray | None = None, history_days: np.ndarray | None = None,
+                         distill: float = 0.0, distill_epochs: int = 0, teacher_c: float = 0.1, pretrain_epochs: int = 0,
+                         mask_rate: float = 0.15) -> Callable[[np.ndarray, np.ndarray, np.ndarray], np.ndarray]:
     """A ``fit_predict(x_train, y_train, x_test)`` for a multilayer perceptron (``hidden`` widths, ReLU, dropout, Adam, binary cross entropy).
 
     Inside each call: columns that are NaN throughout the training rows are dropped, remaining NaN are filled with training medians, features
@@ -106,13 +137,48 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
     ``arch="ft"`` (0.43.0) is the FT-Transformer of Gorishniy et al. (2021), the transformer estimator of OHDSI's DeepPatientLevelPrediction: every
     standardised feature becomes a token (the value times a learned vector plus a learned bias, ``d_token`` wide), a learned CLS token is
     prepended, ``n_layers`` pre-norm transformer layers with ``n_heads`` heads follow, and the output layer reads the CLS token. Tabular only,
-    like the MLP and ResNet; the dense features are the 96 study features."""
-    if arch not in ("mlp", "resnet", "seq", "sard", "ft"):
-        raise ValueError("arch must be 'mlp', 'resnet', 'seq', 'sard' or 'ft'.")
+    like the MLP and ResNet; the dense features are the 96 study features.
+
+    ``arch="tabm"`` (0.45.0) is TabM-mini (Gorishniy et al. 2025): ``k`` MLPs that share the ``hidden`` layers and differ by a per-member
+    multiplicative adapter on the input (initialised to random signs) and their own output layer. The members train together on the mean of
+    their losses; the prediction is the mean of their probabilities (an ensemble in one network). Tabular only.
+
+    ``arch="fused"`` (0.45.0) joins the dense MLP, the stay encoder of ``seq`` (``tokens``) and the prior-visit encoder of ``sard``
+    (``history``, ``history_days``) in one network; either sequence may be left out. With ``history`` it sees visits before admission, so
+    it is reported with deep arm C, apart from the index-stay-only arms.
+
+    Options for any architecture (0.45.0), defaults off:
+
+    * ``distill`` / ``distill_epochs`` - SARD's reverse distillation: a logistic-regression teacher (dense features plus a multi-hot bag of
+      every token array the network sees, L2 strength ``1 / teacher_c``) is fitted on the training slice; the network first trains
+      ``distill_epochs`` epochs to reproduce the teacher's probabilities, then trains on ``(1 - distill) * BCE(label) + distill *
+      BCE(teacher)``. Early stopping watches the label loss of the second stage only.
+    * ``pretrain_epochs`` (``seq`` and ``fused`` with ``tokens``) - self-supervised pretraining of the stay encoder before supervised
+      training: ``mask_rate`` of the stay tokens are replaced by a mask token and predicted from the GRU state of their day. Only the
+      training rows' tokens are used (no held-out stay is seen)."""
+    if arch not in ARCHS:
+        raise ValueError("arch must be one of " + ", ".join(repr(a) for a in ARCHS) + ".")
     if arch in ("seq", "sard") and (tokens is None or np.asarray(tokens).ndim != 3):
         raise ValueError(f"arch='{arch}' needs tokens, a 3-d integer array.")
     if arch == "sard" and (visit_days is None or np.asarray(visit_days).shape != np.asarray(tokens).shape[:2]):
         raise ValueError("arch='sard' needs visit_days with shape (N, visits).")
+    if arch == "fused":
+        if tokens is None and history is None:
+            raise ValueError("arch='fused' needs tokens, history or both.")
+        if tokens is not None and np.asarray(tokens).ndim != 3:
+            raise ValueError("arch='fused' needs tokens as a 3-d integer array.")
+        if history is not None and (np.asarray(history).ndim != 3 or history_days is None
+                                    or np.asarray(history_days).shape != np.asarray(history).shape[:2]):
+            raise ValueError("arch='fused' needs history as a 3-d integer array and history_days with shape (N, visits).")
+    if pretrain_epochs and not (arch == "seq" or (arch == "fused" and tokens is not None)):
+        raise ValueError("pretrain_epochs needs arch='seq' or arch='fused' with tokens.")
+    if not 0.0 <= float(distill) < 1.0:
+        raise ValueError("distill must be in [0, 1).")
+    if arch == "tabm" and int(k) < 1:
+        raise ValueError("k must be at least 1.")
+    row_arch = arch in ("seq", "sard", "fused")
+    seq_arr = tokens if arch in ("seq", "fused") else None
+    hist_arr, hist_days = (tokens, visit_days) if arch == "sard" else ((history, history_days) if arch == "fused" else (None, None))
     torch = _torch()
     nn = torch.nn
 
@@ -124,39 +190,39 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
         def forward(self, x):
             return x + self.f(x)
 
-    class _SeqNet(nn.Module):
-        """Dense MLP + GRU over per-day token averages; the last input column indexes the stay's token array."""
+    class _SeqEnc(nn.Module):
+        """Per-day token averages + day embedding, GRU over days, mean over days that have tokens."""
 
-        def __init__(self, n_dense: int):
+        def __init__(self, arr: np.ndarray, with_mask: bool):
             super().__init__()
-            tok = torch.from_numpy(np.ascontiguousarray(tokens, dtype="int32"))
+            tok = torch.from_numpy(np.ascontiguousarray(arr, dtype="int32"))
             self.register_buffer("tok", tok)
-            self.emb = nn.Embedding(int(tok.max()) + 1, int(d_token), padding_idx=3)
+            self.vocab = int(tok.max()) + 1
+            self.mask_id = self.vocab if with_mask else None
+            self.emb = nn.Embedding(self.vocab + (1 if with_mask else 0), int(d_token), padding_idx=3)
             self.day = nn.Embedding(tok.shape[1], int(d_token))
             self.gru = nn.GRU(int(d_token), int(d_model), batch_first=True)
-            h = int(hidden[0]) if len(hidden) else 128
-            self.dense = nn.Sequential(nn.Linear(n_dense, h), nn.ReLU(), nn.Dropout(dropout))
-            self.head = nn.Sequential(nn.Linear(h + int(d_model), h), nn.ReLU(), nn.Dropout(dropout), nn.Linear(h, 1))
-            self.n_dense = n_dense
+            self.out_dim = int(d_model)
 
-        def forward(self, x):
-            dense, rows = x[:, :self.n_dense], x[:, self.n_dense].long()
-            t = self.tok[rows].long()                                    # (B, days, tokens)
+        def states(self, t):
             m = t != 3
             e = (self.emb(t) * m.unsqueeze(-1)).sum(2) / m.sum(2).clamp(min=1).unsqueeze(-1) + self.day.weight[None]
             out, _ = self.gru(e)
+            return out, m
+
+        def forward(self, rows):
+            out, m = self.states(self.tok[rows].long())                  # (B, days, d_model)
             valid = m.any(2).unsqueeze(-1).to(out.dtype)
-            pooled = (out * valid).sum(1) / valid.sum(1).clamp(min=1)
-            return self.head(torch.cat([self.dense(dense), pooled], dim=1))
+            return (out * valid).sum(1) / valid.sum(1).clamp(min=1)
 
-    class _SardNet(nn.Module):
-        """Dense MLP + visit transformer over prior-visit concept sums; the last input column indexes the stay's history."""
+    class _HistEnc(nn.Module):
+        """Visit = sum of concept embeddings + age embedding; transformer over visits; ``npools`` learned poolings."""
 
-        def __init__(self, n_dense: int):
+        def __init__(self, arr: np.ndarray, vdays: np.ndarray):
             super().__init__()
-            tok = torch.from_numpy(np.ascontiguousarray(tokens, dtype="int32"))
+            tok = torch.from_numpy(np.ascontiguousarray(arr, dtype="int32"))
             self.register_buffer("tok", tok)
-            self.register_buffer("age", torch.from_numpy(np.minimum(np.ascontiguousarray(visit_days, dtype="int64") // 15, 40)))
+            self.register_buffer("age", torch.from_numpy(np.minimum(np.ascontiguousarray(vdays, dtype="int64") // 15, 40)))
             d = int(d_model)
             self.emb = nn.Embedding(int(tok.max()) + 1, d, padding_idx=3)
             self.age_emb = nn.Embedding(41, d)
@@ -164,13 +230,9 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
             layer = nn.TransformerEncoderLayer(d, int(n_heads), dim_feedforward=2 * d, dropout=dropout, batch_first=True)
             self.enc = nn.TransformerEncoder(layer, int(n_layers), enable_nested_tensor=False)
             self.pool = nn.Linear(d, int(npools))
-            h = int(hidden[0]) if len(hidden) else 128
-            self.dense = nn.Sequential(nn.Linear(n_dense, h), nn.ReLU(), nn.Dropout(dropout))
-            self.head = nn.Sequential(nn.Linear(h + d * int(npools), h), nn.ReLU(), nn.Dropout(dropout), nn.Linear(h, 1))
-            self.n_dense = n_dense
+            self.out_dim = d * int(npools)
 
-        def forward(self, x):
-            dense, rows = x[:, :self.n_dense], x[:, self.n_dense].long()
+        def forward(self, rows):
             t = self.tok[rows].long()                                    # (B, visits, concepts)
             m = t != 3
             valid = m.any(2)                                             # (B, visits)
@@ -179,8 +241,30 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
             pad[:, 0] = False                                            # a stay with no history keeps one (zeroed) slot, no NaN
             z = self.enc(v, src_key_padding_mask=pad)
             w = self.pool(z).masked_fill(~valid.unsqueeze(-1), -1e4).softmax(dim=1)   # (B, visits, npools)
-            pooled = torch.einsum("bvp,bvd->bpd", w, z).flatten(1) * valid.any(1, keepdim=True).to(z.dtype)
-            return self.head(torch.cat([self.dense(dense), pooled], dim=1))
+            return torch.einsum("bvp,bvd->bpd", w, z).flatten(1) * valid.any(1, keepdim=True).to(z.dtype)
+
+    class _RowNet(nn.Module):
+        """Dense MLP joined with sequence encoders that look up the stay by the last input column (``seq``, ``sard``, ``fused``)."""
+
+        def __init__(self, n_dense: int):
+            super().__init__()
+            if seq_arr is not None:
+                self.seq = _SeqEnc(seq_arr, with_mask=bool(pretrain_epochs))
+            if hist_arr is not None:
+                self.hist = _HistEnc(hist_arr, hist_days)
+            enc_dim = sum(e.out_dim for e in self._encoders())
+            h = int(hidden[0]) if len(hidden) else 128
+            self.dense = nn.Sequential(nn.Linear(n_dense, h), nn.ReLU(), nn.Dropout(dropout))
+            self.head = nn.Sequential(nn.Linear(h + enc_dim, h), nn.ReLU(), nn.Dropout(dropout), nn.Linear(h, 1))
+            self.n_dense = n_dense
+
+        def _encoders(self):
+            return [e for e in (getattr(self, "seq", None), getattr(self, "hist", None)) if e is not None]
+
+        def forward(self, x):
+            dense, rows = x[:, :self.n_dense], x[:, self.n_dense].long()
+            enc = [e(rows) for e in self._encoders()]                   # encoders first: keeps the dropout draws of 0.40/0.41 seeded runs
+            return self.head(torch.cat([self.dense(dense), *enc], dim=1))
 
     class _FTNet(nn.Module):
         """FT-Transformer: per-feature affine tokens, CLS token, pre-norm transformer, head on CLS."""
@@ -201,13 +285,33 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
             z = self.enc(torch.cat([self.cls.expand(len(x), -1, -1), t], dim=1))
             return self.out(z[:, 0])
 
+    class _TabM(nn.Module):
+        """TabM-mini: k members share the MLP body; each has a sign-initialised input adapter and its own output layer."""
+
+        def __init__(self, n_in: int):
+            super().__init__()
+            kk = int(k)
+            self.r = nn.Parameter(torch.randint(0, 2, (kk, n_in)).float() * 2 - 1)
+            layers: list[Any] = []
+            w = n_in
+            for h in hidden:
+                layers += [nn.Linear(w, int(h)), nn.ReLU(), nn.Dropout(dropout)]
+                w = int(h)
+            self.body = nn.Sequential(*layers)
+            self.w_out = nn.Parameter(torch.randn(kk, w) * w ** -0.5)
+            self.b_out = nn.Parameter(torch.zeros(kk))
+
+        def forward(self, x):
+            z = self.body(x.unsqueeze(1) * self.r[None])                 # (B, k, width)
+            return (z * self.w_out[None]).sum(-1) + self.b_out[None]     # (B, k) logits, one per member
+
     def _build(n_in: int):
         if arch == "ft":
             return _FTNet(n_in)
-        if arch == "sard":
-            return _SardNet(n_in - 1)
-        if arch == "seq":
-            return _SeqNet(n_in - 1)
+        if arch == "tabm":
+            return _TabM(n_in)
+        if row_arch:
+            return _RowNet(n_in - 1)
         if arch == "resnet":
             return nn.Sequential(nn.Linear(n_in, int(width)), *[_Block(int(width), int(expansion), dropout) for _ in range(int(blocks))],
                                  nn.BatchNorm1d(int(width)), nn.ReLU(), nn.Linear(int(width), 1))
@@ -218,6 +322,38 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
             w = int(h)
         return nn.Sequential(*layers, nn.Linear(w, 1))
 
+    def _pretrain(enc, rows_np: np.ndarray, dev, gen) -> None:
+        """Masked-token pretraining of the stay encoder on the given stays (unique rows)."""
+        proj = nn.Linear(enc.out_dim, enc.vocab).to(dev)
+        opt = torch.optim.Adam(list(enc.parameters()) + list(proj.parameters()), lr=lr)
+        ce = nn.CrossEntropyLoss()
+        rows_all = torch.from_numpy(np.unique(rows_np.astype("int64")))
+        for _ in range(int(pretrain_epochs)):
+            enc.train()
+            perm = rows_all[torch.randperm(len(rows_all), generator=gen)]
+            for i in range(0, len(perm), batch_size):
+                rows = perm[i:i + batch_size].to(dev)
+                t = enc.tok[rows].long()
+                sel = (torch.rand(t.shape, generator=gen) < float(mask_rate)).to(dev) & (t != 3)
+                if not bool(sel.any()):
+                    continue
+                h, _ = enc.states(t.masked_fill(sel, enc.mask_id))
+                b_idx, d_idx, _ = sel.nonzero(as_tuple=True)
+                opt.zero_grad()
+                ce(proj(h[b_idx, d_idx]), t[sel]).backward()
+                opt.step()
+
+    def _logits(net, x):
+        o = net(x)
+        return o.squeeze(1) if o.shape[1] == 1 else o
+
+    def _bce(loss_fn, o, t):
+        return loss_fn(o, t.unsqueeze(1).expand_as(o)) if o.dim() == 2 else loss_fn(o, t)
+
+    def _prob(o):
+        p = torch.sigmoid(o)
+        return p.mean(1) if p.dim() == 2 else p
+
     def fit_predict(xtr: np.ndarray, ytr: np.ndarray, xte: np.ndarray) -> np.ndarray:
         if num_threads:
             torch.set_num_threads(int(num_threads))
@@ -225,7 +361,7 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
         xtr, xte = np.asarray(xtr, dtype="float64"), np.asarray(xte, dtype="float64")
         ytr = np.asarray(ytr, dtype="float32")
         row_tr = row_te = None
-        if arch in ("seq", "sard"):  # the last column is the row number into ``tokens``: kept out of imputation and scaling
+        if row_arch:  # the last column is the row number into the token arrays: kept out of imputation and scaling
             (xtr, row_tr), (xte, row_te) = (xtr[:, :-1], xtr[:, -1:]), (xte[:, :-1], xte[:, -1:])
         keep = ~np.all(np.isnan(xtr), axis=0)
         xtr, xte = xtr[:, keep], xte[:, keep]
@@ -234,34 +370,55 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
         mu, sd = xtr.mean(axis=0), xtr.std(axis=0)
         sd = np.where(sd < 1e-8, 1.0, sd)
         xtr, xte = ((xtr - mu) / sd).astype("float32"), ((xte - mu) / sd).astype("float32")
-        if arch in ("seq", "sard"):
+        if row_arch:
             xtr, xte = np.hstack([xtr, row_tr.astype("float32")]), np.hstack([xte, row_te.astype("float32")])
         rng = np.random.default_rng(random_state)
         va, tr = _validation_split(xtr, val_fraction, rng)
         n_val = len(va)
+        teacher = None
+        if distill > 0 or distill_epochs > 0:
+            dense = xtr[:, :-1] if row_arch else xtr
+            arrays = [a for a in (seq_arr, hist_arr) if a is not None]
+            teacher = _teacher_probs(dense, row_tr[:, 0] if row_arch else None, arrays if row_arch else [], ytr.astype(int), tr, teacher_c,
+                                     random_state)
         torch.manual_seed(random_state)
         net = _build(xtr.shape[1]).to(dev)
+        gen = torch.Generator().manual_seed(random_state)
+        if pretrain_epochs:
+            _pretrain(net.seq, row_tr[tr, 0], dev, gen)
         opt = torch.optim.Adam(net.parameters(), lr=lr, weight_decay=weight_decay)
         loss_fn = nn.BCEWithLogitsLoss()
         Xt, Yt = torch.from_numpy(xtr[tr]).to(dev), torch.from_numpy(ytr[tr]).to(dev)
+        Tt = torch.from_numpy(teacher[tr]).to(dev) if teacher is not None else None
         Xv, Yv = (torch.from_numpy(xtr[va]).to(dev), torch.from_numpy(ytr[va]).to(dev)) if n_val else (None, None)
         best, best_state, bad = np.inf, None, 0
-        gen = torch.Generator().manual_seed(random_state)
-        for _ in range(int(epochs)):
+        for ep in range(int(distill_epochs) + int(epochs)):
+            stage1 = ep < int(distill_epochs)
             net.train()
             perm = torch.randperm(len(Xt), generator=gen)
             for i in range(0, len(perm), batch_size):
                 b = perm[i:i + batch_size].to(dev)
                 opt.zero_grad()
-                loss_fn(net(Xt[b]).squeeze(1), Yt[b]).backward()
+                o = _logits(net, Xt[b])
+                if Tt is not None and stage1:
+                    loss = _bce(loss_fn, o, Tt[b])
+                elif Tt is not None and distill > 0:
+                    loss = (1 - distill) * _bce(loss_fn, o, Yt[b]) + distill * _bce(loss_fn, o, Tt[b])
+                else:
+                    loss = _bce(loss_fn, o, Yt[b])
+                loss.backward()
                 opt.step()
-            if Xv is not None:
+            if Xv is not None and not stage1:
                 net.eval()
                 with torch.no_grad():
-                    v = float(loss_fn(net(Xv).squeeze(1), Yv))
+                    if arch == "tabm":
+                        pv = torch.cat([_prob(_logits(net, Xv[j:j + 8192])) for j in range(0, len(Xv), 8192)]).clamp(1e-7, 1 - 1e-7)
+                        v = float(nn.functional.binary_cross_entropy(pv, Yv))
+                    else:
+                        v = float(loss_fn(_logits(net, Xv), Yv))
                 if v < best - 1e-5:
                     best, bad = v, 0
-                    best_state = {k: t.detach().clone() for k, t in net.state_dict().items()}
+                    best_state = {kk: t.detach().clone() for kk, t in net.state_dict().items()}
                 else:
                     bad += 1
                     if bad >= patience:
@@ -272,7 +429,7 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
         out = []
         with torch.no_grad():
             for i in range(0, len(xte), 8192):
-                out.append(torch.sigmoid(net(torch.from_numpy(xte[i:i + 8192]).to(dev)).squeeze(1)).cpu().numpy())
+                out.append(_prob(_logits(net, torch.from_numpy(xte[i:i + 8192]).to(dev))).cpu().numpy())
         return np.concatenate(out).astype("float64") if out else np.zeros(0)
 
     fit_predict.__name__ = arch
