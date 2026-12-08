@@ -167,7 +167,7 @@ def test_export_blend_script_register_promote_rollback(cohort, tmp_path, capsys)
     assert "blend weight: champion" in text and "promotion gate:" in text and "nothing registered" in text
     ev = json.loads((out / "blend_evidence.json").read_text())
     assert 0 < ev["blend_weight"]["weight_champion"] < 1 and ev["blend_weight"]["tuning_date"] < CUTOFF
-    assert ev["seq_params"]["d_token"] == 8 and ev["pre_check"]["max_abs_diff"] < 1e-4 and ev["full"]["check"]["ok"]
+    assert ev["seq_params"]["d_token"] == 8 and ev["pre_check"]["max_abs_diff_same_device"] < 1e-5 and ev["pre_check"]["max_abs_diff_cpu_bundle"] < 1e-4 and ev["full"]["check"]["ok"]
     assert ev["heldout"]["blend_bundle"]["auroc"] > ev["heldout"]["champion"]["auroc"]
     full = mb.load_model_bundle(out / "full")
     assert full.needs_tokens and {t["name"] for t in full.risk_tiers} == {"low", "moderate", "high"}

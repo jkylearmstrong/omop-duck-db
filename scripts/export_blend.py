@@ -70,7 +70,10 @@ def main(argv=None) -> int:
     p.add_argument("--device", default="auto"); p.add_argument("--num-threads", type=int)
     p.add_argument("--name", default="readmission-30d"); p.add_argument("--version", default="2")
     p.add_argument("--subgroup-col", action="append", default=[]); p.add_argument("--criteria"); p.add_argument("--n-boot", type=int, default=1000)
-    p.add_argument("--check-tol", type=float, default=1e-4, help="bundle vs in-memory probabilities (GPU-trained, CPU-scored)")
+    p.add_argument("--check-tol", type=float, default=1e-5,
+                   help="exported sequence scorer vs the in-memory networks, both on --device (same arithmetic: tight)")
+    p.add_argument("--cross-device-tol", type=float, default=2e-3,
+                   help="CPU-scored bundle vs the in-memory blend fitted on --device (cuDNN vs CPU GRU kernels differ in float32; D06 smoke: 1e-4)")
     p.add_argument("--skip-full", action="store_true", help="do not build the all-stays bundle")
     p.add_argument("--out-dir", required=True, help="private folder: bundles, row-level scores, evidence")
     a = p.parse_args(argv)
@@ -111,6 +114,20 @@ def main(argv=None) -> int:
     if a.seq_params:
         params.update({k: v for k, v in json.loads(a.seq_params).items() if k in SEQ_KEYS})
     print(f"sequence network settings: {params}; seeds {a.seeds}", flush=True)
+
+    def scorer_on_device(path, Xf, tok):
+        """The exported TorchScript scorer run on --device: isolates export errors from CPU vs GPU float differences."""
+        import torch
+
+        from omop_etl.deep_models import _resolve_device
+
+        dv = _resolve_device(a.device)
+        m = torch.jit.load(str(path), map_location=dv).eval()
+        res = []
+        with torch.no_grad():
+            for i in range(0, len(Xf), 4096):
+                res.append(m(torch.as_tensor(Xf[i:i + 4096], device=dv), torch.as_tensor(tok[i:i + 4096], device=dv).long()).cpu().numpy())
+        return np.concatenate(res).astype("float64")
 
     def seq_fp(capture=None):
         def fit_predict(xtr, ytr, xte):
@@ -175,17 +192,21 @@ def main(argv=None) -> int:
     scorer = export_seq_scorer(caps, out / "_seq_pre.ts", n_features=X.shape[1], impute=impute)
     compose_blend_bundle(pre_dir, a.champion_bundle, scorer, vocab, weight_champion=w, seq_calibration=seq_cal, token_shape=token_shape,
                          name=a.name, version=f"{a.version}-pre_{a.cutoff}")
-    scorer.unlink()
     bundle = load_model_bundle(pre_dir)
-    p_blend = bundle.predict_proba(_filled(bundle, X, te), X_seq=tokens[te])
+    Xte = _filled(bundle, X, te)
     sc = res["scores"]
     p_ch, p_seq = sc["p_champion"].to_numpy(), sc["p_challenger"].to_numpy()
-    expect = w * p_ch + (1 - w) * p_seq
-    diff = float(np.max(np.abs(p_blend - expect)))
-    print(f"pre-cutoff blend bundle: {len(tr):,} training stays; bundle vs in-memory blend on the held-out stays max|diff| {diff:.2g} "
-          f"(tolerance {a.check_tol:g}); {round(time.time() - t1, 1)} s", flush=True)
-    if diff > a.check_tol:
-        raise SystemExit(f"the bundle does not reproduce the in-memory blend: max |diff| {diff:.3g} > {a.check_tol:g}. Nothing judged.")
+    dev_diff = float(np.max(np.abs(prevalence_shift(scorer_on_device(scorer, Xte, tokens[te]), rate, rate_bal) - p_seq)))
+    scorer.unlink()
+    p_blend = bundle.predict_proba(Xte, X_seq=tokens[te])
+    diff = float(np.max(np.abs(p_blend - (w * p_ch + (1 - w) * p_seq))))
+    print(f"pre-cutoff blend bundle: {len(tr):,} training stays; exported seq vs in-memory on {a.device} max|diff| {dev_diff:.3e} "
+          f"(tolerance {a.check_tol:.0e}); CPU bundle vs in-memory blend max|diff| {diff:.3e} (tolerance {a.cross_device_tol:.0e}); "
+          f"{round(time.time() - t1, 1)} s", flush=True)
+    if dev_diff > a.check_tol:
+        raise SystemExit(f"the exported sequence network does not reproduce the fitted one: max |diff| {dev_diff:.3g} > {a.check_tol:g}. Nothing judged.")
+    if diff > a.cross_device_tol:
+        raise SystemExit(f"the CPU-scored bundle differs from the in-memory blend by {diff:.3g} > {a.cross_device_tol:g}. Nothing judged.")
 
     # 3. gate
     yte = yv[te]
@@ -222,28 +243,33 @@ def main(argv=None) -> int:
         all_rows = np.arange(len(yv))
         p_all = bfull.predict_proba(_filled(bfull, X, all_rows), X_seq=tokens)
         p_cf = champ_full.predict_proba(_filled(champ_full, X, all_rows[:n_check]))
+        dev_diff_f = float(np.max(np.abs(scorer_on_device(scorer, _filled(bfull, X, all_rows[:n_check]), tokens[:n_check]) - raw)))
         diff_f = float(np.max(np.abs(p_all[:n_check] - (w * p_cf + (1 - w) * prevalence_shift(raw, rate_f, rate_bal_f)))))
-        if diff_f > a.check_tol:
-            raise SystemExit(f"the all-stays bundle does not reproduce the in-memory blend: max |diff| {diff_f:.3g} > {a.check_tol:g}.")
+        if dev_diff_f > a.check_tol:
+            raise SystemExit(f"the exported all-stays sequence network does not reproduce the fitted one: max |diff| {dev_diff_f:.3g} > {a.check_tol:g}.")
+        if diff_f > a.cross_device_tol:
+            raise SystemExit(f"the CPU-scored all-stays bundle differs from the in-memory blend by {diff_f:.3g} > {a.cross_device_tol:g}.")
         tiers = [{"name": t["name"], "min": t["min"]} for t in fit_capacity_thresholds(p_all, DEFAULT_CAPACITY_TIERS)]
         compose_blend_bundle(full_dir, a.champion_full, scorer, vocab, weight_champion=w, seq_calibration=cal_f, token_shape=token_shape,
                              name=a.name, version=a.version, risk_tiers=tiers)  # same files, now with the capacity tiers
         scorer.unlink()
         bfull = load_model_bundle(full_dir)
         man = json.loads((full_dir / "manifest.json").read_text(encoding="utf-8"))
-        full_info = {"n_train": int(len(yv)), "train_rate": round(rate_f, 6), "check": {"rows": n_check, "max_abs_diff": diff_f, "ok": True},
+        full_info = {"n_train": int(len(yv)), "train_rate": round(rate_f, 6), "check": {"rows": n_check, "max_abs_diff_same_device": dev_diff_f,
+                                                                                   "max_abs_diff_cpu_bundle": diff_f, "ok": True},
                      "risk_tiers": tiers, "seconds": round(time.time() - t1, 1), "model_sha256": man["model_sha256"],
                      "champion_component_sha256": man["model_sha256"]["gbdt_xgb.json"]}
         (full_dir / "provenance.json").write_text(json.dumps({"package_version": __version__, "blend_weight_champion": w, "seq_params": params,
                                                               "seeds": a.seeds, "seq_tune": tune_src, "champion_bundle": Path(a.champion_full).name,
                                                               **full_info}, indent=1, default=str), encoding="utf-8")
         tier_txt = ", ".join("{} >= {:.3f}".format(t["name"], t["min"]) for t in tiers)
-        print(f"all-stays blend bundle (private, not registered): {len(yv):,} stays; reproduction max|diff| {diff_f:.2g}; tiers {tier_txt}; "
+        print(f"all-stays blend bundle (private, not registered): {len(yv):,} stays; reproduction max|diff| {dev_diff_f:.1e} on {a.device}, {diff_f:.1e} CPU bundle; tiers {tier_txt}; "
               f"XGBoost part sha256 {full_info['champion_component_sha256'][:12]}; {full_info['seconds']} s", flush=True)
 
     evidence = {"package_version": __version__, "cutoff": a.cutoff, "blend_weight": weight_info, "seq_params": params, "seeds": a.seeds,
                 "seq_tune": tune_src, "heldout": rep, "passed": gate["passed"], "gate": gate["checks"].to_dict(orient="records"),
-                "criteria": gate["criteria"], "n_heldout": int(len(te)), "pre_check": {"max_abs_diff": diff, "tolerance": a.check_tol},
+                "criteria": gate["criteria"], "n_heldout": int(len(te)), "pre_check": {"max_abs_diff_same_device": dev_diff, "tolerance": a.check_tol,
+                                                                       "max_abs_diff_cpu_bundle": diff, "cross_device_tolerance": a.cross_device_tol},
                 "full": full_info, "seconds": round(time.time() - t0, 1)}
     (out / "blend_evidence.json").write_text(json.dumps(evidence, indent=1, default=str), encoding="utf-8")
     print(f"nothing registered or promoted. Evidence: {out / 'blend_evidence.json'}; total {evidence['seconds']} s")
