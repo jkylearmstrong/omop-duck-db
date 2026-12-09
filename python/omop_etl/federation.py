@@ -487,6 +487,54 @@ class FederatedMetaAnalysisResult:
         return f"<FederatedMetaAnalysisResult pooled={self.data['pooled_estimate']:.4f} 95%CI=[{self.data['ci_lower']:.4f}, {self.data['ci_upper']:.4f}] I2={self.data['i_squared']:.1f}%>"
 
 
+def verify_federated_manifests(
+    manifests: Any,
+    require_fields: Sequence[str] = ("package_version", "cdm_version", "vocabulary_version"),
+) -> list[dict[str, str | None]]:
+    """Verify that per-site run manifests agree on package, CDM, and vocabulary versions before pooling."""
+    import json
+    from pathlib import Path
+
+    if isinstance(manifests, dict):
+        items = list(manifests.items())
+    elif isinstance(manifests, (list, tuple)) and len(manifests) > 0:
+        items = [(f"Site {i + 1}", m) for i, m in enumerate(manifests)]
+    else:
+        raise ValueError("`manifests` must be a non-empty list or mapping of manifest paths or dicts.")
+
+    summary: list[dict[str, str | None]] = []
+    for site, item in items:
+        if isinstance(item, (str, Path)):
+            p = Path(item)
+            if not p.exists():
+                raise FileNotFoundError(f"Manifest file not found: {p}")
+            m = json.loads(p.read_text(encoding="utf-8"))
+        elif isinstance(item, dict):
+            m = item
+        else:
+            raise TypeError("Each manifest must be a file path or dict.")
+
+        pkgs = m.get("packages") or {}
+        extra = m.get("extra") or {}
+        pkg_ver = pkgs.get("omop-duck-db") or pkgs.get("omopduckdb") or m.get("package_version")
+        cdm_ver = m.get("cdm_version") or extra.get("cdm_version")
+        vocab_ver = m.get("vocabulary_version") or extra.get("vocabulary_version")
+        summary.append({
+            "site": str(site),
+            "package_version": None if pkg_ver is None else str(pkg_ver),
+            "cdm_version": None if cdm_ver is None else str(cdm_ver),
+            "vocabulary_version": None if vocab_ver is None else str(vocab_ver),
+        })
+
+    for fld in require_fields:
+        vals = [row.get(fld) for row in summary]
+        non_null = {v for v in vals if v not in (None, "")}
+        if len(non_null) > 1:
+            details = ", ".join(f"{r['site']}={r.get(fld) or '<missing>'}" for r in summary)
+            raise ValueError(f"Federated manifest mismatch on `{fld}`: {details}")
+    return summary
+
+
 def federated_meta_analysis(
     estimates: Sequence[float] | None = None,
     std_errors: Sequence[float] | None = None,
@@ -498,6 +546,7 @@ def federated_meta_analysis(
     model: str = "random",
     effect_type: str = "beta",
     alpha: float = 0.05,
+    manifests: Any = None,
 ) -> FederatedMetaAnalysisResult:
     """Computes multi-site federated summary estimates using the DerSimonian-Laird method.
 
@@ -524,6 +573,8 @@ def federated_meta_analysis(
     import numpy as np
     import pandas as pd
     from scipy import stats
+
+    manifest_summary = verify_federated_manifests(manifests) if manifests is not None else None
 
     site_list: list[str] = []
     est_list: list[float] = []
@@ -654,6 +705,7 @@ def federated_meta_analysis(
         "tau": tau,
         "i_squared": i_sq,
         "studies": studies,
+        "manifests": manifest_summary,
     }
 
     if effect_type.lower() in ("log_or", "log_hr"):

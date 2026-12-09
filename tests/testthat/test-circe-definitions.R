@@ -356,3 +356,22 @@ test_that("group types are validated, subgroups included", {
   d <- cons_base(cons_A, additional = cons_grp("AT_MOST", list(cons_wrap(cons_P, 0, 60))))
   expect_error(compile_circe_to_duckdb(d), "needs a Count")
 })
+
+test_that("ohdsi_parity_phenotypelibrary.R --classify-only classifies bundled definitions without vocabulary", {
+  script <- file.path(testthat::test_path(), "..", "..", "scripts", "ohdsi_parity_phenotypelibrary.R")
+  if (!file.exists(script)) skip("scripts/ohdsi_parity_phenotypelibrary.R not available")
+  f1 <- circe_file("diabetes_phenotype.circe.json")
+  f2 <- circe_file("target_cohort.circe.json")
+  rscript <- file.path(R.home("bin"), if (.Platform$OS.type == "windows") "Rscript.exe" else "Rscript")
+  old_renv <- Sys.getenv("RENV_CONFIG_AUTOLOADER_ENABLED", unset = NA_character_)
+  Sys.setenv(RENV_CONFIG_AUTOLOADER_ENABLED = "false")
+  on.exit(if (is.na(old_renv)) Sys.unsetenv("RENV_CONFIG_AUTOLOADER_ENABLED") else Sys.setenv(RENV_CONFIG_AUTOLOADER_ENABLED = old_renv), add = TRUE)
+  out <- suppressWarnings(system2(
+    rscript,
+    c(shQuote(script), "--classify-only", shQuote(f1), shQuote(f2)),
+    stdout = TRUE, stderr = TRUE
+  ))
+  status <- attr(out, "status")
+  expect_true(is.null(status) || status == 0L)
+  expect_true(any(grepl("2 of 2 library definitions are evaluated", out, fixed = TRUE)))
+})

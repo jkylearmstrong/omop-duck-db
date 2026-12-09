@@ -4,19 +4,41 @@
 # Needs: the vocabulary DuckDB (read-only; set OMOP_VOCAB_DUCKDB), CirceR (Java), CohortGenerator, DatabaseConnector,
 # PhenotypeLibrary, omopduckdb. The 7 GB vocabulary is not in the repository, so this is a script and not a CI test.
 #
-#   Rscript scripts/ohdsi_parity_phenotypelibrary.R [cohortId ...]
+#   Rscript scripts/ohdsi_parity_phenotypelibrary.R [--classify-only] [cohortId ... | path/to/*.circe.json ...]
 #
 # Output: one row per definition with the people and rows each engine returned and whether they are identical.
-suppressMessages({library(omopduckdb); library(PhenotypeLibrary)})
+raw_args <- commandArgs(trailingOnly = TRUE)
+classify_only <- "--classify-only" %in% raw_args || identical(tolower(Sys.getenv("CLASSIFY_ONLY")), "true")
+raw_args <- setdiff(raw_args, "--classify-only")
+json_args <- raw_args[grepl("\\.json$", raw_args, ignore.case = TRUE) & file.exists(raw_args)]
+id_args <- suppressWarnings(as.integer(setdiff(raw_args, json_args)))
+id_args <- id_args[!is.na(id_args)]
+
+file_arg <- grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)
+repo_root <- if (length(file_arg)) dirname(dirname(normalizePath(sub("^--file=", "", file_arg[[1]])))) else "."
+if (requireNamespace("pkgload", quietly = TRUE) && file.exists(file.path(repo_root, "DESCRIPTION"))) {
+  suppressMessages(pkgload::load_all(repo_root, quiet = TRUE))
+} else {
+  suppressMessages(library(omopduckdb))
+}
+if (!length(json_args)) suppressMessages(library(PhenotypeLibrary))
 vocab <- Sys.getenv("OMOP_VOCAB_DUCKDB", "tasks/central_vocabulary.duckdb")
-stopifnot(file.exists(vocab))
-args <- as.integer(commandArgs(trailingOnly = TRUE))
+if (!classify_only) stopifnot(file.exists(vocab))
 set.seed(20260428)
 
 # 1. which library definitions can the native compiler evaluate at all? (it refuses the rest instead of returning a wrong cohort)
-log <- PhenotypeLibrary::getPhenotypeLog()
-all_ids <- if (length(args)) args else as.integer(log$cohortId)
-all_defs <- PhenotypeLibrary::getPlCohortDefinitionSet(cohortIds = all_ids)
+if (length(json_args)) {
+  all_defs <- data.frame(
+    cohortId = seq_along(json_args),
+    cohortName = basename(json_args),
+    json = vapply(json_args, function(p) paste(readLines(p, warn = FALSE, encoding = "UTF-8"), collapse = "\n"), character(1)),
+    stringsAsFactors = FALSE
+  )
+} else {
+  log <- PhenotypeLibrary::getPhenotypeLog()
+  all_ids <- if (length(id_args)) id_args else as.integer(log$cohortId)
+  all_defs <- PhenotypeLibrary::getPlCohortDefinitionSet(cohortIds = all_ids)
+}
 verdict <- vapply(seq_len(nrow(all_defs)), function(i) {
   tryCatch({ suppressWarnings(compile_circe_to_duckdb(all_defs$json[[i]])); "supported" },
            error = function(e) {
@@ -32,6 +54,7 @@ cat(sprintf("
 %d of %d library definitions are evaluated by the native compiler; the others are refused:
 ", sum(verdict == "supported"), length(verdict)))
 print(sort(table(verdict[verdict != "supported"]), decreasing = TRUE))
+if (classify_only) quit(save = "no", status = 0L)
 max_run <- as.integer(Sys.getenv("PARITY_MAX", "40"))
 defs <- all_defs[verdict == "supported", ]
 if (nrow(defs) > max_run) defs <- defs[sample(nrow(defs), max_run), ]
