@@ -81,10 +81,12 @@ holds ETL output (it would duplicate every row); pass `overwrite = TRUE` to empt
 
 ## Docker image
 
-Every version tag publishes an image to GitHub Container Registry (not Docker Hub); the build runs both test suites. The badge above shows the latest build and links to the package page.
+Every version tag publishes a multi-arch (amd64, arm64) image to GitHub Container Registry and mirrors the same tags to Docker Hub (`jkylearmstrong/omop-duck-db`); the build runs both test suites. The badge above shows the latest build and links to the package page.
 
 ```bash
 docker pull ghcr.io/jkylearmstrong/omop-duck-db:latest
+# or, from Docker Hub
+docker pull jkylearmstrong/omop-duck-db:latest
 ```
 
 ## Guides
@@ -155,3 +157,14 @@ prefer the official tool for anything you publish.
   production-size data is less field-tested than Python's.
 
 See `NEWS.md` for changes and [`vignette("status_and_roadmap")`](https://jkylearmstrong.github.io/omop-duck-db/articles/status_and_roadmap.html) for architecture notes and the R/Python parity table.
+
+## License
+
+The R package is dual-licensed: you may use it under either the GPL-3 or
+the MIT licence (`License: GPL-3 | MIT + file LICENSE` in `DESCRIPTION`).
+The Python package `omop_etl` is MIT (`pyproject.toml`). The full MIT
+text is in [`LICENSE.md`](LICENSE.md); `LICENSE` is the two-line
+`YEAR` / `COPYRIGHT HOLDER` stub that R's `MIT + file LICENSE` form
+requires. GitHub cannot match that stub to a licence, so the repository
+page lists the licence as "Other" (`NOASSERTION`); the terms above are
+the ones that apply.
