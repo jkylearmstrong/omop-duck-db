@@ -1,0 +1,70 @@
+name: vignette code
+
+# The vignettes are built with eval = FALSE, so nothing else notices when their code goes stale. This job checks every R,
+# Python and shell block of every vignette against the installed package (functions exist, argument names are real, script
+# options are listed by --help) and runs the blocks that need no site data: those marked `<!-- ci: run -->` and the knitr
+# chunks of vignettes that are knitted for real. See scripts/check_vignette_code.py.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vignette-code:
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    env:
+      RENV_CONFIG_AUTOLOADER_ENABLED: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Take R packages from the dated snapshot (duckdb 2.x)
+        # One dated snapshot for every R package (binaries for this runner's own Ubuntu release), so CI tests one known
+        # duckdb 2.x build; pak only looks at the first repository that has a package. Same date as
+        # .github/scripts/install_duckdb.R (tests/test_duckdb_versions.py).
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            echo "RSPM=https://packagemanager.posit.co/cran/__linux__/$(lsb_release -cs)/2026-12-07" >> "$GITHUB_ENV"
+          else
+            echo "RSPM=https://packagemanager.posit.co/cran/2026-12-07" >> "$GITHUB_ENV"
+          fi
+          # The CRAN entry too: with only RSPM set, pak on Windows took packages from elsewhere.
+          echo "CRAN=https://packagemanager.posit.co/cran/2026-12-07" >> "$GITHUB_ENV"
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          use-public-rspm: true
+
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          extra-packages: local::.
+
+      - name: Check R duckdb is 2.x
+        run: Rscript .github/scripts/install_duckdb.R --check
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python package (+ dev extras)
+        run: pip install -e ".[dev]"
+
+      - name: Check and run the vignette code (R, Python, shell)
+        run: python scripts/check_vignette_code.py --r --json vignette-code.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vignette-code
+          path: vignette-code.json
+          if-no-files-found: ignore
