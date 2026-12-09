@@ -18,6 +18,8 @@ Several people (and AI sessions) often work from the same review report or issue
   that fails only for a missing optional library is reported as skipped with the install hint. Set
   `OMOP_REQUIRE_TEST_DEPS=1` (CI does) to make a missing dependency fail instead.
 - Add a `NEWS.md` entry; flag breaking changes as **Breaking**.
+- Vignette code is checked against the package (`python scripts/check_vignette_code.py`, `--r` for the R blocks). Put
+  `<!-- ci: run -->` on the line before a block that needs no site data so CI runs it too.
 - Changes to shared SQL (`inst/sql/`) or the DDL must be checked in both languages.
 
 ## Releases
