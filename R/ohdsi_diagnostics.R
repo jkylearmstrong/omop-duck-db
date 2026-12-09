@@ -359,7 +359,7 @@ run_codelist_diagnostics <- function(cdm_path,
   } else {
     con_gen <- DBI::dbConnect(duckdb::duckdb(), dbdir = scratch, read_only = FALSE)
     on.exit(try(DBI::dbDisconnect(con_gen, shutdown = TRUE), silent = TRUE), add = TRUE)
-    ensure_cohort_tables(con_gen, "cohort")
+    ensure_cohort_tables(con_gen)
     for (i in seq_len(nrow(cohorts))) {
       execute_circe_cohort(
         con_gen,

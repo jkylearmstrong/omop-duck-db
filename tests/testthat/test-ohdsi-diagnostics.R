@@ -152,7 +152,11 @@ test_that("run_cohort_diagnostics matches execute_circe_cohort and leaves source
   cc <- utils::read.csv(cc_csv)
   names(cc) <- tolower(names(cc))
 
-  con <- DBI::dbConnect(duckdb::duckdb(), dbdir = cdm_db, read_only = TRUE)
+  # execute_circe_cohort() writes its cohort table, so compare on a writable copy of the fixture.
+  native_db <- tempfile(fileext = ".duckdb")
+  stopifnot(file.copy(cdm_db, native_db))
+  on.exit(unlink(native_db), add = TRUE)
+  con <- DBI::dbConnect(duckdb::duckdb(), dbdir = native_db)
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE), add = TRUE)
   native <- execute_circe_cohort(con, cds$json[[1L]], target_cohort_id = 1L, cohort_table = "native_cohort")
   expect_equal(cc$cohort_subjects[cc$cohort_id == 1L], length(unique(native$subject_id)))
