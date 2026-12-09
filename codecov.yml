@@ -1,0 +1,7 @@
+# Patch coverage is reported but does not fail the check: code that only runs in the optional HADES / OMCP workflows
+# (CohortDiagnostics, Java, omcp) is not exercised by the coverage jobs. Project coverage keeps Codecov's default gate.
+coverage:
+  status:
+    patch:
+      default:
+        informational: true
