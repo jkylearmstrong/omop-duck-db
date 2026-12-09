@@ -584,8 +584,8 @@ compile_circe_to_duckdb <- function(circe_json,
   ", cs_sql, primary_union, obs_filter, order_clause, inc_filter, end_expr, era_pad, as.integer(target_cohort_id), expression_clause)
 
   if (!is.null(stage)) {
-    last_id <- tail(gregexpr("AS cohort_definition_id", sql, fixed = TRUE)[[1]], 1)
-    sel <- tail(gregexpr("SELECT", substr(sql, 1, last_id), fixed = TRUE)[[1]], 1)
+    last_id <- utils::tail(gregexpr("AS cohort_definition_id", sql, fixed = TRUE)[[1]], 1)
+    sel <- utils::tail(gregexpr("SELECT", substr(sql, 1, last_id), fixed = TRUE)[[1]], 1)
     sql <- paste0(substr(sql, 1, sel - 1), "SELECT DISTINCT subject_id, event_start_date FROM ", stage)
   }
   trimws(sql)

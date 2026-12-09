@@ -40,3 +40,6 @@
 ^cohorts$
 
 ^vignettes$
+^\.gitleaks\.toml$
+^\.pre-commit-config\.yaml$
+^CONTRIBUTING\.md$

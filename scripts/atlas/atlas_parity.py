@@ -132,8 +132,12 @@ def generate_in_webapi(base: str, source_key: str, name: str, expr: dict, wait: 
     deadline = time.time() + wait
     while time.time() < deadline:
         info = [i for i in call(base, "GET", f"/cohortdefinition/{cid}/info") if i.get("id", {}).get("cohortDefinitionId") == cid]
-        if info and info[0].get("status") == "COMPLETE":
-            return cid, info[0]
+        if info:
+            status = info[0].get("status")
+            if status == "COMPLETE":
+                return cid, info[0]
+            if status == "FAILED":
+                raise SystemExit(f"WebAPI generation of {name} failed: {info[0].get('failMessage') or info[0]}")
         time.sleep(2)
     raise SystemExit(f"WebAPI generation of {name} did not complete in {wait}s")
 

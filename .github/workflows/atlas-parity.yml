@@ -6,6 +6,16 @@ name: ATLAS parity
 # the comparison itself takes seconds.
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/atlas/**"
+      - "inst/cohorts/*.circe.json"
+      - "python/omop_etl/circe.py"
+      - "python/omop_etl/embedded_postgres.py"
+      - "python/omop_etl/load_sql.py"
+      - "tests/test_atlas_fixture.py"
+      - ".github/workflows/atlas-parity.yml"
   pull_request:
     paths:
       - "scripts/atlas/**"

@@ -101,7 +101,7 @@ suppress_attrition_table <- function(df, threshold = 11L, retained_col = "subjec
   df <- as.data.frame(df, stringsAsFactors = FALSE)
   n <- nrow(df)
   ret <- suppressWarnings(as.numeric(df[[retained_col]]))
-  drop <- if (dropped_col %in% names(df)) suppressWarnings(as.numeric(df[[dropped_col]])) else c(0, pmax(head(ret, -1) - tail(ret, -1), 0))
+  drop <- if (dropped_col %in% names(df)) suppressWarnings(as.numeric(df[[dropped_col]])) else c(0, pmax(head(ret, -1) - utils::tail(ret, -1), 0))
   if (n == 0L || t <= 1L) {
     df[[dropped_col]] <- drop
     if (!is.null(flag_col)) df[[flag_col]] <- rep(FALSE, n)

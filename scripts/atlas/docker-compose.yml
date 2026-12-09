@@ -23,9 +23,7 @@ services:
     depends_on:
       postgres: {condition: service_healthy}
     ports: ["127.0.0.1:18080:8080"]
-    volumes:
-      # No DuckDB JDBC mount: WebAPI rejects DuckDB sources, and a missing ./jdbc/duckdb_jdbc.jar (gitignored) made Docker create a directory there.
-      - ./data:/data
+    # No DuckDB JDBC mount or /data mount: WebAPI rejects DuckDB sources, and a missing gitignored directory makes Docker create it as root.
     environment:
       DATASOURCE_DRIVER_CLASS_NAME: org.postgresql.Driver
       DATASOURCE_URL: jdbc:postgresql://postgres:5432/ohdsi

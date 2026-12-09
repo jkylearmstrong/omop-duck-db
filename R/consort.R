@@ -106,7 +106,7 @@ unclass_consort <- function(x) {
   }
   ret <- Reduce(`+`, lapply(tabs, function(t) as.numeric(t$subjects_retained)))   # NA propagates: an unknown site cell is unknown
   drop <- Reduce(`+`, lapply(tabs, function(t) {
-    if ("subjects_dropped" %in% names(t)) as.numeric(t$subjects_dropped) else c(0, pmax(head(t$subjects_retained, -1) - tail(t$subjects_retained, -1), 0))
+    if ("subjects_dropped" %in% names(t)) as.numeric(t$subjects_dropped) else c(0, pmax(head(t$subjects_retained, -1) - utils::tail(t$subjects_retained, -1), 0))
   }))
   reasons <- vapply(seq_along(ref), function(i) {
     r <- unlist(lapply(tabs, function(t) if ("exclusion_reason" %in% names(t)) as.character(t$exclusion_reason[i]) else NA_character_))
