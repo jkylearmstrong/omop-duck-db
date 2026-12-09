@@ -40,5 +40,15 @@ def test_every_python_export_exists():
     assert not missing, f"omop_etl.__all__ lists names the package does not define: {missing}"
 
 
+def test_parity_doc_counts_come_from_the_snapshots():
+    r_names, py_names = snap.read_snapshot(snap.R_SNAPSHOT), snap.read_snapshot(snap.PY_SNAPSHOT)
+    doc = snap.PARITY_DOC.read_text(encoding="utf-8")
+    assert snap.render_parity_doc(doc, r_names, py_names) == doc, (
+        f"the export counts in {snap.PARITY_DOC.name} differ from the API snapshots: run `python scripts/update_api_snapshot.py`")
+    assert snap.counts_text(["a", "b"], ["b", "c", "d"]) in snap.render_parity_doc(
+        "x <!-- api-counts -->old<!-- /api-counts --> y", ["a", "b"], ["b", "c", "d"])
+    assert "2 names and `omop_etl` 3; 1 names" in snap.counts_text(["a", "b"], ["b", "c", "d"])
+
+
 def test_snapshot_script_check_mode_passes_on_a_clean_tree():
     assert snap.main(["--check"]) == 0
