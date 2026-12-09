@@ -299,7 +299,7 @@ run_dqd_catalog <- function(con, output_json = NULL, cdm_version = "5.4", tables
       results[[k]]$concept_name <- r$concept_name
     }
   }
-  .dqd_package(results, cdm_version, output_json)
+  .dqd_package(results, cdm_version, output_json, dqd_provenance(con))
 }
 
 .DQD_CONCEPT_LEVEL <- list(
@@ -417,12 +417,45 @@ dqd_concept_level_table <- function(path = NULL) {
   out
 }
 
-.dqd_package <- function(results, cdm_version, output_json) {
+#' Provenance stamped into a DQD result's `Metadata`
+#'
+#' The package and DuckDB versions, and an identity of the database checked. `database_fingerprint` is a SHA-256 over
+#' every table of the connection's current schema, its columns and types, and its row count (the same value as
+#' Python's `omop_etl.dqd_catalog.dqd_provenance()` on the same database), so two runs on the same CDM agree and a
+#' reloaded or changed CDM differs. It does not read the file's bytes, and it holds no path, file name or count: a path
+#' can name a site, and the JSON is meant to be shareable. `vocabulary_version` is copied from `cdm_source` when present.
+#'
+#' @param con A DBI connection to an OMOP DuckDB.
+#' @return A named list: `package`, `package_version`, `duckdb_version`, `database_fingerprint`, `database_tables`,
+#'   `vocabulary_version`.
+#' @export
+dqd_provenance <- function(con) {
+  cols <- DBI::dbGetQuery(con, paste(
+    "SELECT lower(table_name) AS t, lower(column_name) AS c, upper(data_type) AS d FROM information_schema.columns",
+    "WHERE table_catalog = current_database() AND table_schema = current_schema() ORDER BY 1, ordinal_position"))
+  tabs <- sort(unique(cols$t), method = "radix")
+  lines <- vapply(tabs, function(t) {
+    n <- as.numeric(DBI::dbGetQuery(con, sprintf("SELECT count(*) FROM %s", .dqd_q(t)))[[1]][[1]])
+    sel <- cols$t == t
+    sprintf("%s|%s|%.0f\n", t, paste0(cols$c[sel], ":", cols$d[sel], collapse = ","), n)
+  }, character(1))
+  vocab <- NULL
+  if ("cdm_source" %in% tabs && "vocabulary_version" %in% cols$c[cols$t == "cdm_source"]) {
+    v <- DBI::dbGetQuery(con, "SELECT max(vocabulary_version) AS v FROM cdm_source")$v
+    if (length(v) && !is.na(v)) vocab <- v
+  }
+  list(package = "omop-duck-db", package_version = as.character(utils::packageVersion("omopduckdb")),
+       duckdb_version = as.character(utils::packageVersion("duckdb")),
+       database_fingerprint = paste0("sha256:", digest::digest(paste(lines, collapse = ""), algo = "sha256", serialize = FALSE)),
+       database_tables = length(tabs), vocabulary_version = vocab)
+}
+
+.dqd_package <- function(results, cdm_version, output_json, provenance = NULL) {
   applicable <- Filter(function(r) !identical(r$execution_status, "NOT_APPLICABLE"), results)
   failed <- sum(vapply(applicable, function(r) isTRUE(r$failed), logical(1)))
   out <- list(
-    Metadata = list(cdm_version = cdm_version, dqa_tool = "omop-duck-db native DQD catalog",
-                    execution_timestamp = format(as.POSIXlt(Sys.time(), "UTC"), "%Y-%m-%dT%H:%M:%SZ")),
+    Metadata = c(list(cdm_version = cdm_version, dqa_tool = "omop-duck-db native DQD catalog",
+                      execution_timestamp = format(as.POSIXlt(Sys.time(), "UTC"), "%Y-%m-%dT%H:%M:%SZ")), provenance),
     Overview = list(count_total = length(results), count_not_applicable = length(results) - length(applicable),
                     count_passed = length(applicable) - failed, count_failed = failed,
                     percent_passed = if (length(applicable)) round(100 * (length(applicable) - failed) / length(applicable), 2) else 100),
@@ -444,5 +477,6 @@ dqd_concept_level_table <- function(path = NULL) {
 run_dqd_full <- function(con, output_json = NULL, ...) {
   base <- run_dqd(con)
   cat <- run_dqd_catalog(con, ...)
-  .dqd_package(c(base$CheckResults, cat$CheckResults), list(...)$cdm_version %||% "5.4", output_json)
+  prov <- cat$Metadata[setdiff(names(cat$Metadata), c("cdm_version", "dqa_tool", "execution_timestamp"))]
+  .dqd_package(c(base$CheckResults, cat$CheckResults), list(...)$cdm_version %||% "5.4", output_json, prov)
 }

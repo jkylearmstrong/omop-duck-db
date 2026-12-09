@@ -131,3 +131,58 @@ def cdm_and_cohort(tmp_path_factory):
     duckdb.connect().register("cohort", cohort).execute(
         f"COPY (SELECT * FROM cohort) TO '{path.as_posix()}' (FORMAT PARQUET)")
     return con, path
+
+
+# --- Optional test dependencies -------------------------------------------------------------------------------------
+# The full suite needs the [dev] extra (pip install -e ".[dev]"): scikit-learn, scipy, tabulate, openpyxl, python-docx,
+# matplotlib, statsmodels, shap, ... ; the deep / bundle tests also use torch and xgboost ([deep], [bundle]) and skip
+# without them. In a smaller install a test that fails only because one of these is missing is reported as SKIPPED with
+# the install hint, not as a failure. CI sets OMOP_REQUIRE_TEST_DEPS=1 so a missing dependency there still fails.
+_OPTIONAL_TEST_MODULES = {
+    "sklearn": "scikit-learn", "scipy": "scipy", "tabulate": "tabulate", "openpyxl": "openpyxl", "docx": "python-docx",
+    "matplotlib": "matplotlib", "statsmodels": "statsmodels", "shap": "shap", "yaml": "pyyaml", "sqlglot": "sqlglot",
+    "sqlalchemy": "sqlalchemy", "zarr": "zarr", "onnx": "onnx", "onnxruntime": "onnxruntime", "deltalake": "deltalake",
+    "xgboost": "xgboost", "torch": "torch", "lightgbm": "lightgbm", "catboost": "catboost", "pypdf": "pypdf",
+    "grateful_py": "grateful_py", "jinja2": "jinja2",
+}
+_INSTALL_HINT = 'pip install -e ".[dev]"'
+
+
+def _require_test_deps() -> bool:
+    return os.environ.get("OMOP_REQUIRE_TEST_DEPS", "").strip().lower() in ("1", "true", "yes")
+
+
+def _missing_optional_module(exc: BaseException | None) -> str | None:
+    """The optional library whose absence raised ``exc`` (or any exception in its chain), else None."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, ModuleNotFoundError) and exc.name and exc.name.split(".")[0] in _OPTIONAL_TEST_MODULES:
+            return _OPTIONAL_TEST_MODULES[exc.name.split(".")[0]]
+        if isinstance(exc, ImportError) and "pip install 'omop-duck-db[" in str(exc):
+            return str(exc).split("pip install ", 1)[1].strip()
+        exc = exc.__cause__ or exc.__context__
+    return None
+
+
+def pytest_report_header(config):
+    import importlib.util
+
+    missing = sorted({pkg for mod, pkg in _OPTIONAL_TEST_MODULES.items() if importlib.util.find_spec(mod) is None})
+    if not missing:
+        return "optional test dependencies: all installed"
+    mode = "they FAIL (OMOP_REQUIRE_TEST_DEPS=1)" if _require_test_deps() else "tests that need them are skipped"
+    return f"optional test dependencies missing: {', '.join(missing)}; {mode}. Full suite: {_INSTALL_HINT} (+ torch, xgboost)"
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    outcome = yield
+    rep = outcome.get_result()
+    if not rep.failed or call.excinfo is None or _require_test_deps():
+        return
+    pkg = _missing_optional_module(call.excinfo.value)
+    if pkg:
+        rep.outcome = "skipped"
+        rep.longrepr = (str(item.path), (item.location[1] or 0) + 1,
+                        f"Skipped: optional dependency {pkg} is not installed ({_INSTALL_HINT})")

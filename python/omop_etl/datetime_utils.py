@@ -15,7 +15,9 @@ __all__ = [
     "install_vectorized_strptime",
 ]
 
-# The three formats seen in PCORnet feeds come first; seconds / minute-less variants follow.
+# The three formats seen in PCORnet feeds come first; seconds / minute-less variants follow, then 12-hour
+# (AM/PM) single-column shapes, then date-only formats. A 12-hour string never matches a %H format and a
+# 24-hour string never matches a %p one, so adding the 12-hour block changes no value that parsed before.
 DEFAULT_DATETIME_FORMATS: tuple[str, ...] = (
     "%d%b%Y %H:%M",
     "%Y-%m-%d %H:%M:%S",
@@ -25,6 +27,15 @@ DEFAULT_DATETIME_FORMATS: tuple[str, ...] = (
     "%Y-%m-%d %H:%M",
     "%Y-%m-%dT%H:%M:%S",
     "%Y-%m-%dT%H:%M",
+    "%Y-%m-%d %I:%M:%S %p",
+    "%Y-%m-%d %I:%M %p",
+    "%m/%d/%Y %I:%M:%S %p",
+    "%m/%d/%Y %I:%M %p",
+    "%d%b%Y %I:%M:%S %p",
+    "%d%b%Y %I:%M %p",
+    "%Y-%m-%d %I:%M%p",
+    "%m/%d/%Y %I:%M%p",
+    "%d%b%Y %I:%M%p",
     "%d%b%Y",
     "%Y-%m-%d",
     "%m/%d/%Y",

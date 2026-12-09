@@ -9,6 +9,9 @@ from pathlib import Path
 
 import duckdb
 import numpy as np
+import pytest
+
+pytest.importorskip("sklearn")  # the study models; install the [test] extra for the full suite
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "python"))

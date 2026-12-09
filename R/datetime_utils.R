@@ -91,7 +91,9 @@ install_vectorized_strptime <- function(con, formats = NULL) {
 #' Default prioritized datetime formats
 #'
 #' The formats seen in PCORnet feeds come first (`%d%b%Y %H:%M`, `%Y-%m-%d %H:%M:%S`, `%m/%d/%Y %H:%M`),
-#' followed by seconds / minute-less and date-only variants.
+#' followed by seconds / minute-less variants, 12-hour (AM/PM) single-column shapes (`2020-03-01 4:15 PM`,
+#' `03/01/2020 4:15:09 PM`, `05JAN2020 4:15PM`) and date-only variants. A 12-hour string never matches a `%H`
+#' format and a 24-hour string never matches a `%p` one, so the 12-hour block changes no value that parsed before.
 #'
 #' @format A character vector.
 #' @export
@@ -99,5 +101,9 @@ DEFAULT_DATETIME_FORMATS <- c(
   "%d%b%Y %H:%M", "%Y-%m-%d %H:%M:%S", "%m/%d/%Y %H:%M",
   "%d%b%Y %H:%M:%S", "%m/%d/%Y %H:%M:%S", "%Y-%m-%d %H:%M",
   "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M",
+  "%Y-%m-%d %I:%M:%S %p", "%Y-%m-%d %I:%M %p",
+  "%m/%d/%Y %I:%M:%S %p", "%m/%d/%Y %I:%M %p",
+  "%d%b%Y %I:%M:%S %p", "%d%b%Y %I:%M %p",
+  "%Y-%m-%d %I:%M%p", "%m/%d/%Y %I:%M%p", "%d%b%Y %I:%M%p",
   "%d%b%Y", "%Y-%m-%d", "%m/%d/%Y", "%Y%m%d"
 )

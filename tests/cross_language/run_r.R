@@ -22,6 +22,7 @@ DBI::dbDisconnect(con, shutdown = TRUE)
 # 2. DQD catalog
 con <- connect("dqd.duckdb")
 res <- run_dqd_catalog(con, today = as.Date(inp$today))
+out$dqd_fingerprint <- res$Metadata$database_fingerprint
 out$dqd <- lapply(res$CheckResults, function(r) list(name = r$check_name, table = r$cdm_table_name, field = r$cdm_field_name %||% "",
                                                      violated = r$num_violated_rows, denominator = r$num_denominator_rows, status = r$execution_status))
 DBI::dbDisconnect(con, shutdown = TRUE)

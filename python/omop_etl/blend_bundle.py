@@ -133,11 +133,25 @@ def choose_blend_weight(y: Any, p_champion: Any, p_other: Any, *, grid: Sequence
     """The champion's weight ``w`` (the other component gets ``1 - w``) with the highest AUROC of ``w * p_champion + (1 - w) * p_other``
     on the rows given; ties go to the weight nearest 0.5. Pass a **tuning slice** (for example the latest pre-cutoff stays from
     :func:`omop_etl.challenger.inner_cutoff`), never the held-out stays. Returns ``{"weight", "table"}`` (aggregate only)."""
-    from sklearn.metrics import log_loss, roc_auc_score
-
     yv = np.asarray(y).astype(int)
     pa, pb = np.asarray(p_champion, dtype="float64"), np.asarray(p_other, dtype="float64")
+    if not (yv.ndim == pa.ndim == pb.ndim == 1 and len(yv) == len(pa) == len(pb)):
+        raise BlendBundleError(f"y, p_champion and p_other must be 1-D and the same length (got {len(yv)}, {len(pa)}, {len(pb)}).")
+    if not set(np.unique(yv).tolist()) <= {0, 1}:
+        raise BlendBundleError("y must be binary (0/1).")
+    n_pos = int(yv.sum())
+    if n_pos == 0 or n_pos == len(yv):
+        raise BlendBundleError("the tuning slice holds only one outcome class, so AUROC is undefined and no weight can be chosen; "
+                               "use a larger or later tuning slice that holds both events and non-events.")
+    if not (np.isfinite(pa).all() and np.isfinite(pb).all()):
+        raise BlendBundleError("p_champion and p_other must be finite (no NaN or inf).")
     grid = [round(float(g), 4) for g in (grid if grid is not None else np.linspace(0.0, 1.0, 11))]
+    if not any(0.0 < g < 1.0 for g in grid):
+        raise BlendBundleError(f"grid {grid} has no weight strictly between 0 and 1; a blend needs a positive weight on both parts.")
+    if any(not 0.0 <= g <= 1.0 for g in grid):
+        raise BlendBundleError(f"grid weights must lie in [0, 1] (got {grid}).")
+    from sklearn.metrics import log_loss, roc_auc_score
+
     table = []
     for w in grid:
         p = np.clip(w * pa + (1 - w) * pb, 1e-7, 1 - 1e-7)

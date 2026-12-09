@@ -25,7 +25,6 @@ import warnings
 
 import numpy as np
 import pandas as pd
-from scipy import stats
 
 __all__ = ["FederatedNode", "FederatedFitResult", "federated_logistic_regression", "federated_cox"]
 
@@ -153,6 +152,7 @@ def _nodes(sites: Mapping[str, Any] | Sequence[Any], min_site_n: int, noise_scal
 
 
 def _summarise(terms: list[str], beta: np.ndarray, cov: np.ndarray, ratio: str, alpha: float) -> pd.DataFrame:
+    from scipy import stats  # lazy: scipy is optional ([ml] extra)
     se = np.sqrt(np.clip(np.diag(cov), 0, None))
     z = np.divide(beta, se, out=np.full_like(beta, np.nan), where=se > 0)
     q = stats.norm.ppf(1 - alpha / 2)
