@@ -288,69 +288,6 @@ check_cross_database_discrepancy <- function(con,
   )
 }
 
-#' Verify that federated site manifests agree before pooling
-#'
-#' Checks that all site manifests (paths to `run_manifest.json` or parsed manifest lists)
-#' report the same `package_version`, `cdm_version`, and `vocabulary_version`. Refuses to
-#' pool when any two sites disagree.
-#'
-#' @param manifests A list of manifest file paths or parsed manifest lists (optionally named by site).
-#' @param require_fields Character vector of fields that must agree across sites
-#'   (default `c("package_version", "cdm_version", "vocabulary_version")`).
-#' @return A data.frame summarizing each site's checked versions, invisibly.
-#' @export
-verify_federated_manifests <- function(manifests,
-                                       require_fields = c("package_version", "cdm_version", "vocabulary_version")) {
-  if (!is.list(manifests) || length(manifests) == 0L) {
-    stop("`manifests` must be a non-empty list of manifest paths or objects.", call. = FALSE)
-  }
-  site_names <- names(manifests)
-  if (is.null(site_names)) site_names <- sprintf("Site %d", seq_along(manifests))
-
-  extract_one <- function(item) {
-    m <- if (is.character(item) && length(item) == 1L) {
-      if (!file.exists(item)) stop(sprintf("Manifest file not found: %s", item), call. = FALSE)
-      jsonlite::fromJSON(item, simplifyVector = FALSE)
-    } else if (is.list(item)) {
-      item
-    } else {
-      stop("Each manifest must be a file path or a parsed list.", call. = FALSE)
-    }
-    pkg_ver <- m$packages$omopduckdb
-    if (is.null(pkg_ver) || is.na(pkg_ver)) pkg_ver <- m$packages[["omop-duck-db"]]
-    if (is.null(pkg_ver) || is.na(pkg_ver)) pkg_ver <- m$package_version
-    cdm_ver <- m$cdm_version
-    if (is.null(cdm_ver) || is.na(cdm_ver)) cdm_ver <- m$extra$cdm_version
-    vocab_ver <- m$vocabulary_version
-    if (is.null(vocab_ver) || is.na(vocab_ver)) vocab_ver <- m$extra$vocabulary_version
-    list(
-      package_version = if (is.null(pkg_ver) || is.na(pkg_ver)) NA_character_ else as.character(pkg_ver),
-      cdm_version = if (is.null(cdm_ver) || is.na(cdm_ver)) NA_character_ else as.character(cdm_ver),
-      vocabulary_version = if (is.null(vocab_ver) || is.na(vocab_ver)) NA_character_ else as.character(vocab_ver)
-    )
-  }
-
-  parsed <- lapply(manifests, extract_one)
-  summary_df <- data.frame(
-    site = site_names,
-    package_version = vapply(parsed, `[[`, character(1L), "package_version"),
-    cdm_version = vapply(parsed, `[[`, character(1L), "cdm_version"),
-    vocabulary_version = vapply(parsed, `[[`, character(1L), "vocabulary_version"),
-    stringsAsFactors = FALSE
-  )
-
-  for (fld in require_fields) {
-    if (!fld %in% names(summary_df)) next
-    vals <- summary_df[[fld]]
-    non_na <- unique(vals[!is.na(vals) & nzchar(vals)])
-    if (length(non_na) > 1L) {
-      details <- paste(sprintf("%s=%s", summary_df$site, ifelse(is.na(vals), "<missing>", vals)), collapse = ", ")
-      stop(sprintf("Federated manifest mismatch on `%s`: %s", fld, details), call. = FALSE)
-    }
-  }
-  invisible(summary_df)
-}
-
 #' Multi-Site Federated Meta-Analysis Aggregator
 #'
 #' Computes pooled effect estimates across federated DuckDB nodes using the
@@ -367,8 +304,6 @@ verify_federated_manifests <- function(manifests,
 #' @param model Model type: `"random"` (DerSimonian-Laird, default) or `"fixed"`.
 #' @param effect_type Effect metric: `"beta"`, `"log_or"`, `"log_hr"`, or `"mean_diff"`.
 #' @param alpha Significance level for confidence intervals (default `0.05`).
-#' @param manifests Optional list of per-site run manifests (file paths or parsed lists)
-#'   verified via [verify_federated_manifests()] before pooling.
 #' @return An object of class `federated_meta_analysis` containing pooled estimates and statistics.
 #' @export
 federated_meta_analysis <- function(estimates = NULL,
@@ -380,12 +315,7 @@ federated_meta_analysis <- function(estimates = NULL,
                                     query = NULL,
                                     model = "random",
                                     effect_type = "beta",
-                                    alpha = 0.05,
-                                    manifests = NULL) {
-  manifest_summary <- NULL
-  if (!is.null(manifests)) {
-    manifest_summary <- verify_federated_manifests(manifests)
-  }
+                                    alpha = 0.05) {
   site_vec <- character(0)
   est_vec <- numeric(0)
   se_vec <- numeric(0)
@@ -485,8 +415,7 @@ federated_meta_analysis <- function(estimates = NULL,
     tau_squared = tau_sq,
     tau = tau,
     i_squared = i_sq,
-    studies = study_rows,
-    manifests = manifest_summary
+    studies = study_rows
   )
   class(res) <- c("federated_meta_analysis", "list")
   res

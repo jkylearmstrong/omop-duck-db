@@ -14,8 +14,7 @@ federated_meta_analysis(
   query = NULL,
   model = "random",
   effect_type = "beta",
-  alpha = 0.05,
-  manifests = NULL
+  alpha = 0.05
 )
 }
 \arguments{
@@ -38,9 +37,6 @@ federated_meta_analysis(
 \item{effect_type}{Effect metric: \code{"beta"}, \code{"log_or"}, \code{"log_hr"}, or \code{"mean_diff"}.}
 
 \item{alpha}{Significance level for confidence intervals (default \code{0.05}).}
-
-\item{manifests}{Optional list of per-site run manifests (file paths or parsed lists)
-verified via \code{\link[=verify_federated_manifests]{verify_federated_manifests()}} before pooling.}
 }
 \value{
 An object of class \code{federated_meta_analysis} containing pooled estimates and statistics.
