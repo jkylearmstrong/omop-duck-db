@@ -27,7 +27,8 @@ everyone.}
 
 \item{method}{One of \code{"dqd_biologic_limits"} (default), \code{"winsorize_iqr"} or \code{"z_score_cutoff"}.}
 
-\item{action}{One of \code{"nullify"} (default), \code{"clamp"} or \code{"drop_row"}.}
+\item{action}{One of \code{"nullify"} (default), \code{"clamp"}, \code{"drop_row"} or \code{"flag_indicator"} (clamp and add an
+\code{is_outlier} column).}
 
 \item{outlier_action}{Optional alias for \code{action} (e.g. \code{"winsorize"}, \code{"drop"}).}
 

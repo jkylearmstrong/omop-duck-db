@@ -50,12 +50,12 @@ Numeric columns: matched N, means, SDs, standardized mean difference (SMD), Pear
 correlation, Lin's concordance correlation coefficient (CCC), mean absolute difference and the
 share of pairs within \code{tolerance}. Other columns: percent agreement, Cohen's kappa and the
 total variation distance between the two marginal distributions. All columns: missingness in each
-table and the gap. \code{levels} gives each category's count in each table. Counts below \code{min_cell}
-(default 11) and the statistics computed from them are blanked (\code{\link[=suppress_small_counts]{suppress_small_counts()}}); key
-values are never written.
+table and the gap. \code{levels} gives each category's count in each table.
 
-This is the R counterpart of Python's \code{omop_etl.audit_matrix_parity()}; the R version reports the
-pooled (\code{ALL}) stratum only.
+Counts below \code{min_cell} (default 11) and their derived statistics are blanked.
+See \code{\link[=suppress_small_counts]{suppress_small_counts()}}. Key values are never written.
+
+R counterpart of \code{omop_etl.audit_matrix_parity()} (pooled \code{ALL} stratum only).
 }
 \examples{
 legacy <- data.frame(id = 1:40, sbp = seq(100, 139), sex = rep(c("F", "M"), 20))

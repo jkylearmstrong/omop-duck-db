@@ -159,16 +159,18 @@ explain_cohort_gaps <- function(con, reference, definition = NULL, cohort = NULL
 
 #' Compare a reference patient list with a cohort built here and explain the patients we miss
 #'
-#' Returns the patient-level overlap (`counts`: `n_reference`, `n_mapped_to_cdm`, `n_cohort`,
-#' `both`, `reference_only`, `cohort_only`, `jaccard`), the reasons for the missing patients
-#' (`gaps`, see [explain_cohort_gaps()]), and, when `index_date_col` names a date in the
-#' reference, how many matched patients have the same index date and how far apart the others are
-#' (`dates`; the nearest `cohort_start_date` is used when the cohort has several). Counts only
-#' unless `include_person_rows = TRUE`.
+#' Returns the patient-level overlap (`counts`) and reasons for missing patients (`gaps`).
+#'
+#' `counts` holds `n_reference`, `n_mapped_to_cdm`, and `n_cohort`, plus
+#' `both`, `reference_only`, `cohort_only`, and `jaccard`.
+#'
+#' See [explain_cohort_gaps()] for `gaps`.
+#' When `index_date_col` is given, `dates` reports exact index-date matches and date gaps
+#' (using the nearest `cohort_start_date`). Counts only unless `include_person_rows = TRUE`.
 #'
 #' @inheritParams explain_cohort_gaps
 #' @param index_date_col Optional name of a date column in `reference`.
-#' @return A list with `counts`, `gaps`, `dates` (or `NULL`) and `persons` (or `NULL`).
+#' @return A list with `counts`, `gaps`, `dates`, and `persons`.
 #' @examples
 #' \dontrun{
 #' # a legacy extraction's patient list (one identifier per row, optionally its index date)

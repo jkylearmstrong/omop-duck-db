@@ -8,12 +8,12 @@
 #' correlation, Lin's concordance correlation coefficient (CCC), mean absolute difference and the
 #' share of pairs within `tolerance`. Other columns: percent agreement, Cohen's kappa and the
 #' total variation distance between the two marginal distributions. All columns: missingness in each
-#' table and the gap. `levels` gives each category's count in each table. Counts below `min_cell`
-#' (default 11) and the statistics computed from them are blanked ([suppress_small_counts()]); key
-#' values are never written.
+#' table and the gap. `levels` gives each category's count in each table.
 #'
-#' This is the R counterpart of Python's `omop_etl.audit_matrix_parity()`; the R version reports the
-#' pooled (`ALL`) stratum only.
+#' Counts below `min_cell` (default 11) and their derived statistics are blanked.
+#' See [suppress_small_counts()]. Key values are never written.
+#'
+#' R counterpart of `omop_etl.audit_matrix_parity()` (pooled `ALL` stratum only).
 #'
 #' @param legacy_df,omop_df The two tables. Duplicate keys in either one are an error.
 #' @param key_col Key column name(s) present in both.

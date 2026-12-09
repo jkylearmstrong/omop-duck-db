@@ -44,15 +44,18 @@ reconcile_cohort(
 \item{include_person_rows}{Return one row per reference patient with its reason.}
 }
 \value{
-A list with \code{counts}, \code{gaps}, \code{dates} (or \code{NULL}) and \code{persons} (or \code{NULL}).
+A list with \code{counts}, \code{gaps}, \code{dates}, and \code{persons}.
 }
 \description{
-Returns the patient-level overlap (\code{counts}: \code{n_reference}, \code{n_mapped_to_cdm}, \code{n_cohort},
-\code{both}, \code{reference_only}, \code{cohort_only}, \code{jaccard}), the reasons for the missing patients
-(\code{gaps}, see \code{\link[=explain_cohort_gaps]{explain_cohort_gaps()}}), and, when \code{index_date_col} names a date in the
-reference, how many matched patients have the same index date and how far apart the others are
-(\code{dates}; the nearest \code{cohort_start_date} is used when the cohort has several). Counts only
-unless \code{include_person_rows = TRUE}.
+Returns the patient-level overlap (\code{counts}) and reasons for missing patients (\code{gaps}).
+}
+\details{
+\code{counts} holds \code{n_reference}, \code{n_mapped_to_cdm}, and \code{n_cohort}, plus
+\code{both}, \code{reference_only}, \code{cohort_only}, and \code{jaccard}.
+
+See \code{\link[=explain_cohort_gaps]{explain_cohort_gaps()}} for \code{gaps}.
+When \code{index_date_col} is given, \code{dates} reports exact index-date matches and date gaps
+(using the nearest \code{cohort_start_date}). Counts only unless \code{include_person_rows = TRUE}.
 }
 \examples{
 \dontrun{
