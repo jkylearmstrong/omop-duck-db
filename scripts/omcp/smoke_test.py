@@ -1,7 +1,7 @@
 """Smoke test for the fastomop/omcp read-only demo over stdio.
 
 Checks:
-1. Schema listing names ``person`` and ``concept``.
+1. The schema tool reports schema ``main`` on DuckDB (omcp 4922d41 returns only that, no table list).
 2. A ``person`` count through omcp equals a direct DuckDB count.
 3. A condition lookup returns a concept.
 4. ``CREATE TABLE`` and a ``*_source_value`` query are refused.
@@ -54,6 +54,7 @@ async def run_smoke(db_path: Path, command: str, args: list[str], env_overrides:
     env = os.environ.copy()
     env.update(
         {
+            "DB_TYPE": "duckdb",
             "CDM_SCHEMA": "main",
             "VOCAB_SCHEMA": "main",
             "DB_READ_ONLY": "true",
@@ -72,27 +73,20 @@ async def run_smoke(db_path: Path, command: str, args: list[str], env_overrides:
             tool_names = {t.name for t in tools_resp.tools}
             print("Available omcp tools:", sorted(tool_names))
 
-            # 1. Schema listing names person and concept
-            schema_tool = next(
-                (n for n in ("get_schema", "list_tables", "get_cdm_schema", "describe_schema") if n in tool_names),
-                None,
-            )
-            if schema_tool is None:
-                # Fallback: inspect resources or first schema-like tool
-                schema_tool = next((n for n in tool_names if "schema" in n or "table" in n), None)
-            assert schema_tool is not None, f"No schema listing tool found in {sorted(tool_names)}"
+            # Tool names as registered by omcp 4922d41 (src/omcp/main.py).
+            schema_tool, query_tool, cond_tool = "Get_Information_Schema", "Select_Query", "Lookup_Condition"
+            missing = {schema_tool, query_tool, cond_tool} - tool_names
+            assert not missing, f"omcp tools missing: {sorted(missing)}; it has {sorted(tool_names)}"
+
+            # 1. omcp reports the schema prefix it was given (CDM_SCHEMA=main) and the DuckDB dialect.
+            #    At 4922d41 this tool returns only those two values, not a table listing.
             schema_res = await session.call_tool(schema_tool, {})
             schema_txt = _text_of(schema_res).lower()
-            assert "person" in schema_txt and "concept" in schema_txt, (
-                f"Schema listing did not name person and concept: {schema_txt[:300]}"
+            assert "schema: main" in schema_txt and "duckdb" in schema_txt, (
+                f"Schema tool did not report schema main on duckdb: {schema_txt[:300]}"
             )
 
             # 2. Person count through omcp equals direct DuckDB count
-            query_tool = next(
-                (n for n in ("execute_query", "run_query", "query", "execute_sql") if n in tool_names),
-                None,
-            )
-            assert query_tool is not None, f"No SQL query tool found in {sorted(tool_names)}"
             count_res = await session.call_tool(query_tool, {"query": "SELECT COUNT(*) AS n FROM person"})
             count_txt = _text_of(count_res)
             assert str(direct_person_count) in count_txt, (
@@ -100,9 +94,7 @@ async def run_smoke(db_path: Path, command: str, args: list[str], env_overrides:
             )
 
             # 3. Condition lookup returns a concept
-            cond_tool = next((n for n in ("lookup_condition", "search_condition") if n in tool_names), None)
-            assert cond_tool is not None, f"No condition lookup tool found in {sorted(tool_names)}"
-            cond_res = await session.call_tool(cond_tool, {"query": "Diabetes"})
+            cond_res = await session.call_tool(cond_tool, {"term": "Diabetes"})
             cond_txt = _text_of(cond_res)
             assert "Diabetes" in cond_txt or "201820" in cond_txt, (
                 f"Condition lookup did not return expected concept: {cond_txt[:300]}"

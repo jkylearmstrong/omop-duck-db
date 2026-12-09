@@ -18,6 +18,7 @@ if [[ "${DB_PATH}" != /* ]]; then
   DB_PATH="${REPO_ROOT}/${DB_PATH}"
 fi
 
+export DB_TYPE=duckdb
 export CDM_SCHEMA=main
 export VOCAB_SCHEMA=main
 export DB_READ_ONLY=true
@@ -54,4 +55,6 @@ if expected not in rows:
     sys.exit(1)
 PY
 
-exec uvx --from "git+https://github.com/fastomop/omcp@4922d41" omcp
+# omcp 4922d41 imports mcp.server.fastmcp (renamed in mcp 2.x) and its ibis backend calls
+# DuckDBPyConnection.fetch_arrow_table (gone in duckdb 2.x): keep both below 2.
+exec uvx --with "mcp<2" --with "duckdb<2" --from "git+https://github.com/fastomop/omcp@4922d41" omcp

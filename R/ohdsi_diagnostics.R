@@ -269,7 +269,9 @@ run_cohort_diagnostics <- function(cdm_path,
   export_dir <- file.path(out_dir, paste0("cohort_diagnostics_", database_id))
   dir.create(export_dir, recursive = TRUE, showWarnings = FALSE)
 
-  CohortDiagnostics::executeDiagnostics(
+  # CohortDiagnostics is not on CRAN, so it is not in DESCRIPTION; look the function up at run time.
+  execute_diagnostics <- getExportedValue("CohortDiagnostics", "executeDiagnostics")
+  execute_diagnostics(
     cohortDefinitionSet = cohorts[, c("cohortId", "cohortName", "json", "sql"), drop = FALSE],
     exportFolder = export_dir,
     databaseId = database_id,

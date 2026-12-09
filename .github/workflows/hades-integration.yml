@@ -97,7 +97,7 @@ jobs:
 
       - uses: r-lib/actions/setup-r-dependencies@v2
         with:
-          extra-packages: any::testthat, any::CohortGenerator, any::CohortDiagnostics, any::CodelistGenerator, any::CDMConnector, any::omopgenerics, any::CirceR, any::DatabaseConnector, any::SqlRender, any::duckdb
+          extra-packages: any::testthat, any::CohortGenerator, github::OHDSI/CohortDiagnostics, any::CodelistGenerator, any::CDMConnector, any::omopgenerics, any::CirceR, any::DatabaseConnector, any::SqlRender, any::duckdb
           needs: check
 
       - name: Check R duckdb is 2.x

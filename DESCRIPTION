@@ -52,7 +52,6 @@ Suggests:
     callr,
     DatabaseConnector,
     CohortGenerator,
-    CohortDiagnostics,
     CodelistGenerator,
     CDMConnector,
     omopgenerics,
