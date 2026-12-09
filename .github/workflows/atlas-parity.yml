@@ -26,6 +26,10 @@ on:
       - "tests/test_atlas_fixture.py"
       - ".github/workflows/atlas-parity.yml"
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   webapi-postgres:
     runs-on: ubuntu-latest

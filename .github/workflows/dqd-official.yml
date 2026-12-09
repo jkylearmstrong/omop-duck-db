@@ -23,6 +23,10 @@ on:
       - ".github/scripts/dqd_official_concept_level.R"
       - ".github/workflows/dqd-official.yml"
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   concept-level:
     runs-on: ubuntu-latest

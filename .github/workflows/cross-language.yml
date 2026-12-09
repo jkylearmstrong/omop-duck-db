@@ -13,8 +13,13 @@ on:
       - "tests/cross_language/**"
       - ".github/workflows/cross-language.yml"
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   python-vs-r:
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     env:
       GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}

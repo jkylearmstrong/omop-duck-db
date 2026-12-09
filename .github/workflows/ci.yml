@@ -6,8 +6,13 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   secret-scan:
+    timeout-minutes: 10
     # Fails the build on a committed credential; fetch-depth 0 lets gitleaks scan the full history.
     runs-on: ubuntu-latest
     steps:
@@ -28,6 +33,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   r-check:
+    timeout-minutes: 45
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -73,6 +79,7 @@ jobs:
           upload-snapshots: true
 
   python-test:
+    timeout-minutes: 30
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -110,6 +117,7 @@ jobs:
         run: pytest tests/ -v
 
   python-only:
+    timeout-minutes: 25
     # Proves the Python package works standalone with no R installed at all --
     # the real target for this: GPU/deep-learning machines running just the
     # ETL/inference side, no R toolchain. tests/test_etl_parity.py must SKIP
@@ -137,6 +145,7 @@ jobs:
         run: pytest tests/ -v
 
   schema-keys-numeric:
+    timeout-minutes: 20
     # build_schema() builds tables only by default. This job exercises the opt-in path, keys = TRUE / keys=True, in
     # both languages: every CDM primary key and index applied before and after a PCORnet load, keyed and unkeyed
     # builds holding identical rows, and the NUMERIC -> DOUBLE rewrite keeping measurement values exactly.
@@ -173,6 +182,7 @@ jobs:
           df <- as.data.frame(res); stopifnot(sum(df$failed) == 0, sum(df$skipped) == 0, sum(df$passed) >= 10)'
 
   docker-build:
+    timeout-minutes: 90
     # Docker isn't available the same way on windows-latest/macos-latest
     # runners; this validates the containerized path on Linux only.
     # Built natively on amd64 and on arm64 (the DGX Spark's architecture), then checked inside the image:
@@ -211,6 +221,7 @@ jobs:
         run: docker run --rm omopduckdb:ci python scripts/container_smoke_test.py
 
   paper-duckdb-1x:
+    timeout-minutes: 30
     # The paper's reproduction path. The package supports DuckDB 1.x and 2.x and every other job tests 2.x; the
     # shallow-models paper's runs (C370 to C372) used duckdb 1.5.6 in Python and R. This job installs exactly that
     # (constraints/paper-duckdb.txt; install_duckdb.R --paper) and runs the whole suite, R parity included. Blocking:

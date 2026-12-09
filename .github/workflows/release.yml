@@ -26,8 +26,13 @@ on:
       - "v*"
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-check:
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -48,6 +53,7 @@ jobs:
           path: dist/
 
   publish-pypi:
+    timeout-minutes: 15
     needs: build-check
     runs-on: ubuntu-latest
     # This environment is the manual-approval gate -- see setup notes above.

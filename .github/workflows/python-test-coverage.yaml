@@ -8,8 +8,13 @@ on:
 
 permissions: read-all
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   python-test-coverage:
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     # Oracle Free, so the live Oracle tests (tests/test_oracle_roundtrip.py, the Oracle half of tests/test_live_databases.py) count
     # towards coverage; without OMOP_TEST_ORACLE_URL they skip.

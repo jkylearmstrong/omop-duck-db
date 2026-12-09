@@ -12,8 +12,13 @@ on:
       - "tests/testthat/test-cohortgenerator-integration.R"
       - ".github/workflows/hades-integration.yml"
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   cohortgenerator:
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     env:
       GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
