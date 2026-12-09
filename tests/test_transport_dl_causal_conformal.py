@@ -130,3 +130,54 @@ def test_realmlp_pretrain_and_causal_audit():
     slices = discover_error_slices(df, outcome, p_hat, slice_cols=["age", "metformin"], min_slice_n=25)
     assert not slices.empty
     assert "oe_ratio" in slices.columns
+
+
+def _logit_slope(y: np.ndarray, p: np.ndarray) -> float:
+    """Calibration slope: coefficient of logit(p) in a logistic fit of y."""
+    from sklearn.linear_model import LogisticRegression
+
+    lp = np.log(np.clip(p, 1e-6, 1 - 1e-6) / np.clip(1 - p, 1e-6, 1)).reshape(-1, 1)
+    return float(LogisticRegression(C=1e6).fit(lp, y).coef_[0, 0])
+
+
+def test_realmlp_does_not_memorise_upsampled_rows_or_saturate_on_heavy_tails():
+    # E29 regression: a 50/50 sample made by repeating minority rows, plus one heavy-tailed column,
+    # gave held-out calibration slope 0.10. Early stopping on distinct rows + smooth clipping keep it sane.
+    from sklearn.metrics import roc_auc_score
+
+    rng = np.random.default_rng(5)
+    n = 4000
+    x = rng.normal(size=(n, 8)).astype(np.float32)
+    x[:, 7] = rng.standard_cauchy(size=n).astype(np.float32)  # heavy tail, no signal
+    logit = -2.2 + 0.9 * x[:, 0] - 0.6 * x[:, 1] + 0.4 * x[:, 2]
+    y = (rng.random(n) < 1 / (1 + np.exp(-logit))).astype(np.float32)
+    tr, te = slice(0, 3000), slice(3000, n)
+    pos = np.flatnonzero(y[tr] == 1)
+    neg = np.flatnonzero(y[tr] == 0)
+    up = rng.choice(pos, size=len(neg), replace=True)
+    idx = np.concatenate([neg, up])
+    probs = fit_predict_realmlp(x[tr][idx], y[tr][idx], x[te], epochs=40, width=64, n_blocks=2, random_state=3)
+    auc = roc_auc_score(y[te], probs)
+    slope = _logit_slope(y[te], probs)
+    assert auc > 0.70
+    assert slope > 0.5  # was ~0.1 before the fix
+
+
+def test_mondrian_conformal_is_class_conditional_by_default():
+    # E29 regression: with ~10% positives, marginal thresholds covered 90% of stays overall but only ~4%
+    # of readmitted stays. Class-conditional (site, label) thresholds cover each label separately.
+    rng = np.random.default_rng(11)
+    n = 6000
+    sites = rng.choice(["s1", "s2", "s3"], size=n)
+    y = (rng.random(n) < 0.10).astype(int)
+    probs = np.clip(0.08 + 0.12 * y + rng.normal(0, 0.06, size=n), 0.001, 0.999)
+    cal, te = slice(0, 3000), slice(3000, n)
+    cp = MondrianConformalClassifier(alpha=0.10, min_site_n=30).fit(probs[cal], y[cal], sites[cal])
+    cov = cp.predict_sets(probs[te], sites[te]).evaluate_coverage(y[te], sites[te])
+    assert {"coverage_y1", "coverage_y0"} <= set(cov.columns)
+    assert (cov["coverage_y1"] >= 0.80).all()
+    assert (cov["coverage_y0"] >= 0.80).all()
+
+    marginal = MondrianConformalClassifier(alpha=0.10, min_site_n=30, class_conditional=False).fit(probs[cal], y[cal], sites[cal])
+    cov_m = marginal.predict_sets(probs[te], sites[te]).evaluate_coverage(y[te], sites[te])
+    assert (cov_m["coverage"] >= 0.85).all()

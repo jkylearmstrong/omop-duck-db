@@ -54,15 +54,28 @@ def fit_predict_realmlp(
     lr: float = 2e-3,
     weight_decay: float = 1e-4,
     random_state: int = 42,
+    val_fraction: float = 0.1,
+    patience: int = 5,
 ) -> np.ndarray:
-    """Fit a RealMLP-style tabular network and return predicted probabilities."""
+    """Fit a RealMLP-style tabular network and return predicted probabilities.
+
+    Inputs are median-imputed, standardised and smoothly clipped (``x / sqrt(1 + (x / 3)^2)``, as RealMLP's robust preprocessing), so one
+    heavy-tailed column cannot saturate the stem. ``val_fraction`` of the training rows is held out **by distinct row** (copies of an
+    upsampled row never straddle it; :func:`omop_etl.deep_models._validation_split`) for early stopping with ``patience`` epochs, and the
+    best-validation weights predict ``x_test``: without it the network memorised the repeated minority rows of a 50/50 training sample
+    (E29 held-out: AUROC 0.651, calibration slope 0.10)."""
     torch = _torch()
     nn = torch.nn
     torch.manual_seed(int(random_state))
 
     x_tr_s, x_te_s = _prep(x_train, x_test)
+    x_tr_s = (x_tr_s / np.sqrt(1.0 + (x_tr_s / 3.0) ** 2)).astype(np.float32)
+    x_te_s = (x_te_s / np.sqrt(1.0 + (x_te_s / 3.0) ** 2)).astype(np.float32)
     y_tr = np.asarray(y_train, dtype=np.float32)
     n_in = x_tr_s.shape[1]
+    from omop_etl.deep_models import _validation_split
+
+    va, tr_rows = _validation_split(x_tr_s, float(val_fraction), np.random.default_rng(int(random_state)))
 
     class _RealBlock(nn.Module):
         def __init__(self, d: int, p: float) -> None:
@@ -95,12 +108,15 @@ def fit_predict_realmlp(
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(int(epochs), 1))
     bce = nn.BCEWithLogitsLoss()
 
-    x_t = torch.from_numpy(x_tr_s)
-    y_t = torch.from_numpy(y_tr)
+    x_t = torch.from_numpy(x_tr_s[tr_rows])
+    y_t = torch.from_numpy(y_tr[tr_rows])
+    x_v = torch.from_numpy(x_tr_s[va]) if len(va) else None
+    y_v = torch.from_numpy(y_tr[va]) if len(va) else None
     n = len(x_t)
+    best, bad, best_state = float("inf"), 0, None
 
-    net.train()
     for _ in range(int(epochs)):
+        net.train()
         perm = torch.randperm(n)
         for i in range(0, n, int(batch_size)):
             idx = perm[i : i + int(batch_size)]
@@ -109,6 +125,19 @@ def fit_predict_realmlp(
             loss.backward()
             opt.step()
         sched.step()
+        if x_v is not None:
+            net.eval()
+            with torch.no_grad():
+                v = float(bce(net(x_v), y_v))
+            if v < best - 1e-5:
+                best, bad = v, 0
+                best_state = {k: t.detach().clone() for k, t in net.state_dict().items()}
+            else:
+                bad += 1
+                if bad >= int(patience):
+                    break
+    if best_state is not None:
+        net.load_state_dict(best_state)
 
     net.eval()
     with torch.no_grad():
