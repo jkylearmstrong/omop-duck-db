@@ -210,7 +210,7 @@ class ModelBundle:
         return None
 
     def predict_proba(self, X: np.ndarray, X_seq: np.ndarray | None = None) -> np.ndarray:
-        """Blend + calibrate a matrix already ordered as ``feature_names`` (no NaN)."""
+        """Blend + calibrate a matrix already ordered as ``feature_names`` (no NaN, unless the spec says ``"missing": "native"``)."""
         w = np.array([c.weight for c in self.components], dtype="float64")
         p = sum(wi * c.predict_calibrated(X, self.feature_names, X_seq=X_seq) for wi, c in zip(w, self.components)) / w.sum()
         cal = self.calibration
@@ -318,7 +318,8 @@ def score_cohort(
     Returns the key columns (default: non-feature columns ending in ``_id``), ``prob`` and ``risk_tier``. The frame is
     validated against the bundle's feature contract first (``on_violation`` raise|clip|nullify, see
     :func:`omop_etl.feature_contract.validate_feature_frame`); remaining NaN are filled with each feature's ``impute``
-    value (error if a NaN has none).
+    value (error if a NaN has none), unless the spec says ``"missing": "native"`` (0.49.0, :func:`omop_etl.blend_bundle.compose_components_bundle`):
+    then NaN reach the components, which handle them as they did in training.
 
     ``check_concepts`` (a DuckDB connection, a registry mapping or a registry JSON file) first checks the custom concept ids recorded in the
     bundle's feature spec against this site's (:func:`omop_etl.bundle_concepts.validate_bundle_concepts`) and raises on a mismatch.
@@ -355,7 +356,8 @@ def score_cohort(
                 raise ValueError(msg)
             import warnings
             warnings.warn(msg, stacklevel=2)
-    for f in b.feature_spec["features"]:
+    native = b.feature_spec.get("missing") == "native"  # 0.49.0: the components handle missing values themselves, as in training
+    for f in ([] if native else b.feature_spec["features"]):
         n = f["name"]
         if X[n].isna().any():
             if f.get("impute") is None:

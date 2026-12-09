@@ -1,7 +1,12 @@
 # omopduckdb (development version)
 
-In-stay procedure groups and a stricter champion-challenger gate for the deep-model / champion track. No model, table or manuscript-text change: the shallow-models paper path is unchanged. The gate's defaults change, as described below.
+In-stay procedure groups, a stricter champion-challenger gate and a champion v3 bundle for the deep-model / champion track. No model, table or manuscript-text change: the shallow-models paper path is unchanged. The gate's defaults change, as described below.
 
+- **Champion v3 bundle: XGBoost seeds + TabM + sequence network** (deep-model / champion track; not the paper). New `scripts/export_full_blend.py` fits the three families on the study features plus the extra-feature tables. Each family gets a third of the weight, fixed in advance, and the trees' third is split over their seeds. The script writes a pre-cutoff bundle, checks that the CPU-scored bundle reproduces the in-memory blend, judges it with the promotion gate, then refits on every stay with capacity risk tiers. It registers nothing.
+  - Test E27 (2026-12-09): on the frozen hold-out this blend reached AUROC 0.728, against 0.713 for champion v1, and passed the gate.
+  - New in `omop_etl.blend_bundle`: `export_tabm_scorer()` (TabM networks as one TorchScript file), `export_xgboost_components()` and `compose_components_bundle()`.
+  - New `capture=` in `make_gbm_fit_predict(kind="xgboost")`: it keeps each booster cut at its best iteration.
+  - Missing values reach every component as they did in training. The bundle's feature spec says `"missing": "native"`, so `score_cohort()` no longer fills them. XGBoost handles NaN natively, and each network, sequence networks included, fills NaN with its own training medians inside the TorchScript file. Earlier bundles are unchanged: they have no `"missing"` key, and their TorchScript files are already written.
 - **In-stay procedure groups** (opt-in). New module `omop_etl.procedure_groups` and `scripts/extract_procedure_groups.py`. They take every `procedure_occurrence` row of each index stay: the row carries the stay's visit, or the stay's person and a date inside the stay. Each standard concept is rolled up its own vocabulary's hierarchy: `concept_ancestor` ancestors 1 or 2 levels up that are standard or classification concepts, with `concept_relationship` 'Is a' where the vocabulary has no such rows. The output is:
   - one 0/1 `proc_grp_<concept_id>` flag per group;
   - `proc_n` (distinct concept-days), `proc_rows` (`procedure_occurrence` rows, as E20 counted them), `proc_n_distinct`, `proc_any` and `proc_days_last_to_discharge`.
