@@ -3226,6 +3226,16 @@ def etl_pcornet(
     _dth_rec = load_death(con, source_dir, site_id=site_id, disambiguate_patids=disambiguate_patids)
     if _dth_rec is not None:
         date_report.append(_dth_rec)
+    _enc_path = find_source_file(source_dir, "encounter")
+    if _enc_path is not None:  # 0.47.0: payer, DRG and admitting source into payer_plan_period / cost / visit_occurrence
+        try:
+            from omop_etl.encounter_fields import backfill_encounter_fields
+
+            _enc = backfill_encounter_fields(con, _enc_path, provider=find_source_file(source_dir, "provider"))
+            print(f"Encounter fields: primary payer {_enc['payer_primary']:,}, DRG {_enc['drg']:,}, admitting source "
+                  f"{_enc['admitted_from']:,} visits")
+        except Exception as exc:  # an extract without these columns, or an unusual file format: the build goes on without them
+            print(f"Skipping encounter fields (payer, DRG, admitting source): {exc}")
 
     _APPEND.clear()
     # the era and observation-period builders each clear their own table, so append mode needs no up-front delete
