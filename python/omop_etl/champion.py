@@ -64,12 +64,14 @@ def export_study_bundle(df: pd.DataFrame, out_dir: str | Path, *, model: str = "
                         random_state: int = 42, calibration: str | None = "prevalence",
                         capacity_tiers: Sequence[Mapping[str, Any]] | None = DEFAULT_CAPACITY_TIERS,
                         holdout_cutoff: str | None = None, date_col: str = "admit_date", name: str = "readmission-30d",
-                        version: str = "1", check_rows: int = 5000, check_tol: float = 1e-6) -> dict[str, Any]:
+                        version: str = "1", check_rows: int = 5000, check_tol: float = 1e-6, extra_columns: Sequence[str] = ()) -> dict[str, Any]:
     """Refit the selected configuration on ``df`` (the study's analysed frame, one row per stay) and write a bundle to ``out_dir``.
 
     ``config`` defaults to the benchmark manifest's ``selected[model]["best_by_f1"]``. With ``benchmark_manifest`` (a dict or the
     path of ``<prefix>_benchmark_manifest.json``) the modelling matrix must have the benchmark's feature-spec hash, else
-    :class:`ChampionExportError`. Returns the provenance dict (also written as ``provenance.json``)."""
+    :class:`ChampionExportError`. Returns the provenance dict (also written as ``provenance.json``).
+    ``extra_columns`` (0.47.0): columns of ``df`` beyond the study's features (an encounter-fields table); they are fitted and stored in
+    the bundle like any feature, and the benchmark hash is checked on the matrix without them."""
     from sklearn.impute import SimpleImputer
 
     from omop_etl import __version__ as package_version
@@ -91,8 +93,10 @@ def export_study_bundle(df: pd.DataFrame, out_dir: str | Path, *, model: str = "
         config = bench["selected"][model]["best_by_f1"]
 
     X, y = prepare_model_matrix(df, label_col=label_col)
+    extra = [c for c in X.columns if c in set(extra_columns)]
     sha = _feature_sha(X)
-    if bench is not None and bench.get("feature_spec_sha256") != sha:
+    base_sha = _feature_sha(X.drop(columns=extra)) if extra else sha
+    if bench is not None and bench.get("feature_spec_sha256") != base_sha:
         raise ChampionExportError(f"the modelling matrix (feature hash {sha[:12]}) is not the benchmark's "
                                   f"({str(bench.get('feature_spec_sha256'))[:12]}): different features, order or dtypes.")
     rows = np.arange(len(y))
@@ -168,7 +172,7 @@ def export_study_bundle(df: pd.DataFrame, out_dir: str | Path, *, model: str = "
     diff = float(np.max(np.abs(got - expect))) if n_check else 0.0
     prov = {"model": model, "config": config, "package_version": package_version, "xgboost_version": _xgb_version(),
             "best_iteration": best_iteration, "feature_spec_sha256": sha, "n_features": int(X.shape[1]),
-            "benchmark_feature_spec_sha256": bench.get("feature_spec_sha256") if bench else None,
+            "benchmark_feature_spec_sha256": bench.get("feature_spec_sha256") if bench else None, "extra_features": extra,
             "n_train": int(len(ytr)), "train_rate": round(rate, 6), "holdout_cutoff": holdout_cutoff, "date_col": date_col if holdout_cutoff else None,
             "n_holdout": int(len(y) - len(ytr)), "random_state": random_state, "calibration": cal, "risk_tiers": tiers,
             "check": {"rows": n_check, "max_abs_diff": diff, "tolerance": check_tol, "ok": diff <= check_tol}}

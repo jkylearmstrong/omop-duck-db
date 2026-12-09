@@ -40,8 +40,9 @@ from run_challenger import _subgroups  # noqa: E402
 
 def _score(bundle_dir, X: pd.DataFrame, rows) -> np.ndarray:
     b = load_model_bundle(bundle_dir)
-    if [f["name"] for f in b.feature_spec["features"]] != list(X.columns):
-        raise SystemExit("a bundle's features are not the modelling matrix's (names or order).")
+    names = [f["name"] for f in b.feature_spec["features"]]
+    if not set(names) <= set(X.columns) or [c for c in X.columns if c in set(names)] != names:
+        raise SystemExit("a bundle's features are not in the modelling matrix (names or order).")
     filled = X.iloc[rows].fillna({f["name"]: f["impute"] for f in b.feature_spec["features"]})
     return b.predict_proba(filled[b.feature_names].to_numpy("float64"))
 
@@ -57,14 +58,17 @@ def main(argv=None) -> int:
     p.add_argument("--name", default="readmission-30d"); p.add_argument("--version", default="2")
     p.add_argument("--subgroup-col", action="append", default=[]); p.add_argument("--criteria"); p.add_argument("--n-boot", type=int, default=1000)
     p.add_argument("--skip-full", action="store_true", help="do not also fit the all-stays bundle")
+    p.add_argument("--extra-features", help="folder written by extract_encounter_fields.py: its columns are added to the study features "
+                   "(0.47.0; deep-model / champion track, never the paper); the champion comparator keeps its own features")
     a = p.parse_args(argv)
     t0 = time.time()
     out = Path(a.out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    df = load_study_frame(a.private_dir, a.run_json)
+    df = load_study_frame(a.private_dir, a.run_json, extra_features=a.extra_features)
+    extra_cols = list(df.attrs.get("extra_columns", []))
     X, y = prepare_model_matrix(df)
     _, te = temporal_split_rows(df, a.cutoff)
-    kw = dict(config=a.config, benchmark_manifest=a.benchmark, name=a.name, version=a.version)
+    kw = dict(config=a.config, benchmark_manifest=a.benchmark, name=a.name, version=a.version, extra_columns=extra_cols)
     pre = export_study_bundle(df, out / f"pre_{a.cutoff}", holdout_cutoff=a.cutoff, **kw)
     print(f"omop-duck-db {__version__}; pre-cutoff bundle: {pre['n_train']:,} stays, config {pre['config']}, best iteration {pre.get('best_iteration')}, "
           f"reproduction max|diff| {pre['check']['max_abs_diff']:.2g}")
@@ -78,7 +82,7 @@ def main(argv=None) -> int:
     rep = {"challenger": heldout_report(yte, p_new), "champion": heldout_report(yte, p_ch)}
     evidence = {"package_version": __version__, "challenger_config": a.config, "cutoff": a.cutoff, "heldout": rep, "passed": gate["passed"],
                 "gate": gate["checks"].to_dict(orient="records"), "criteria": gate["criteria"], "n_heldout": int(len(te)),
-                "provenance_challenger": {k: pre[k] for k in ("config", "best_iteration", "n_train", "train_rate", "feature_spec_sha256")},
+                "provenance_challenger": {k: pre[k] for k in ("config", "best_iteration", "n_train", "train_rate", "feature_spec_sha256", "extra_features")},
                 "seconds": round(time.time() - t0, 1)}
     (out / "challenger_evidence.json").write_text(json.dumps(evidence, indent=1, default=str), encoding="utf-8")
     pd.DataFrame({"y": yte, "p_champion": p_ch, "p_challenger": p_new}).to_parquet(out / "heldout_scores.parquet")  # row-level: private
