@@ -35,10 +35,13 @@ class ChallengerError(RuntimeError):
     """The rebuilt frame is not the benchmark's (rows, order, features) or the cutoff leaves no training or held-out stays."""
 
 
-def load_study_frame(private_dir: str | Path, decisions: Mapping[str, Any] | str | Path) -> pd.DataFrame:
+def load_study_frame(private_dir: str | Path, decisions: Mapping[str, Any] | str | Path, *, extra_features: str | Path | None = None
+                     ) -> pd.DataFrame:
     """The pooled analysed frame of a run: every ``features_<site>.parquet`` of ``private_dir`` (not ``features_all_*``), pooled in the
     canonical order and with the run's lab and duplicate-predictor decisions applied, as :func:`omop_etl.study_run.run_study` does before
-    it fits the models. ``decisions`` is the ``"decisions"`` object of the run's ``Study_run.json`` (or the path of that file)."""
+    it fits the models. ``decisions`` is the ``"decisions"`` object of the run's ``Study_run.json`` (or the path of that file).
+    ``extra_features`` (0.47.0): the folder or parquet of :func:`omop_etl.encounter_fields.save_encounter_fields`, joined by site and
+    visit; the added names are in ``frame.attrs["extra_columns"]``."""
     from omop_etl.study_run import _canonical_order, apply_lab_decisions, drop_duplicate_predictors
 
     if isinstance(decisions, (str, Path)):
@@ -47,7 +50,13 @@ def load_study_frame(private_dir: str | Path, decisions: Mapping[str, Any] | str
     if not files:
         raise ChallengerError(f"no features_<site>.parquet in {private_dir}.")
     pooled = _canonical_order([pd.read_parquet(p) for p in files])
-    return apply_lab_decisions(drop_duplicate_predictors(pooled), dict(decisions))
+    out = apply_lab_decisions(drop_duplicate_predictors(pooled), dict(decisions))
+    if extra_features is not None:  # 0.47.0: an encounter-fields table (deep-model / champion track; the paper's frame never has it)
+        from omop_etl.encounter_fields import join_encounter_fields, load_encounter_fields
+
+        out, cols = join_encounter_fields(out, load_encounter_fields(extra_features))
+        out.attrs["extra_columns"] = cols
+    return out
 
 
 def _feature_sha(X: pd.DataFrame) -> str:
@@ -109,7 +118,7 @@ def fit_temporal_challenger(df: pd.DataFrame, fit_predict: Callable[[np.ndarray,
                             champion_bundle: str | Path | None = None, benchmark_manifest: Mapping[str, Any] | str | Path | None = None,
                             label_col: str = "readmitted_30d", date_col: str = "admit_date", random_state: int = 42, calibration: str | None = "prevalence",
                             top_fraction: float = 0.10, name: str = "challenger", row_ids: bool = False,
-                            rows: Sequence[int] | np.ndarray | None = None) -> dict[str, Any]:
+                            rows: Sequence[int] | np.ndarray | None = None, extra_columns: Sequence[str] = ()) -> dict[str, Any]:
     """Fit ``fit_predict`` on the stays admitted before ``cutoff`` and score the rest.
 
     Preparation matches :func:`omop_etl.champion.export_study_bundle`: :func:`omop_etl.study_report.prepare_model_matrix`, the 50/50
@@ -123,6 +132,9 @@ def fit_temporal_challenger(df: pd.DataFrame, fit_predict: Callable[[np.ndarray,
     pre-cutoff rows and an earlier date it tunes on a validation slice that never touches the held-out stays. Row numbers handed to
     ``fit_predict`` stay positions in the whole ``df``. ``fit_predict=None`` (0.45.0) fits nothing and scores only the champion, for
     judging probabilities produced elsewhere (for example by OHDSI DeepPatientLevelPrediction).
+    ``extra_columns`` (0.47.0): columns of ``df`` added to the study's features (for example by
+    :func:`omop_etl.encounter_fields.join_encounter_fields`). The benchmark hash is checked on the matrix without them, the champion is
+    scored with its own features only, and the provenance records the extra names and the full matrix's hash.
 
     Returns ``{"scores": row-level DataFrame (ids, site, y, p_challenger[, p_champion]) -- private, "report": {name: heldout_report},
     "provenance": {...aggregate...}}``."""
@@ -131,7 +143,9 @@ def fit_temporal_challenger(df: pd.DataFrame, fit_predict: Callable[[np.ndarray,
     if calibration not in ("prevalence", None):
         raise ValueError("calibration must be 'prevalence' or None.")
     X, y = prepare_model_matrix(df, label_col=label_col)
-    sha = _feature_sha(X)
+    extra = [c for c in X.columns if c in set(extra_columns)]  # an extra column that is empty everywhere is dropped by prepare_model_matrix
+    sha_all = _feature_sha(X)
+    sha = _feature_sha(X.drop(columns=extra)) if extra else sha_all
     if benchmark_manifest is not None:
         bm = json.loads(Path(benchmark_manifest).read_text(encoding="utf-8")) if isinstance(benchmark_manifest, (str, Path)) else dict(benchmark_manifest)
         if bm.get("feature_spec_sha256") != sha:
@@ -159,13 +173,14 @@ def fit_temporal_challenger(df: pd.DataFrame, fit_predict: Callable[[np.ndarray,
         scores["p_challenger"] = p_new
         report[name] = heldout_report(yte, p_new, top_fraction=top_fraction)
     prov: dict[str, Any] = {"name": name, "cutoff": cutoff, "feature_spec_sha256": sha, "n_features": int(X.shape[1]), "train_rate": round(rate, 6),
+                            "extra_features": extra, "full_feature_spec_sha256": sha_all,
                             "random_state": random_state, "calibration": calibration, "heldout_share": round(len(te) / (len(rows) if rows is not None else len(y)), 4)}
     if champion_bundle is not None:
         from omop_etl.model_bundle import load_model_bundle
 
         bundle = load_model_bundle(champion_bundle)
         names = [f["name"] for f in bundle.feature_spec["features"]]
-        if names != list(X.columns):
+        if names != [c for c in X.columns if c not in set(extra)]:
             raise ChallengerError("the champion bundle's features are not the modelling matrix's (names or order).")
         filled = X.iloc[te].fillna({f["name"]: f["impute"] for f in bundle.feature_spec["features"]})
         scores["p_champion"] = bundle.predict_proba(filled[bundle.feature_names].to_numpy("float64"))

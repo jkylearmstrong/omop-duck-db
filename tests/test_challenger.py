@@ -332,3 +332,41 @@ def test_export_challenger_script_judges_an_early_stopped_bundle(cohort, compara
     assert ev["challenger_config"] == "early_stopping" and ev["passed"] in (True, False) and ev["provenance_challenger"]["best_iteration"] >= 0
     assert set(ev["heldout"]) == {"challenger", "champion"} and "person_id" not in json.dumps(ev)
     assert (out / f"pre_{CUTOFF}").is_dir() and (out / "full").is_dir() and (out / "heldout_scores.parquet").is_file()
+
+
+def test_extra_features_join_challengers_and_keep_champion_features(cohort, comparator, tmp_path):
+    """0.47.0: an encounter-fields table adds columns to every challenger; the champion and the benchmark hash use the study features."""
+    for site, d in cohort.groupby("site_source"):
+        d.to_parquet(tmp_path / f"features_{site.replace(' ', '')}.parquet")
+    (tmp_path / "Study_run.json").write_text(json.dumps({"decisions": {}}))
+    rng = np.random.default_rng(3)
+    extra = pd.DataFrame({"site_source": cohort["site_source"].astype(str), "visit_occurrence_id": cohort["visit_occurrence_id"].astype("int64"),
+                          "payer_medicare": rng.integers(0, 2, len(cohort)).astype(float),
+                          "los_hours": rng.gamma(2, 30, len(cohort)), "admit_hour": np.full(len(cohort), np.nan)})
+    (tmp_path / "enc").mkdir()
+    extra.to_parquet(tmp_path / "enc" / "encounter_fields.parquet")
+    df = ch.load_study_frame(tmp_path, tmp_path / "Study_run.json", extra_features=tmp_path / "enc")
+    assert df.attrs["extra_columns"] == ["payer_medicare", "los_hours", "admit_hour"]
+    base = ch.fit_temporal_challenger(df.drop(columns=df.attrs["extra_columns"]), None, cutoff=CUTOFF, champion_bundle=comparator)
+    r = ch.fit_temporal_challenger(df, None, cutoff=CUTOFF, champion_bundle=comparator, extra_columns=df.attrs["extra_columns"],
+                                   benchmark_manifest={"feature_spec_sha256": base["provenance"]["feature_spec_sha256"]})
+    assert np.allclose(r["scores"]["p_champion"], base["scores"]["p_champion"])  # the champion is scored with its own features
+    prov = r["provenance"]
+    assert prov["extra_features"] == ["payer_medicare", "los_hours"]  # an all-empty column is dropped by prepare_model_matrix
+    assert prov["n_features"] == base["provenance"]["n_features"] + 2 and prov["full_feature_spec_sha256"] != prov["feature_spec_sha256"]
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+    import export_challenger
+    import run_challenger
+
+    out = tmp_path / "out"
+    assert run_challenger.main(["--private-dir", str(tmp_path), "--run-json", str(tmp_path / "Study_run.json"), "--champion-bundle", str(comparator),
+                                "--cutoff", CUTOFF, "--archs", "xgboost", "--n-boot", "50", "--num-threads", "1",
+                                "--extra-features", str(tmp_path / "enc"), "--out-dir", str(out)]) == 0
+    rep = json.loads((out / "xgboost_report.json").read_text())
+    assert rep["provenance"]["extra_features"] == ["payer_medicare", "los_hours"]
+    v3 = tmp_path / "v3"
+    assert export_challenger.main(["--private-dir", str(tmp_path), "--run-json", str(tmp_path / "Study_run.json"), "--champion-bundle", str(comparator),
+                                   "--cutoff", CUTOFF, "--n-boot", "50", "--skip-full", "--extra-features", str(tmp_path / "enc"),
+                                   "--out-dir", str(v3)]) == 0
+    ev = json.loads((v3 / "challenger_evidence.json").read_text())
+    assert ev["provenance_challenger"]["extra_features"] == ["payer_medicare", "los_hours"]
