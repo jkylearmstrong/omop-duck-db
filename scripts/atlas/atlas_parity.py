@@ -39,7 +39,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
 
-STACK_PG = "postgresql+psycopg2://ohdsi:ohdsi_local_only@127.0.0.1:15432/ohdsi"
+STACK_PG = "postgresql+psycopg2://ohdsi:ohdsi_local_only@127.0.0.1:15432/ohdsi"  # secret-scan:allow (local throwaway stack)
 STACK_JDBC = "jdbc:postgresql://postgres:5432/ohdsi?user=ohdsi&password=ohdsi_local_only"
 DAIMONS = {0: "cdm", 1: "cdm", 2: "results", 5: "temp"}   # CDM, Vocabulary, Results, Temp
 
