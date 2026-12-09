@@ -291,3 +291,23 @@ def test_specialty_walks_is_a_when_concept_ancestor_has_no_nucc_rows(site):
     r = extract_encounter_fields(con, pd.DataFrame({"visit_occurrence_id": [1, 2]})).set_index("visit_occurrence_id")
     con.close()
     assert (r.loc[1, "specialty"], r.loc[2, "specialty"]) == ("20", "20")  # cardiology -> internal medicine -> physicians; orthopaedics
+
+
+def test_non_standard_nucc_code_keeps_its_nucc_group(site):
+    """E10b (real data): most classification-level NUCC codes are non-standard and map to another vocabulary, so the NUCC code must
+    come from specialty_source_concept_id (or specialty_source_value), not from specialty_concept_id."""
+    con = duckdb.connect(str(site / "omop_a.duckdb"))
+    con.execute("UPDATE concept SET standard_concept = NULL WHERE concept_id = 4003")
+    con.execute("INSERT INTO concept VALUES (5003, 'Orthopedic Surgery', 'X', 'Medicare Specialty', 'X', 'S', '20', DATE '1970-01-01', "
+                "DATE '2099-12-31', NULL)")
+    con.execute("INSERT INTO concept_relationship VALUES (4003, 5003, 'Maps to', NULL, NULL, NULL)")
+    backfill_encounter_fields(con, site / "ENCOUNTER.csv", provider=site / "PROVIDER.csv")
+    assert con.execute("SELECT specialty_concept_id, specialty_source_concept_id, specialty_source_value FROM provider "
+                       "WHERE provider_source_value = 'PR10'").fetchone() == (5003, 4003, "207X00000X")
+    r = extract_encounter_fields(con, pd.DataFrame({"visit_occurrence_id": [1, 2]})).set_index("visit_occurrence_id")
+    assert r.loc[2, "specialty"] == "207X00000X"
+    # a site builder that set a non-NUCC specialty concept and kept only the raw code: the code is looked up in NUCC
+    con.execute("UPDATE provider SET specialty_source_concept_id = 0 WHERE provider_source_value = 'PR10'")
+    r = extract_encounter_fields(con, pd.DataFrame({"visit_occurrence_id": [2]}))
+    con.close()
+    assert r.loc[0, "specialty"] == "207X00000X"

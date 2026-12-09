@@ -192,11 +192,17 @@ def backfill_encounter_fields(con, encounter, *, provider=None, dry_run: bool = 
                                     FROM concept c LEFT JOIN concept_relationship cr ON cr.concept_id_1 = c.concept_id AND cr.relationship_id = 'Maps to'
                                          AND cr.invalid_reason IS NULL
                                     WHERE c.vocabulary_id = 'NUCC' AND upper(c.concept_code) = s.code)""" if has_concept and "concept_relationship" in have_t else "NULL")
+                        nucc_src = ("(SELECT min(c.concept_id) FROM concept c WHERE c.vocabulary_id = 'NUCC' AND upper(c.concept_code) = s.code)"
+                                    if has_concept else "NULL")
                         cond = (f"trim(CAST(p.provider_source_value AS VARCHAR)) = s.prov AND s.code IS NOT NULL "
                                 f"AND coalesce(p.specialty_concept_id, 0) = 0 AND {nucc} IS NOT NULL")
                         out["provider_specialty"] = int(fetchone(con.execute(f"SELECT count(*) FROM provider p, _ef_prov s WHERE {cond}"))[0])
                         if out["provider_specialty"] and not dry_run:
                             src_set = ", specialty_source_value = coalesce(p.specialty_source_value, s.code)" if "specialty_source_value" in pcols else ""
+                            if "specialty_source_concept_id" in pcols and nucc_src != "NULL":
+                                # the NUCC concept itself (E10b: most classification-level NUCC codes are non-standard and map to
+                                # Medicare Specialty / ABMS, so specialty_concept_id alone loses the NUCC code)
+                                src_set += f", specialty_source_concept_id = coalesce(nullif(p.specialty_source_concept_id, 0), {nucc_src}, 0)"
                             con.execute(f"UPDATE provider p SET specialty_concept_id = {nucc}{src_set} FROM _ef_prov s WHERE {cond}")
                         # a provider the stays' encounters name that the database does not hold under its PROVIDERID (E10: site builders
                         # keyed providers differently): add it, so the visit can be linked to the encounter's own provider below
@@ -207,7 +213,8 @@ def backfill_encounter_fields(con, encounter, *, provider=None, dry_run: bool = 
                             _insert_mapped_cols(con, "provider", {
                                 "provider_id": "(SELECT coalesce(max(provider_id), 0) FROM provider) + row_number() OVER (ORDER BY s.prov)",
                                 "provider_source_value": "s.prov", "specialty_concept_id": f"coalesce({nucc}, 0)", "specialty_source_value": "s.code",
-                                "gender_concept_id": "0", "specialty_source_concept_id": "0", "gender_source_concept_id": "0"}, new_p)
+                                "gender_concept_id": "0", "specialty_source_concept_id": f"coalesce({nucc_src}, 0)" if nucc_src != "NULL" else "0",
+                                "gender_source_concept_id": "0"}, new_p)
             if "provider_id" in vcols and "provider_source_value" in pcols:
                 # link the visit to its encounter's provider when it has none, or when the one it has carries no specialty and the
                 # encounter's own provider does (a link that holds a specialty is never replaced)
@@ -381,7 +388,10 @@ def extract_encounter_fields(con, stays: pd.DataFrame) -> pd.DataFrame:
             spec = con.execute("""SELECT x.ord, max(c.concept_id) AS cid, max(c.concept_code) AS code
                 FROM _xs x JOIN visit_occurrence v ON v.visit_occurrence_id = x.vid
                 JOIN provider p ON p.provider_id = v.provider_id
-                JOIN concept c ON c.concept_id = coalesce(nullif(p.specialty_concept_id, 0), p.specialty_source_concept_id) AND c.vocabulary_id = 'NUCC'
+                JOIN concept c ON c.vocabulary_id = 'NUCC' AND c.concept_id = coalesce(
+                    (SELECT n.concept_id FROM concept n WHERE n.concept_id = nullif(p.specialty_source_concept_id, 0) AND n.vocabulary_id = 'NUCC'),
+                    (SELECT n.concept_id FROM concept n WHERE n.concept_id = nullif(p.specialty_concept_id, 0) AND n.vocabulary_id = 'NUCC'),
+                    (SELECT min(n.concept_id) FROM concept n WHERE n.vocabulary_id = 'NUCC' AND upper(n.concept_code) = upper(trim(CAST(p.specialty_source_value AS VARCHAR)))))
                 GROUP BY 1""").df().set_index("ord")
             top = _nucc_top(con, spec["cid"].astype("int64").unique().tolist(), "concept_relationship" in have_t) if len(spec) else {}
             code = spec["code"].astype(str).str.upper()
