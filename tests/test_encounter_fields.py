@@ -8,7 +8,7 @@ import pytest
 
 from omop_etl.encounter_fields import (EncounterFieldsError, PRIMARY_PAYER_PLAN, backfill_encounter_fields, encode_encounter_fields,
                                        extract_encounter_fields, extract_site_encounter_fields, join_encounter_fields,
-                                       load_encounter_fields, save_encounter_fields)
+                                       load_encounter_fields, save_encounter_fields, stay_overlay)
 
 VOCAB = [  # concept_id, name, vocabulary, code, standard
     (1001, "Medicare", "SOP", "1", "S"), (1002, "Medicare FFS", "SOP", "11", "S"), (1005, "Private health insurance", "SOP", "5", "S"),
@@ -175,3 +175,24 @@ def test_overlay_never_writes_the_site_db_and_site_driver(site):
     assert len(cols) == back.shape[1] - 2 and joined["admit_hour"].tolist()[:2] == [14, 8]
     with pytest.raises(EncounterFieldsError):
         join_encounter_fields(frame.assign(visit_occurrence_id=[7, 8, 9, 10]), back)
+
+
+def test_overlay_widens_ids_for_64_bit_keys(tmp_path):
+    """E10 (real data): hashed 64-bit visit / person ids overflowed the INTEGER id columns of the overlay's cost table."""
+    con = duckdb.connect(str(tmp_path / "omop_a.duckdb"))
+    con.execute("CREATE TABLE visit_occurrence (visit_occurrence_id BIGINT, person_id BIGINT, visit_concept_id INTEGER, visit_start_date DATE, "
+                "visit_end_date DATE, visit_start_datetime TIMESTAMP, visit_end_datetime TIMESTAMP, provider_id BIGINT, visit_source_value VARCHAR)")
+    big_v, big_p = 7_000_000_000_000_000_001, 6_000_000_000_000_000_002
+    con.execute("INSERT INTO visit_occurrence VALUES (?, ?, 9201, DATE '2021-01-04', DATE '2021-01-07', NULL, NULL, NULL, 'E1')", [big_v, big_p])
+    con.execute("CREATE TABLE cost (cost_id INTEGER, cost_event_id INTEGER, cost_domain_id VARCHAR, cost_type_concept_id INTEGER, "
+                "drg_concept_id INTEGER, drg_source_value VARCHAR)")  # a site builder's narrow ids
+    con.close()
+    (tmp_path / "ENCOUNTER.csv").write_text(ENC)
+    ov = stay_overlay(tmp_path / "omop_a.duckdb", pd.DataFrame({"visit_occurrence_id": [big_v]}), vocabulary_db=None)
+    r = backfill_encounter_fields(ov, tmp_path / "ENCOUNTER.csv")
+    assert (r["matched"], r["drg"], r["payer_primary"]) == (1, 1, 1)
+    assert ov.execute("SELECT cost_event_id FROM cost").fetchone()[0] == big_v
+    assert ov.execute("SELECT person_id FROM payer_plan_period").fetchone()[0] == big_p
+    raw = extract_encounter_fields(ov, pd.DataFrame({"visit_occurrence_id": [big_v]}))
+    assert raw.loc[0, "payer_group"] == "medicare" and raw.loc[0, "drg_missing"] == 0.0
+    ov.close()

@@ -241,6 +241,12 @@ def stay_overlay(db_path: str | os.PathLike, stays: pd.DataFrame, *, vocabulary_
             con.execute(f"CREATE TABLE {t} AS SELECT * FROM src.main.{t} {where}")
         else:
             con.execute(ddl[t])
+    # a site database may hold 64-bit keys (hashed ids) while its tables, or the CDM DDL, type some id columns INTEGER: widen every
+    # record id (not concept ids) so a key copied from visit_occurrence or person always fits
+    for t in ("visit_occurrence", "provider", "payer_plan_period", "cost"):
+        for name, typ in con.execute(f"SELECT column_name, data_type FROM information_schema.columns WHERE table_name = '{t}'").fetchall():
+            if name.lower().endswith("_id") and not name.lower().endswith("concept_id") and typ.upper() in ("INTEGER", "SMALLINT", "TINYINT"):
+                con.execute(f'ALTER TABLE {t} ALTER COLUMN "{name}" TYPE BIGINT')
     return con
 
 
