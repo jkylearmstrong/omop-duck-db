@@ -194,13 +194,26 @@ def check_promotion(y: Any, p_champion: Any, p_challenger: Any, *, sites: Any = 
             return
         g = max(drops, key=drops.get)
         add(f"Worst {name}: AUROC drop ({g})", float(drops[g]), f"<= {limit}", bool(drops[g] <= limit))
-        # calibration per group: the group whose challenger O/E is furthest from 1 on the log scale
-        oes = {}
+        # calibration per group. A group fails only when the 95% interval of its O/E lies wholly outside the band (log scale, standard
+        # error 1/sqrt(observed events)): small groups have noisy O/E, and on real data the incumbent champion's point O/E fell outside
+        # the band in a group of ~100 events (E27). The row names the group whose challenger O/E is furthest from 1 (or the worst failing
+        # one) and gives the champion's O/E in that group beside it.
+        oes, cis, champ = {}, {}, {}
         for gg in drops:
             m = lab.astype(str) == gg
-            oes[gg] = float(yv[m].mean() / pb[m].mean()) if pb[m].mean() > 0 else float("inf")
-        w = max(oes, key=lambda k: abs(np.log(oes[k])) if np.isfinite(oes[k]) and oes[k] > 0 else np.inf)
-        add(f"Worst {name}: observed / expected ({w})", oes[w], f"{glo} to {ghi}", bool(glo <= oes[w] <= ghi))
+            obs, exp_b, exp_a = float(yv[m].sum()), float(pb[m].sum()), float(pa[m].sum())
+            oes[gg] = obs / exp_b if exp_b > 0 else float("inf")
+            champ[gg] = obs / exp_a if exp_a > 0 else float("inf")
+            half = 1.96 / np.sqrt(obs) if obs > 0 else np.inf
+            cis[gg] = (oes[gg] * np.exp(-half), oes[gg] * np.exp(half)) if np.isfinite(oes[gg]) else (np.inf, np.inf)
+
+        def dist(k: str) -> float:
+            return abs(np.log(oes[k])) if np.isfinite(oes[k]) and oes[k] > 0 else np.inf
+
+        failing = [k for k in oes if cis[k][1] < glo or cis[k][0] > ghi]
+        w = max(failing or list(oes), key=dist)
+        add(f"Worst {name}: observed / expected ({w}; 95% CI {cis[w][0]:.3f}-{cis[w][1]:.3f}; champion {champ[w]:.3f})", oes[w],
+            f"95% CI overlaps {glo} to {ghi}", not failing)
 
     if sites is not None:
         worst(sites, "site", float(c["site_auroc_drop_max"]))
@@ -216,10 +229,10 @@ def check_promotion(y: Any, p_champion: Any, p_challenger: Any, *, sites: Any = 
         fd = feature_drift(*feature_frames)
         if len(fd):
             top = fd.sort_values("psi", ascending=False).iloc[0]
-            add(f"Feature drift, worst PSI ({top['feature']})", float(top["psi"]), f"<= {c['feature_psi_max']}",
+            add(f"Data drift (same for every model), worst feature PSI ({top['feature']})", float(top["psi"]), f"<= {c['feature_psi_max']}",
                 bool(top["psi"] <= c["feature_psi_max"]), drift_blocks)
             top = fd.assign(a=fd["missing_delta"].abs()).sort_values("a", ascending=False).iloc[0]
-            add(f"Feature drift, worst missing-share change ({top['feature']})", float(top["missing_delta"]),
+            add(f"Data drift (same for every model), worst missing-share change ({top['feature']})", float(top["missing_delta"]),
                 f"|x| <= {c['feature_missing_delta_max']}", bool(abs(top["missing_delta"]) <= c["feature_missing_delta_max"]), drift_blocks)
     checks = pd.DataFrame(rows)
     judged = checks.loc[checks["blocking"], "passed"].dropna()

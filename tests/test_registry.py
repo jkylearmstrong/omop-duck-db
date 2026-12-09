@@ -142,7 +142,18 @@ def test_gate_calibration_group_oe_and_drift_checks():
     bad = R.check_promotion(y, weak, shifted, sites=sites, criteria={"n_boot": 100})
     row = bad["checks"][bad["checks"]["check"].str.startswith("Worst site: observed / expected")].iloc[0]
     assert row["passed"] is False or row["passed"] == False  # noqa: E712
-    assert "(C)" in row["check"] and not bad["passed"]
+    assert "(C;" in row["check"] and "champion" in row["check"] and not bad["passed"]
+    # a small group whose point O/E is outside the band but whose interval overlaps it does not block (noise, not miscalibration)
+    rng = np.random.default_rng(7)
+    n = 4000
+    p = np.full(n, 0.1)
+    yy = (rng.random(n) < p).astype(int)
+    grp = np.where(np.arange(n) < 300, "small", "big")
+    yy[:300] = 0
+    yy[:22] = 1                          # 22 events where 30 are expected: O/E 0.73, interval ~0.48-1.11
+    small = R.check_promotion(yy, p, p, subgroups={"g": grp}, criteria={"n_boot": 50, "min_group_events": 10})
+    r = small["checks"][small["checks"]["check"].str.startswith("Worst g group: observed / expected")].iloc[0]
+    assert "(small;" in r["check"] and r["value"] < 0.8 and r["passed"] == True  # noqa: E712
     # drift: scores and features of a reference period vs the judged stays
     rng = np.random.default_rng(1)
     ref = pd.DataFrame({"a": rng.normal(size=3000), "b": rng.normal(size=3000)})
