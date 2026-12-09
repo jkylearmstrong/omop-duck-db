@@ -4,16 +4,25 @@ Bundle layout (a directory)::
 
     manifest.json      name, version, created, feature_spec_sha256, model_sha256 {file: sha256}, license, intended_use
     feature_spec.json  ordered features, dtypes, physiologic bounds, imputation values, units
-    blend.json         components [{name, kind, file, weight}], calibration, risk_tiers
+    blend.json         components [{name, kind, file, weight[, calibration, input, token_shape, vocabulary]}], calibration, risk_tiers
     <component files>  gbdt_xgb.json (XGBoost native JSON), *.onnx, *.pt.ts (TorchScript), glm.json (logistic)
+    <extra files>      e.g. intra_stay_vocabulary.json: listed in model_sha256 and hash-verified like the components
 
 Security: no ``pickle`` / ``joblib`` / ``skops`` files are ever deserialised: such files in a bundle are refused, and every
 file the blend reads must be listed in ``manifest.json`` with a matching SHA-256, else :func:`load_model_bundle` raises
 :class:`BundleIntegrityError`. XGBoost JSON, ONNX and TorchScript need the optional ``xgboost`` / ``onnxruntime`` /
 ``torch`` packages (``pip install omop-duck-db[bundle]``); ``glm.json`` (logistic regression) needs only NumPy.
 
-Scoring: component probabilities are blended as ``sum(w_i * p_i) / sum(w_i)``; the optional calibration (Platt on the
-blended logit, or isotonic by linear interpolation) is applied last; tiers are ``[min, next_min)`` on the final probability.
+Scoring: each component's probability first goes through its own optional ``calibration`` (0.47.0; Platt only, for example the
+prevalence step of a model trained on a 50/50 sample), then components are blended as ``sum(w_i * p_i) / sum(w_i)``; the optional
+bundle calibration (Platt on the blended logit, or isotonic by linear interpolation) is applied last; tiers are ``[min, next_min)`` on
+the final probability.
+
+Stay-token components (0.47.0): a TorchScript component with ``"input": "dense_tokens"`` is called as ``model(X, tokens)`` with the
+dense features (float32, in ``feature_names`` order, missing values already filled) and the stay's intra-stay tokens (an integer
+``(N, days, tokens_per_day)`` array, ``token_shape``), tokenised with the bundle's own ``vocabulary`` file
+(:func:`omop_etl.blend_bundle.bundle_stay_tokens`). Such a bundle refuses to score without tokens. TorchScript only: no pickle fallback.
+Every file listed in ``model_sha256`` is hash-verified on load, not only the components.
 """
 
 from __future__ import annotations
@@ -132,6 +141,41 @@ class _Component:
             return _sigmoid(out) if self.options.get("output", "prob") == "logit" else out
         raise BundleIntegrityError(f"unknown component kind {self.kind!r}")
 
+    def _predict_dense_tokens(self, X: np.ndarray, X_seq: np.ndarray | None) -> np.ndarray:
+        try:
+            import torch
+        except ImportError as exc:  # pragma: no cover - torch is installed wherever a token bundle is built
+            raise ImportError("torch is required for stay-token components: pip install 'omop-duck-db[deep]'") from exc
+        if X_seq is None:
+            raise ValueError(f"component {self.name!r} needs the stays' intra-stay tokens (X_seq): see omop_etl.blend_bundle.bundle_stay_tokens.")
+        tok = np.asarray(X_seq)
+        shape = tuple(int(v) for v in self.options.get("token_shape", tok.shape[1:]))
+        if tok.ndim != 3 or tok.shape[0] != X.shape[0] or tuple(tok.shape[1:]) != shape:
+            raise ValueError(f"component {self.name!r}: tokens must be (N={X.shape[0]}, {shape[0]}, {shape[1]}); got {tok.shape}.")
+        if self._model is None:
+            self._model = torch.jit.load(str(self.path), map_location="cpu").eval()  # TorchScript only: never unpickled
+        out = []
+        with torch.no_grad():
+            for i in range(0, len(X), 4096):
+                xb = torch.as_tensor(np.ascontiguousarray(X[i:i + 4096]), dtype=torch.float64)
+                tb = torch.as_tensor(np.ascontiguousarray(tok[i:i + 4096]), dtype=torch.int64)
+                out.append(self._model(xb, tb).detach().cpu().numpy().astype("float64").reshape(-1))
+        p = np.concatenate(out) if out else np.zeros(0)
+        return _sigmoid(p) if self.options.get("output", "prob") == "logit" else p
+
+    def predict_calibrated(self, X: np.ndarray, feature_names: list[str], X_seq: np.ndarray | None = None) -> np.ndarray:
+        """The component's probability after its own ``calibration`` (if any)."""
+        if self.options.get("input") == "dense_tokens":
+            p = self._predict_dense_tokens(X, X_seq)
+        else:
+            p = self.predict(X, feature_names, X_seq=X_seq)
+        cal = self.options.get("calibration")
+        if cal:
+            if cal.get("method") != "platt":
+                raise BundleIntegrityError(f"component {self.name!r}: only 'platt' component calibration is supported.")
+            p = _sigmoid(float(cal["slope"]) * _logit(p) + float(cal["intercept"]))
+        return np.asarray(p, dtype="float64")
+
 
 @dataclass
 class ModelBundle:
@@ -146,10 +190,29 @@ class ModelBundle:
     def feature_names(self) -> list[str]:
         return [f["name"] for f in self.feature_spec["features"]]
 
+    @property
+    def needs_tokens(self) -> bool:
+        """True when a component reads the stays' intra-stay tokens (``"input": "dense_tokens"``)."""
+        return any(c.options.get("input") == "dense_tokens" for c in self.components)
+
+    @property
+    def token_shape(self) -> tuple[int, int] | None:
+        for c in self.components:
+            if c.options.get("input") == "dense_tokens" and c.options.get("token_shape"):
+                return tuple(int(v) for v in c.options["token_shape"])  # type: ignore[return-value]
+        return None
+
+    @property
+    def vocabulary_path(self) -> Path | None:
+        for c in self.components:
+            if c.options.get("vocabulary"):
+                return self.path / str(c.options["vocabulary"])
+        return None
+
     def predict_proba(self, X: np.ndarray, X_seq: np.ndarray | None = None) -> np.ndarray:
         """Blend + calibrate a matrix already ordered as ``feature_names`` (no NaN)."""
         w = np.array([c.weight for c in self.components], dtype="float64")
-        p = sum(wi * c.predict(X, self.feature_names, X_seq=X_seq) for wi, c in zip(w, self.components)) / w.sum()
+        p = sum(wi * c.predict_calibrated(X, self.feature_names, X_seq=X_seq) for wi, c in zip(w, self.components)) / w.sum()
         cal = self.calibration
         if cal:
             m = cal.get("method")
@@ -194,6 +257,13 @@ def load_model_bundle(path: str | Path, *, verify: bool = True) -> ModelBundle:
             raise BundleIntegrityError("blend.json is not listed in manifest model_sha256.")
         if verify and not hmac.compare_digest(sha256_file(blend_path), listed[blend_path.name]):
             raise BundleIntegrityError("blend.json hash does not match manifest.json.")
+    for f, digest in listed.items():  # every listed file (components, blend.json, vocabularies) must exist and match
+        if "/" in f or "\\" in f or f.startswith("."):
+            raise BundleIntegrityError(f"listed file {f!r} must be a plain file name inside the bundle.")
+        if not (root / f).is_file():
+            raise BundleIntegrityError(f"listed file {f!r} is missing.")
+        if verify and not hmac.compare_digest(sha256_file(root / f), digest):
+            raise BundleIntegrityError(f"{f}: SHA-256 mismatch with manifest.json (file changed after packaging).")
     comps_cfg = (blend or {}).get("components")
     if not comps_cfg:
         raise BundleIntegrityError("blend.json must list at least one component.")
@@ -215,6 +285,15 @@ def load_model_bundle(path: str | Path, *, verify: bool = True) -> ModelBundle:
         w = float(c.get("weight", 1.0))
         if not np.isfinite(w) or w <= 0:
             raise BundleIntegrityError(f"component {f!r}: weight must be > 0.")
+        if c.get("input") == "dense_tokens":
+            if kind != "torchscript":
+                raise BundleIntegrityError(f"component {f!r}: 'dense_tokens' input needs a 'torchscript' component.")
+            voc = c.get("vocabulary")
+            if not voc or str(voc) not in listed:
+                raise BundleIntegrityError(f"component {f!r}: its vocabulary file must be named and listed in manifest model_sha256.")
+            shp = c.get("token_shape")
+            if not (isinstance(shp, list) and len(shp) == 2 and all(int(v) > 0 for v in shp)):
+                raise BundleIntegrityError(f"component {f!r}: token_shape must be [days, tokens_per_day].")
         comps.append(_Component(c.get("name", f), kind, fp, w, {k: v for k, v in c.items() if k not in
                                                                 ("name", "kind", "file", "weight")}))
     return ModelBundle(root, manifest, spec, comps, (blend or {}).get("calibration"),
@@ -283,11 +362,13 @@ def write_model_bundle(
     risk_tiers: Sequence[Mapping[str, Any]] | None = None,
     license: str = "UNLICENSED",
     intended_use: str = "",
+    extra_files: Sequence[Mapping[str, Any]] | None = None,
 ) -> Path:
     """Packages a bundle and writes ``manifest.json`` with the hashes.
 
     Each component is ``{"name", "kind", "weight", "file": <existing path to copy> | "content": <dict for logistic>,
-    "filename": <name inside the bundle>}``.
+    "filename": <name inside the bundle>}``, optionally with ``output``, ``calibration``, ``input``, ``token_shape`` and ``vocabulary``
+    (0.47.0). ``extra_files`` (0.47.0) are ``{"file": <path>, "filename": <name>}`` copied in and hash-listed (a vocabulary).
     """
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -300,12 +381,17 @@ def write_model_bundle(
             (out / fname).write_text(strict_dumps(c["content"], indent=2, sort_keys=True), encoding="utf-8")
         else:
             shutil.copyfile(c["file"], out / fname)
-        blend_comps.append({"name": c.get("name", fname), "kind": c["kind"], "file": fname,
-                            "weight": c.get("weight", 1.0), **({"output": c["output"]} if "output" in c else {})})
+        blend_comps.append({"name": c.get("name", fname), "kind": c["kind"], "file": fname, "weight": c.get("weight", 1.0),
+                            **{k: c[k] for k in ("output", "calibration", "input", "token_shape", "vocabulary") if c.get(k) is not None}})
+    extras = []
+    for e in extra_files or []:
+        shutil.copyfile(e["file"], out / e["filename"])
+        extras.append(str(e["filename"]))
     blend = {"components": blend_comps, "calibration": dict(calibration) if calibration else None,
              "risk_tiers": [dict(t) for t in (risk_tiers or DEFAULT_RISK_TIERS)]}
     (out / "blend.json").write_text(strict_dumps(blend, indent=2, sort_keys=True), encoding="utf-8")
     hashes = {c["file"]: sha256_file(out / c["file"]) for c in blend_comps}
+    hashes.update({f: sha256_file(out / f) for f in extras})
     hashes["blend.json"] = sha256_file(out / "blend.json")
     manifest = {
         "bundle_schema_version": BUNDLE_SCHEMA_VERSION, "name": name, "version": version,
@@ -341,6 +427,8 @@ def export_to_onnx(bundle: ModelBundle | str | Path, output_path: str | Path, *,
     kinds = {c.kind for c in b.components}
     if method not in (None, "platt"):
         raise NotImplementedError(f"ONNX export of {method!r} calibration is not supported.")
+    if b.needs_tokens or any(c.options.get("calibration") for c in b.components):
+        raise NotImplementedError("ONNX export of stay-token components or per-component calibration is not supported.")
     names = b.feature_names
 
     if kinds == {"logistic"}:
@@ -435,6 +523,8 @@ def explain_rows(bundle: ModelBundle | str | Path, features: pd.DataFrame, *, to
     occlusion, not interaction-aware TreeSHAP. Returns, per row, the ``top_k`` drivers by absolute impact.
     """
     b = bundle if isinstance(bundle, ModelBundle) else load_model_bundle(bundle)
+    if b.needs_tokens:
+        raise NotImplementedError("explain_rows does not occlude stay tokens: this bundle has a stay-token component.")
     names = b.feature_names
     spec = {f["name"]: f for f in b.feature_spec["features"]}
     ref = np.array([float(spec[n].get("impute") if spec[n].get("impute") is not None else 0.0) for n in names])

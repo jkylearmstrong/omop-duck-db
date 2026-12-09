@@ -37,7 +37,7 @@ import pandas as pd
 __all__ = [
     "prepare_model_matrix", "classification_metrics", "bootstrap_ci", "oof_predictions", "default_model_grid",
     "tune_models", "stay_type_auc", "random_stay_draw", "seed_sensitivity", "stay_sensitivity", "los_by_site", "index_stay_dates",
-    "export_workbook", "build_study_tables", "DEFAULT_ID_COLUMNS", "plot_cohort_flowchart", "explain_models", "shap_ranking",
+    "export_workbook", "build_study_tables", "study_fit_predict", "DEFAULT_ID_COLUMNS", "plot_cohort_flowchart", "explain_models", "shap_ranking",
     "plot_shap_beeswarm", "plot_shap_panels", "table_one", "logistic_regression_table", "missingness_table", "LR_DROP_COLUMNS", "study_folds", "balanced_training_indices",
     "performance_from_predictions", "encode_concept_ids", "drop_model_duplicates", "MODEL_DUPLICATES",
     "write_benchmark_predictions", "BENCHMARK_ID_COLUMNS",
@@ -1114,18 +1114,37 @@ def missingness_table(df: pd.DataFrame, *, site_col: str | None = "site_anon", i
 def _tuned_fit_predict(model: str, config: str, random_state: int) -> Callable:
     """``fit_predict(x_train, y_train, x_test)`` for one configuration of :func:`default_model_grid` with the training-median
     imputation of :func:`oof_predictions`, for leave-one-site-out scoring with the model the F1 tuning selected."""
-    from sklearn.impute import SimpleImputer
+    return study_fit_predict(model, config, random_state, allow_scaled=False)
 
-    scale, configs = default_model_grid(random_state)[model]
-    factory = dict(configs)[config]
-    if scale:
+
+def study_fit_predict(model: str, config: str, random_state: int = 42, *, allow_scaled: bool = True) -> Callable:
+    """``fit_predict(x_train, y_train, x_test)`` for one configuration of :func:`default_model_grid` (the manuscript's models), with the
+    training-median imputation and, for a scaled model (logistic regression), the standard scaling of :func:`oof_predictions`, both
+    fitted on the training rows only. No class balancing here: callers such as :func:`omop_etl.challenger.fit_temporal_challenger`
+    hand it the 50/50 sample already (0.47.0, the manuscript models on the temporal hold-out)."""
+    from sklearn.impute import SimpleImputer
+    from sklearn.preprocessing import StandardScaler
+
+    grid = default_model_grid(random_state)
+    if model not in grid:
+        raise ValueError(f"no model {model!r} in the study grid; it has {list(grid)}.")
+    scale, configs = grid[model]
+    factories = dict(configs)
+    if config not in factories:
+        raise ValueError(f"{model} has no configuration {config!r}; the grid has {list(factories)}.")
+    factory = factories[config]
+    if scale and not allow_scaled:
         raise ValueError(f"{model} is a scaled model; only unscaled models are supported here.")
 
     def fit_predict(xtr, ytr, xte):
         imp = SimpleImputer(strategy="median", keep_empty_features=True)
+        A, B = imp.fit_transform(xtr), imp.transform(xte)
+        if scale:
+            sc = StandardScaler()
+            A, B = sc.fit_transform(A), sc.transform(B)
         m = factory()
-        m.fit(imp.fit_transform(xtr), ytr)
-        return m.predict_proba(imp.transform(xte))[:, 1]
+        m.fit(A, ytr)
+        return m.predict_proba(B)[:, 1]
 
     fit_predict.__name__ = f"{model}: {config}"
     return fit_predict
