@@ -87,6 +87,7 @@ packages = ["python/omop_etl", "python/omop_duck_db"]
 "inst/cohorts" = "omop_etl/resources/cohorts"
 "inst/extdata/code_lists" = "omop_etl/resources/extdata/code_lists"
 "inst/extdata/physiologic_limits.csv" = "omop_etl/resources/extdata/physiologic_limits.csv"
+"inst/extdata/dqd" = "omop_etl/resources/extdata/dqd"
 "inst/extdata/telemetry_packet.schema.json" = "omop_etl/resources/extdata/telemetry_packet.schema.json"
 
 [tool.pytest.ini_options]

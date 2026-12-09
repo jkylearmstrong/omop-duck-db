@@ -16,7 +16,10 @@ run_dqd_catalog(
   today = Sys.Date(),
   strict_domains = FALSE,
   source_concept_threshold_pct = 100,
-  person_completeness_threshold_pct = 100
+  person_completeness_threshold_pct = 100,
+  concept_level = TRUE,
+  concept_threshold_pct = NULL,
+  concept_level_file = NULL
 )
 }
 \arguments{
@@ -43,6 +46,12 @@ run_dqd_catalog(
 \item{source_concept_threshold_pct}{\code{sourceConceptRecordCompleteness} fails a \verb{*_source_concept_id} that is 0 in at least this share (default 100).}
 
 \item{person_completeness_threshold_pct}{\code{measurePersonCompleteness} fails a clinical table with no row for at least this share of persons (default 100).}
+
+\item{concept_level}{Run the concept-level checks from the bundled DQD table (default \code{TRUE}).}
+
+\item{concept_threshold_pct}{Threshold (percent) for every concept-level check; \code{NULL} (default) uses DQD's per-concept threshold.}
+
+\item{concept_level_file}{Another copy of the DQD concept-level table to read (same columns); \code{NULL} uses the bundled one.}
 }
 \value{
 A list with \code{Metadata}, \code{Overview} and \code{CheckResults}.
@@ -62,6 +71,21 @@ Checks: \code{cdmTable}, \code{cdmField}, \code{isRequired}, \code{isPrimaryKey}
 
 \code{plausibleValueLow} / \code{plausibleValueHigh} check fixed bounds (birth year, days supply, quantity) and the bundled physiologic
 limits of \code{measurement.value_as_number}; the latter apply only to rows whose \code{unit_concept_id} matches a limit, so an ETL that
-leaves it 0 gets \code{NOT_APPLICABLE} (use \code{\link[=sanitize_measurements]{sanitize_measurements()}} there). Not run: the per-concept checks of the official list
-(\code{plausibleGender}, \code{plausibleUnitConceptIds}, ...); report the subset when you cite the result.
+leaves it 0 gets \code{NOT_APPLICABLE} (use \code{\link[=sanitize_measurements]{sanitize_measurements()}} there).
+
+Concept-level checks (\code{concept_level = TRUE}, the default) come from DQD 2.9.1's curated table, bundled unchanged (Apache-2.0) in
+\code{inst/extdata/dqd} (see \code{\link[=dqd_concept_level_table]{dqd_concept_level_table()}}): one result per row, \code{check_level} \code{"CONCEPT"}, with \code{concept_id} and
+\code{concept_name} added and the same SQL semantics as DQD. \code{plausibleGender} counts rows of a gender-specific condition or procedure
+concept whose person has another \code{gender_concept_id} (an unknown gender counts as implausible, as in DQD; rows without a person row
+count only in the denominator); \code{plausibleGenderUseDescendants} does the same for every descendant of a list of ancestors through
+\code{concept_ancestor} (a row under two listed ancestors counts twice, as in DQD); \code{plausibleUnitConceptIds} counts measurement rows of a
+concept whose \code{unit_concept_id} is not one of its plausible units (unit 0 and \code{NULL} are left to \code{standardConceptRecordCompleteness}).
+A check fails above DQD's per-concept threshold, or \code{concept_threshold_pct} when given; a concept with no rows is \code{NOT_APPLICABLE}.
+Official checks not run: \code{cdmDatatype}, \code{sourceValueCompleteness}, \code{withinVisitDates}, \code{plausibleTemporalAfter},
+\code{plausibleDuringLife}; report the subset when you cite the result.
+
+Checked against the official DataQualityDashboard (2.9.1) on planted fixtures: the violated-row counts agree for every check both tools
+run on the same table and field (the concept-level fixture is checked in CI). Differences by design: an empty clinical table is
+\code{NOT_APPLICABLE} for \code{measurePersonCompleteness} here (the official run counts all persons as missing, with a per-table threshold); the
+NULL-with-a-source-value cases the official concept-record check adds for a few fields are not counted.
 }
