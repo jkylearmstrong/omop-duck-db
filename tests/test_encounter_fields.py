@@ -311,3 +311,18 @@ def test_non_standard_nucc_code_keeps_its_nucc_group(site):
     r = extract_encounter_fields(con, pd.DataFrame({"visit_occurrence_id": [2]}))
     con.close()
     assert r.loc[0, "specialty"] == "207X00000X"
+
+
+def test_non_standard_nucc_code_without_maps_to_still_recorded(site):
+    """Review of PR 151: a non-standard NUCC code with no 'Maps to' row was skipped by the specialty update; its NUCC source concept is
+    now recorded (specialty_concept_id stays 0) and the extract reads it. A second run changes nothing."""
+    con = duckdb.connect(str(site / "omop_a.duckdb"))
+    con.execute("UPDATE concept SET standard_concept = NULL WHERE concept_id = 4003")
+    r1 = backfill_encounter_fields(con, site / "ENCOUNTER.csv", provider=site / "PROVIDER.csv")
+    assert con.execute("SELECT specialty_concept_id, specialty_source_concept_id FROM provider "
+                       "WHERE provider_source_value = 'PR10'").fetchone() == (0, 4003)
+    r = extract_encounter_fields(con, pd.DataFrame({"visit_occurrence_id": [2]}))
+    assert r.loc[0, "specialty"] == "207X00000X"
+    r2 = backfill_encounter_fields(con, site / "ENCOUNTER.csv", provider=site / "PROVIDER.csv")
+    con.close()
+    assert r1["provider_specialty"] == 2 and r2["provider_specialty"] == 0

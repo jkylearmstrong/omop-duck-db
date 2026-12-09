@@ -194,16 +194,21 @@ def backfill_encounter_fields(con, encounter, *, provider=None, dry_run: bool = 
                                     WHERE c.vocabulary_id = 'NUCC' AND upper(c.concept_code) = s.code)""" if has_concept and "concept_relationship" in have_t else "NULL")
                         nucc_src = ("(SELECT min(c.concept_id) FROM concept c WHERE c.vocabulary_id = 'NUCC' AND upper(c.concept_code) = s.code)"
                                     if has_concept else "NULL")
+                        # a non-standard NUCC code without a 'Maps to' row still records its NUCC source concept (specialty_concept_id
+                        # stays 0); once recorded, the row is not counted again (idempotent)
+                        has_src = "specialty_source_concept_id" in pcols and nucc_src != "NULL"
+                        todo = (f"({nucc} IS NOT NULL OR ({nucc_src} IS NOT NULL AND coalesce(p.specialty_source_concept_id, 0) = 0))"
+                                if has_src else f"{nucc} IS NOT NULL")
                         cond = (f"trim(CAST(p.provider_source_value AS VARCHAR)) = s.prov AND s.code IS NOT NULL "
-                                f"AND coalesce(p.specialty_concept_id, 0) = 0 AND {nucc} IS NOT NULL")
+                                f"AND coalesce(p.specialty_concept_id, 0) = 0 AND {todo}")
                         out["provider_specialty"] = int(fetchone(con.execute(f"SELECT count(*) FROM provider p, _ef_prov s WHERE {cond}"))[0])
                         if out["provider_specialty"] and not dry_run:
                             src_set = ", specialty_source_value = coalesce(p.specialty_source_value, s.code)" if "specialty_source_value" in pcols else ""
-                            if "specialty_source_concept_id" in pcols and nucc_src != "NULL":
+                            if has_src:
                                 # the NUCC concept itself (E10b: most classification-level NUCC codes are non-standard and map to
                                 # Medicare Specialty / ABMS, so specialty_concept_id alone loses the NUCC code)
                                 src_set += f", specialty_source_concept_id = coalesce(nullif(p.specialty_source_concept_id, 0), {nucc_src}, 0)"
-                            con.execute(f"UPDATE provider p SET specialty_concept_id = {nucc}{src_set} FROM _ef_prov s WHERE {cond}")
+                            con.execute(f"UPDATE provider p SET specialty_concept_id = coalesce({nucc}, 0){src_set} FROM _ef_prov s WHERE {cond}")
                         # a provider the stays' encounters name that the database does not hold under its PROVIDERID (E10: site builders
                         # keyed providers differently): add it, so the visit can be linked to the encounter's own provider below
                         new_p = """FROM _ef_prov s WHERE s.code IS NOT NULL AND s.prov IN (SELECT prov FROM _ef WHERE prov IS NOT NULL)
@@ -219,10 +224,11 @@ def backfill_encounter_fields(con, encounter, *, provider=None, dry_run: bool = 
                 # link the visit to its encounter's provider when it has none, or when the one it has carries no specialty and the
                 # encounter's own provider does (a link that holds a specialty is never replaced)
                 # one hash-joined link table (E10b: correlated subqueries per visit x provider pair took minutes per site)
-                con.execute("""CREATE OR REPLACE TEMP TABLE _ef_link AS
+                src_spec = " OR coalesce(specialty_source_concept_id, 0) <> 0" if "specialty_source_concept_id" in pcols else ""
+                con.execute(f"""CREATE OR REPLACE TEMP TABLE _ef_link AS
                     WITH pmap AS (SELECT trim(CAST(provider_source_value AS VARCHAR)) AS prov, min(provider_id) AS pid FROM provider
                                   WHERE provider_source_value IS NOT NULL GROUP BY 1),
-                         spec AS (SELECT provider_id, coalesce(specialty_concept_id, 0) <> 0 AS has_spec FROM provider)
+                         spec AS (SELECT provider_id, coalesce(specialty_concept_id, 0) <> 0{src_spec} AS has_spec FROM provider)
                     SELECT e.vid, m.pid AS new_pid FROM _ef e
                     JOIN visit_occurrence v ON v.visit_occurrence_id = e.vid
                     JOIN pmap m ON m.prov = e.prov
