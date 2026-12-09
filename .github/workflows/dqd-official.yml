@@ -32,8 +32,13 @@ jobs:
 
       - name: Take R packages from the dated snapshot (duckdb 2.x)
         shell: bash
+        # Same snapshot as .github/scripts/install_duckdb.R (tests/test_duckdb_versions.py checks it).
         run: |
-          echo "RSPM=https://packagemanager.posit.co/cran/__linux__/$(lsb_release -cs)/2026-12-07" >> "$GITHUB_ENV"
+          if [ "$RUNNER_OS" = Linux ]; then
+            echo "RSPM=https://packagemanager.posit.co/cran/__linux__/$(lsb_release -cs)/2026-12-07" >> "$GITHUB_ENV"
+          else
+            echo "RSPM=https://packagemanager.posit.co/cran/2026-12-07" >> "$GITHUB_ENV"
+          fi
           echo "CRAN=https://packagemanager.posit.co/cran/2026-12-07" >> "$GITHUB_ENV"
 
       - uses: r-lib/actions/setup-r@v2
@@ -45,6 +50,9 @@ jobs:
           # DQD pinned to its v2.9.1 tag: the bundled concept-level table (inst/extdata/dqd) comes from that release
           extra-packages: any::pkgload, any::DatabaseConnector, any::SqlRender, any::duckdb, github::OHDSI/DataQualityDashboard@v2.9.1
           needs: check
+
+      - name: Check R duckdb is 2.x
+        run: Rscript .github/scripts/install_duckdb.R --check
 
       - name: Official DQD vs run_dqd_catalog on the concept-level fixture
         run: Rscript .github/scripts/dqd_official_concept_level.R dqd-official-out
