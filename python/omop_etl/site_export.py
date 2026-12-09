@@ -4,10 +4,12 @@
 harmonization study - CONSORT attrition counts, Table 1 aggregates, parity ledgers and any other aggregate tables - and
 nothing else. It refuses patient-level inputs (identifier-like columns, date or datetime columns, tables with more rows than
 ``max_rows``), suppresses small counts with :mod:`omop_etl.disclosure`, and writes a ``manifest.json`` listing the SHA-256
-of every file (and, with ``con=``, the vocabulary release) so the coordinator can check what it received.
+of every file (and, with ``con=``, the vocabulary release and the database fingerprint) so the coordinator can check what it
+received.
 
-``pool_site_packages`` is the coordinator's side: it verifies each package against its manifest and pools attrition and
-Table 1 across sites. Both are generic: the site label is a short anonymous tag you choose (``"site_a"``), never a real name.
+``pool_site_packages`` is the coordinator's side: it verifies each package against its manifest, checks that every site used the
+same package, DuckDB and vocabulary versions and the same ``options`` (:func:`omop_etl.run_manifest.check_pooling_compatibility`),
+and pools attrition and Table 1 across sites. Both are generic: the site label is a short anonymous tag you choose (``"site_a"``), never a real name.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ import pandas as pd
 
 from omop_etl.consort import pool_consort_tables
 from omop_etl.disclosure import DEFAULT_MIN_CELL, suppress_attrition_table, suppress_small_counts
-from omop_etl.run_manifest import RunManifest, file_sha256
+from omop_etl.run_manifest import RunManifest, check_pooling_compatibility, file_sha256
 from omop_etl.table1_pooled import SUMMARY_COLUMNS, build_table1, pool_table1_summaries
 
 __all__ = ["export_site_summary", "pool_site_packages", "assert_aggregate_only", "SiteSummaryError"]
@@ -94,6 +96,7 @@ def export_site_summary(
     inputs: Sequence[str | Path] = (),
     extra: Mapping[str, Any] | None = None,
     max_rows: int = 5000,
+    options: Mapping[str, Any] | None = None,
 ) -> dict[str, Path]:
     """Writes an aggregate-only summary package to ``out_dir`` and returns ``{name: path}`` (including ``manifest``).
 
@@ -112,6 +115,11 @@ def export_site_summary(
         min_cell: Counts from 1 to ``min_cell - 1`` are suppressed. Must be at least 2: a package never ships raw small cells.
         con: Optional DuckDB connection; its vocabulary release goes into the manifest.
         inputs: Input files (hashed into the manifest). Only their file names are recorded, never their paths.
+        options: The study options every site was asked to use (window, preset, decisions ...). Written to the manifest as
+            ``options``; :func:`pool_site_packages` refuses to pool packages whose options differ.
+
+    The manifest's ``provenance`` stamps the package, DuckDB and vocabulary versions and, with ``con=``, the database
+    fingerprint (:func:`omop_etl.run_manifest.run_provenance`): no path, file name or count.
     """
     if isinstance(min_cell, bool) or not isinstance(min_cell, int) or min_cell < 2:
         raise SiteSummaryError("min_cell must be an integer >= 2 for a package that leaves the site")
@@ -163,6 +171,8 @@ def export_site_summary(
         raise SiteSummaryError("nothing to export: give attrition, table1_summary, parity or tables")
     m = RunManifest("site-summary", extra={"package_version": PACKAGE_VERSION, "site_label": label, "min_cell": min_cell,
                                            "files": sorted(p.name for p in written.values()), **dict(extra or {})}, con=con)
+    if options is not None:
+        m.set_options(options)
     for p in written.values():
         m.add_output(p)
     manifest = m.to_dict()
@@ -189,16 +199,23 @@ def _unlisted_count_columns(frame: pd.DataFrame, listed: Sequence[str]) -> list[
 
 
 def pool_site_packages(package_dirs: Mapping[str, str | Path], *, min_cell: int | None = DEFAULT_MIN_CELL,
-                       group_order: Sequence[str] | None = None) -> dict[str, Any]:
+                       group_order: Sequence[str] | None = None, allow_mismatch: Sequence[str] = ()) -> dict[str, Any]:
     """Verifies and pools site summary packages.
 
-    Each directory's files are re-hashed against its ``manifest.json`` (a changed or missing file raises). Attrition is pooled
+    Each directory's files are re-hashed against its ``manifest.json`` (a changed or missing file raises). Then the sites'
+    package, DuckDB (major.minor) and vocabulary versions and their ``options`` must agree
+    (:func:`omop_etl.run_manifest.check_pooling_compatibility`); a difference raises
+    :class:`~omop_etl.run_manifest.PoolingCompatibilityError` unless its check is named in ``allow_mismatch``
+    (``"package_version"``, ``"duckdb_version"``, ``"vocabulary_version"``, ``"options"`` or ``"all"``). The report is
+    returned as ``compatibility``. Attrition is pooled
     step by step and Table 1 is pooled from the aggregates; a cell a site suppressed stays unavailable in the pooled table.
-    Returns ``{"sites": [...], "attrition": DataFrame | None, "table1": DataFrame | None, "table1_summary": DataFrame | None}``.
+    Returns ``{"sites": [...], "attrition": DataFrame | None, "table1": DataFrame | None, "table1_summary": DataFrame | None,
+    "compatibility": {...}}``.
     Releasing the pooled output together with the per-site files lets a reader subtract the other sites from the pool, so
     release one or the other.
     """
     attrition, summaries, labels, mc = {}, {}, [], 0
+    manifests: dict[str, dict[str, Any]] = {}
     for key, d in package_dirs.items():
         d = Path(d)
         mpath = d / "manifest.json"
@@ -215,14 +232,16 @@ def pool_site_packages(package_dirs: Mapping[str, str | Path], *, min_cell: int 
         if label in labels:
             raise SiteSummaryError(f"two packages claim the site label {label!r}")
         labels.append(label)
+        manifests[label] = man
         mc = max(mc, int((man.get("extra") or {}).get("min_cell") or 0))
         if (d / "attrition.csv").is_file():
             attrition[label] = pd.read_csv(d / "attrition.csv")
         if (d / "table1_summary.csv").is_file():
             summaries[label] = (pd.read_csv(d / "table1_summary.csv", keep_default_na=True)
                                 .drop(columns=["suppressed"], errors="ignore").fillna({"level": ""}))
+    compatibility = check_pooling_compatibility(manifests, allow=allow_mismatch)
     cell = max(min_cell or 0, mc) or None
     pooled_att = pool_consort_tables(attrition, min_cell=cell) if attrition else None
     pooled_sum = pool_table1_summaries(summaries) if summaries else None
     table1 = build_table1(pooled_sum, group_order=group_order, min_cell=cell) if pooled_sum is not None else None
-    return {"sites": labels, "attrition": pooled_att, "table1_summary": pooled_sum, "table1": table1}
+    return {"sites": labels, "attrition": pooled_att, "table1_summary": pooled_sum, "table1": table1, "compatibility": compatibility}

@@ -163,3 +163,19 @@ def test_python_and_r_agree(tmp_path):
     assert [t[0] for t in mon_p["thresholds"]] == [t[0] for t in mon_r["thresholds"]]
     assert all(_close(a[1], b[1], 1e-12) for a, b in zip(mon_p["thresholds"], mon_r["thresholds"]))
     assert mon_p["tiers"] == mon_r["tiers"]
+    # the provenance stamp: the same database has the same fingerprint and vocabulary release in both languages, and an R
+    # manifest pools with a Python one (0.49.0)
+    from omop_etl.run_manifest import RunManifest, check_pooling_compatibility, run_provenance
+
+    con = duckdb.connect(str(py_dir / "dqd.duckdb"))
+    py_prov = run_provenance(con)
+    m = RunManifest("cross-language", con=con)
+    m.set_options({"window": ["2017-01-01", "2022-09-30"]})
+    py_man = m.to_dict()
+    con.close()
+    assert rr["provenance"]["language"] == "R"
+    assert rr["provenance"]["database_fingerprint"] == py_prov["database_fingerprint"] == out["dqd_fingerprint"]
+    assert rr["provenance"].get("vocabulary_version") == py_prov["vocabulary_version"]
+    rep = check_pooling_compatibility({"Site A": py_man, "Site B": work / "r_run_manifest.json"},
+                                      checks=["package_version", "vocabulary_version", "options"])
+    assert rep["differences"] == []

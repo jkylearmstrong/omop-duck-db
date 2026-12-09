@@ -6,6 +6,11 @@ Pass ``con=`` to record the vocabulary release the run used (``vocabulary_versio
 to hash the files the run wrote, so a reviewer can tell that the files they were given are the ones the run produced.
 :func:`verify_manifest` (``omop-duckdb verify-manifest`` / ``--verify-manifest``) re-hashes the inputs before scoring, so a
 changed input file fails fast.
+
+Pass ``con=`` and the manifest also carries ``provenance`` (:func:`run_provenance`): the package, DuckDB and vocabulary versions
+and a fingerprint of the database, the same identity :func:`omop_etl.dqd_catalog.dqd_provenance` stamps into DQD results. Before
+results from several sites are pooled, :func:`check_pooling_compatibility` compares those stamps (and the run options) across the
+sites' manifests and refuses to pool outputs made with other package, DuckDB or vocabulary versions.
 """
 
 from __future__ import annotations
@@ -24,9 +29,28 @@ from typing import Any, Iterable, Mapping, Sequence
 from omop_etl.jsonio import strict_dumps  # noqa: E402
 from omop_etl._duckdb_compat import fetchone
 
-__all__ = ["RunManifest", "ManifestVerificationError", "verify_manifest", "file_sha256", "vocabulary_info"]
+__all__ = ["RunManifest", "ManifestVerificationError", "verify_manifest", "file_sha256", "vocabulary_info", "database_fingerprint",
+           "run_provenance", "check_pooling_compatibility", "PoolingCompatibilityError", "POOLING_CHECKS"]
 
-MANIFEST_VERSION = 1
+#: 2 (0.49.0): adds ``provenance`` (versions and database fingerprint). Readers of version 1 files still work: every check falls
+#: back to the ``packages`` and ``vocabulary`` keys that version 1 already had.
+MANIFEST_VERSION = 2
+
+#: What :func:`check_pooling_compatibility` compares across sites, and why a difference matters.
+POOLING_CHECKS: dict[str, str] = {
+    "package_version": "omop-duck-db version: cohort, feature and model defaults change between releases",
+    "duckdb_version": "DuckDB major.minor: a 2.x database cannot be read by 1.x, and aggregate float sums can differ between lines",
+    "vocabulary_version": "OMOP vocabulary release: concept hierarchies (concept_ancestor) decide which codes a feature counts",
+    "options": "the run options the sites were asked to use (window, preset, decisions ...): pooled cells must mean the same thing",
+}
+
+
+class PoolingCompatibilityError(ValueError):
+    """Outputs from several sites were made with different package, DuckDB or vocabulary versions or options."""
+
+    def __init__(self, message: str, report: Mapping[str, Any]):
+        super().__init__(message)
+        self.report = dict(report)
 
 
 class ManifestVerificationError(RuntimeError):
@@ -86,6 +110,157 @@ def vocabulary_info(con: Any) -> dict[str, Any]:
     return info
 
 
+def _q(name: str) -> str:
+    return '"' + str(name).replace('"', '""') + '"'
+
+
+def database_fingerprint(con: Any) -> dict[str, Any]:
+    """Identity of the database behind ``con``: ``{"database_fingerprint": "sha256:...", "database_tables": n}``.
+
+    A SHA-256 over every table of the connection's current schema, its columns and types, and its row count, so two runs on the
+    same CDM give the same value and a reloaded or changed CDM gives another. It reads no file bytes (cheap on a large CDM) and
+    holds no path, file name or count: a path can name a site. The same value as R's ``database_fingerprint()`` and as the
+    fingerprint in :func:`omop_etl.dqd_catalog.dqd_provenance`.
+    """
+    cols = con.execute("SELECT lower(table_name), lower(column_name), upper(data_type) FROM information_schema.columns "
+                       "WHERE table_catalog = current_database() AND table_schema = current_schema() "
+                       "ORDER BY 1, ordinal_position").fetchall()
+    tables: dict[str, list[str]] = {}
+    for t, c, d in cols:
+        tables.setdefault(t, []).append(f"{c}:{d}")
+    h = hashlib.sha256()
+    for t in sorted(tables):
+        n = fetchone(con.execute(f"SELECT count(*) FROM {_q(t)}"))[0]
+        h.update(f"{t}|{','.join(tables[t])}|{int(n)}\n".encode("utf-8"))
+    return {"database_fingerprint": "sha256:" + h.hexdigest(), "database_tables": len(tables)}
+
+
+def _package_version() -> str | None:
+    try:
+        from omop_etl.package_citations import omop_duck_db_version
+
+        return omop_duck_db_version()  # the code that ran, even from a checkout over an older installed package
+    except Exception:  # noqa: BLE001
+        try:
+            from omop_etl import __version__
+
+            return __version__
+        except Exception:  # noqa: BLE001
+            return None
+
+
+def run_provenance(con: Any = None) -> dict[str, Any]:
+    """The stamp every output of a run carries: package, DuckDB and vocabulary versions and the database fingerprint.
+
+    ``{"package", "package_version", "language", "language_version", "duckdb_version", "vocabulary_version",
+    "database_fingerprint", "database_tables"}``. Without ``con`` the database keys are ``None``. ``vocabulary_version`` is the
+    Athena release row of the ``vocabulary`` table (``vocabulary_id = 'None'``), else ``cdm_source.vocabulary_version``. Nothing
+    in it names a site, a path or a count, so it can go into shareable files. R's ``run_provenance()`` returns the same keys
+    (``language = "R"``), so manifests from either language can be compared by :func:`check_pooling_compatibility`.
+    """
+    import duckdb
+
+    out: dict[str, Any] = {"package": "omop-duck-db", "package_version": _package_version(), "language": "python",
+                           "language_version": sys.version.split()[0], "duckdb_version": duckdb.__version__,
+                           "vocabulary_version": None, "database_fingerprint": None, "database_tables": None}
+    if con is None:
+        return out
+    try:
+        out.update(database_fingerprint(con))
+    except Exception:  # noqa: BLE001 - not a DuckDB connection, or no catalog: the versions are still worth stamping
+        pass
+    vocab = vocabulary_info(con).get("vocabulary_version")
+    if vocab is None:
+        try:
+            row = fetchone(con.execute("SELECT max(vocabulary_version) FROM cdm_source"))
+            vocab = None if not row or row[0] is None else str(row[0])
+        except Exception:  # noqa: BLE001
+            vocab = None
+    out["vocabulary_version"] = vocab
+    return out
+
+
+def _major_minor(v: Any) -> str | None:
+    if v is None:
+        return None
+    parts = str(v).split(".")
+    return ".".join(parts[:2])
+
+
+def _stamp(man: Mapping[str, Any]) -> dict[str, Any]:
+    """The comparable values of one manifest (version 2 ``provenance``, falling back to version 1 keys)."""
+    prov = dict(man.get("provenance") or {})
+    pk = dict(man.get("packages") or {})
+    voc = dict(man.get("vocabulary") or {})
+    return {"package_version": prov.get("package_version") or pk.get("omop-duck-db") or pk.get("omopduckdb"),
+            "duckdb_version": _major_minor(prov.get("duckdb_version") or pk.get("duckdb")),
+            "vocabulary_version": prov.get("vocabulary_version") or voc.get("vocabulary_version"),
+            "options": man.get("options")}
+
+
+def check_pooling_compatibility(manifests: Mapping[str, Mapping[str, Any] | str | Path], *, allow: Iterable[str] = (),
+                                checks: Iterable[str] = tuple(POOLING_CHECKS)) -> dict[str, Any]:
+    """Checks, before pooling, that every site's output was made with the same versions and options.
+
+    ``manifests`` maps an anonymous site label to its manifest (a dict, or the path of a ``manifest.json`` /
+    ``run_manifest.json`` from Python or R). Compared (``checks``, see :data:`POOLING_CHECKS`): ``package_version`` exactly,
+    ``duckdb_version`` by major.minor, ``vocabulary_version`` exactly, and ``options`` (the manifest's ``options`` dict) key by
+    key. A value that is unknown at some sites but known at others is a difference too. Each difference not named in ``allow``
+    raises :class:`PoolingCompatibilityError`, whose message lists the labels and values; otherwise returns the report
+    ``{"sites", "values": {check: {value: [labels]}}, "differences": [...], "allowed": [...]}``. Labels must already be
+    anonymous: the report goes into shareable run records.
+    """
+    checks = list(checks)
+    bad = sorted(set(checks) - set(POOLING_CHECKS))
+    if bad:
+        raise ValueError(f"unknown pooling check(s) {bad}; choose from {sorted(POOLING_CHECKS)}")
+    allow_set = {str(a) for a in allow}
+    unknown = allow_set - set(POOLING_CHECKS) - {"all"}
+    if unknown:
+        raise ValueError(f"allow: unknown name(s) {sorted(unknown)}; give {sorted(POOLING_CHECKS)} or 'all'")
+    stamps: dict[str, dict[str, Any]] = {}
+    for label, man in manifests.items():
+        if not isinstance(man, Mapping):
+            man = json.loads(Path(man).read_text(encoding="utf-8"))
+        stamps[str(label)] = _stamp(man)
+    values: dict[str, dict[str, list[str]]] = {}
+    differences: list[dict[str, Any]] = []
+    for check in checks:
+        if check == "options":
+            keys = sorted({k for s in stamps.values() for k in (s["options"] or {})})
+            diff_keys = [k for k in keys if len({json.dumps((s["options"] or {}).get(k), sort_keys=True, default=str)
+                                                 for s in stamps.values()}) > 1]
+            if any(s["options"] is None for s in stamps.values()) and any(s["options"] is not None for s in stamps.values()):
+                diff_keys = ["(options not recorded at some sites)"] + diff_keys
+            by: dict[str, list[str]] = {}
+            for lab, s in stamps.items():
+                by.setdefault(json.dumps(s["options"], sort_keys=True, default=str), []).append(lab)
+            values[check] = by
+            if diff_keys:
+                differences.append({"check": check, "keys": diff_keys, "values": by})
+            continue
+        by = {}
+        for lab, s in stamps.items():
+            by.setdefault(str(s[check]) if s[check] is not None else "unknown", []).append(lab)
+        values[check] = by
+        if len(by) > 1:
+            differences.append({"check": check, "values": by})
+    allowed = [d for d in differences if "all" in allow_set or d["check"] in allow_set]
+    failing = [d for d in differences if d not in allowed]
+    report = {"sites": sorted(stamps), "values": values, "differences": differences, "allowed": [d["check"] for d in allowed]}
+    if failing:
+        lines = []
+        for d in failing:
+            vals = "; ".join(f"{v}: {', '.join(sorted(labs))}" for v, labs in sorted(d["values"].items()))
+            extra = f" (keys: {', '.join(d['keys'])})" if d.get("keys") else ""
+            lines.append(f"  {d['check']}{extra} differs across sites -> {vals}\n    why it matters: {POOLING_CHECKS[d['check']]}")
+        raise PoolingCompatibilityError(
+            "the site outputs cannot be pooled as they are:\n" + "\n".join(lines) +
+            "\nRe-run the sites on the same release, DuckDB line and vocabulary, or pass allow=[...] naming the check(s) to "
+            "pool anyway (the difference is then recorded).", report)
+    return report
+
+
 def _git_commit(cwd: str | Path | None) -> str | None:
     git = shutil.which("git")
     if not git:
@@ -128,6 +303,8 @@ class RunManifest:
         self.extra = dict(extra or {})
         self.outputs = [Path(p) for p in outputs]
         self.vocabulary = vocabulary_info(con) if con is not None else None
+        self.provenance = run_provenance(con) if con is not None else None
+        self.options = None
         self.attrition: list[dict[str, Any]] = []
         self._git_dir = git_dir
         self._include_r = include_r
@@ -144,8 +321,13 @@ class RunManifest:
         self.outputs.append(Path(path))
 
     def set_connection(self, con: Any) -> None:
-        """Records the vocabulary release of ``con`` (also done at construction when ``con=`` is given)."""
+        """Records the vocabulary release and the provenance stamp of ``con`` (also done at construction when ``con=`` is given)."""
         self.vocabulary = vocabulary_info(con)
+        self.provenance = run_provenance(con)
+
+    def set_options(self, options: Mapping[str, Any]) -> None:
+        """Records the run options sites must share to be pooled (compared by :func:`check_pooling_compatibility`)."""
+        self.options = json.loads(json.dumps(dict(options), sort_keys=True, default=str))
 
     def add_step(self, step: str, n: int, **detail: Any) -> None:
         self.attrition.append({"step": str(step), "n": int(n), **detail})
@@ -183,6 +365,8 @@ class RunManifest:
                                                                     "sha256": file_sha256(self.feature_spec)},
             "attrition": self.attrition, "extra": self.extra,
             "vocabulary": self.vocabulary,
+            "provenance": self.provenance if self.provenance is not None else run_provenance(None),
+            "options": self.options,
             "outputs": {str(p): file_sha256(p) for p in self.outputs},
         }
 

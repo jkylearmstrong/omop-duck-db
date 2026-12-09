@@ -10,7 +10,9 @@ run_manifest(
   inputs = character(),
   feature_spec = NULL,
   extra = list(),
-  git_dir = NULL
+  git_dir = NULL,
+  con = NULL,
+  options = NULL
 )
 }
 \arguments{
@@ -25,6 +27,12 @@ run_manifest(
 \item{extra}{Named list of extra provenance.}
 
 \item{git_dir}{Directory in which to run \verb{git rev-parse HEAD}.}
+
+\item{con}{Optional DBI connection to the OMOP DuckDB the run used: its provenance stamp (\code{\link[=run_provenance]{run_provenance()}}: package,
+DuckDB and vocabulary versions, database fingerprint) goes into the manifest.}
+
+\item{options}{Optional named list of the run options sites must share to be pooled (compared by
+\code{\link[=check_pooling_compatibility]{check_pooling_compatibility()}}).}
 }
 \value{
 An environment of class \code{run_manifest} (mutable, so steps can be added in place).

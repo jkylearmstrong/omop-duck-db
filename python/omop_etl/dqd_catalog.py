@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import csv
 import datetime
-import hashlib
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -437,23 +436,17 @@ def dqd_provenance(con: duckdb.DuckDBPyConnection) -> dict[str, Any]:
     a site, and the JSON is meant to be shareable. ``vocabulary_version`` is copied from ``cdm_source`` when present.
     """
     from omop_etl import __version__ as pkg_version
+    from omop_etl.run_manifest import database_fingerprint
 
-    cols = con.execute("SELECT lower(table_name), lower(column_name), upper(data_type) FROM information_schema.columns "
-                       "WHERE table_catalog = current_database() AND table_schema = current_schema() "
-                       "ORDER BY 1, ordinal_position").fetchall()
-    tables: dict[str, list[str]] = {}
-    for t, c, d in cols:
-        tables.setdefault(t, []).append(f"{c}:{d}")
-    h = hashlib.sha256()
-    for t in sorted(tables):
-        n = fetchone(con.execute(f"SELECT count(*) FROM {_q(t)}"))[0]
-        h.update(f"{t}|{','.join(tables[t])}|{int(n)}\n".encode("utf-8"))
+    fp = database_fingerprint(con)
+    cdm_cols = {r[0] for r in con.execute("SELECT lower(column_name) FROM information_schema.columns WHERE table_catalog = "
+                                          "current_database() AND table_schema = current_schema() AND lower(table_name) = 'cdm_source'").fetchall()}
     vocab = None
-    if "cdm_source" in tables and any(c.startswith("vocabulary_version:") for c in tables["cdm_source"]):
+    if "vocabulary_version" in cdm_cols:
         row = fetchone(con.execute("SELECT max(vocabulary_version) FROM cdm_source"))
         vocab = row[0] if row else None
     return {"package": "omop-duck-db", "package_version": pkg_version, "duckdb_version": duckdb.__version__,
-            "database_fingerprint": "sha256:" + h.hexdigest(), "database_tables": len(tables), "vocabulary_version": vocab}
+            **fp, "vocabulary_version": vocab}
 
 
 def _package(results: list[dict[str, Any]], cdm_version: str, output_json: str | Path | None,

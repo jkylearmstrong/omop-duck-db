@@ -23,7 +23,7 @@ import numpy as np
 import pandas as pd
 from omop_etl._duckdb_compat import fetchone
 
-__all__ = ["assign_site_labels", "load_site_labels", "save_site_labels", "validate_site_labels", "RunPrivacyError", "run_environment", "run_study", "PROTOCOL_COHORT_PARAMS", "pin_stays", "figure1_attrition", "redraw_cohort_flowchart", "mark_random_draw", "drop_last_lab_values", "use_last_lab_values", "drop_acute_labs", "apply_lab_decisions", "ACUTE_LABS", "drop_duplicate_predictors", "hemoglobin_is_hematocrit", "DUPLICATE_PREDICTORS", "STUDY_DECISIONS", "STUDY_PRESETS", "resolve_decisions"]
+__all__ = ["assign_site_labels", "load_site_labels", "save_site_labels", "validate_site_labels", "RunPrivacyError", "run_environment", "run_study", "PROTOCOL_COHORT_PARAMS", "pin_stays", "figure1_attrition", "redraw_cohort_flowchart", "mark_random_draw", "drop_last_lab_values", "use_last_lab_values", "drop_acute_labs", "apply_lab_decisions", "ACUTE_LABS", "drop_duplicate_predictors", "hemoglobin_is_hematocrit", "DUPLICATE_PREDICTORS", "STUDY_DECISIONS", "STUDY_PRESETS", "resolve_decisions", "write_output_manifest"]
 
 from omop_etl.concept_sets import CONCEPT_SET_VERSION, LEGACY_CONCEPT_SETS  # noqa: E402
 
@@ -348,6 +348,11 @@ def _site_frame(db_dir: Path, site: str, *, start: str, end: str, params: Mappin
         if os.environ.get("OMOP_DUCKDB_THREADS"):
             con.execute(f"SET threads = {int(os.environ['OMOP_DUCKDB_THREADS'])}")
         con.execute(f"ATTACH '{(db_dir / f'omop_{site}.duckdb').as_posix()}' AS site_db (READ_ONLY); USE site_db;")
+        from omop_etl.run_manifest import run_provenance
+
+        # versions and the database fingerprint, before any temp view: checked across sites before pooling, and against the
+        # database again when these features are reused (a changed database makes them stale)
+        provenance = run_provenance(con)
         if transfer_source_values:
             vals = ", ".join("'" + v.upper().replace("'", "''") + "'" for v in transfer_source_values)
             con.execute("CREATE OR REPLACE TEMP VIEW visit_occurrence AS SELECT * REPLACE (CASE WHEN upper(discharged_to_source_value) IN "
@@ -356,7 +361,7 @@ def _site_frame(db_dir: Path, site: str, *, start: str, end: str, params: Mappin
         if vocab.exists():
             con.execute(f"ATTACH '{vocab.as_posix()}' AS central_vocab (READ_ONLY);")
             con.execute("CREATE OR REPLACE TEMP VIEW concept_ancestor AS SELECT * FROM central_vocab.main.concept_ancestor")
-        meta: dict[str, Any] = {"address_table": None}
+        meta: dict[str, Any] = {"address_table": None, "provenance": provenance}
         if observation_period_cap is not None:
             from omop_etl.cohort import check_observation_period_ends
 
@@ -514,6 +519,55 @@ def _check_coverage_of_window(con: Any, start: str, end: str, params: Mapping[st
             f"{op['periods'] / max(op['total'], 1):.3%} of observation periods end on the last end date, about "
             f"{op['periods'] / max(op['typical_daily'], 1.0):.0f} times a typical day: source events were probably filled with the build "
             "date, so follow-up there is unreliable (omop_etl.build_omop_cdm.cap_observation_period)", "observation_period"), stacklevel=2)
+
+
+def _site_provenance(db_dir: Path, site: str) -> dict[str, Any]:
+    """:func:`omop_etl.run_manifest.run_provenance` of one site database, opened read-only (what --reuse-features compares)."""
+    import duckdb
+
+    from omop_etl.run_manifest import run_provenance
+
+    con = duckdb.connect()
+    try:
+        con.execute(f"ATTACH '{(db_dir / f'omop_{site}.duckdb').as_posix()}' AS site_db (READ_ONLY); USE site_db;")
+        return run_provenance(con)
+    finally:
+        con.close()
+
+
+def _pooled_provenance(by_site: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    """The shareable stamp of a multi-site run: this run's versions, the distinct vocabulary releases and package versions the
+    features were made with, and one fingerprint over the sorted site fingerprints. No site label is attached to any value:
+    a fingerprint next to a letter would let anyone holding a site's database find its letter."""
+    import hashlib
+
+    from omop_etl.run_manifest import run_provenance
+
+    now = run_provenance(None)
+    fps = sorted(str(p.get("database_fingerprint")) for p in by_site.values() if p.get("database_fingerprint"))
+    return {"package": now["package"], "package_version": now["package_version"], "language": now["language"],
+            "language_version": now["language_version"], "duckdb_version": now["duckdb_version"],
+            "features_package_versions": sorted({str(p.get("package_version")) for p in by_site.values()}),
+            "features_duckdb_versions": sorted({str(p.get("duckdb_version")) for p in by_site.values()}),
+            "vocabulary_versions": sorted({str(p.get("vocabulary_version")) for p in by_site.values()}),
+            "n_databases": len(by_site), "n_fingerprinted": len(fps),
+            "database_fingerprint": ("sha256:" + hashlib.sha256("\n".join(fps).encode("utf-8")).hexdigest()) if fps else None}
+
+
+def write_output_manifest(out_dir: str | Path, provenance: Mapping[str, Any], *, prefix: str = "Study") -> Path:
+    """Writes ``<prefix>_manifest.json`` into ``out_dir``: the provenance stamp of the run and the SHA-256 of every other file
+    in the folder (relative names only), so each output, CSV and figure included, is tied to the versions and data that made it.
+    :func:`omop_etl.run_manifest.verify_manifest` re-checks the files (``base_dir=out_dir``)."""
+    from omop_etl.run_manifest import MANIFEST_VERSION, file_sha256
+
+    out = Path(out_dir)
+    name = f"{prefix}_manifest.json"
+    files = sorted(p for p in out.rglob("*") if p.is_file() and p.name != name)
+    body = {"manifest_version": MANIFEST_VERSION, "entry_point": "run_study", "provenance": dict(provenance),
+            "inputs": {}, "outputs": {p.relative_to(out).as_posix(): file_sha256(p) for p in files}}
+    path = out / name
+    path.write_text(json.dumps(body, indent=1, sort_keys=True, default=str), encoding="utf-8")
+    return path
 
 
 def _file_fingerprint(path: Any) -> dict[str, Any] | None:
@@ -793,7 +847,14 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
     ``sensitivity=True`` also extracts the features of every eligible stay in the window (``features_all_<site>.parquet`` in
     ``private_dir``) and runs :func:`omop_etl.study_report.stay_sensitivity`: the random draw repeated with each of
     ``sensitivity_seeds`` and every eligible stay scored with patient-grouped folds. The results go to ``<prefix>_Sensitivity.csv``,
-    to ``sensitivity`` in the run record and to the manuscript's sensitivity paragraphs. The primary analysis does not change."""
+    to ``sensitivity`` in the run record and to the manuscript's sensitivity paragraphs. The primary analysis does not change.
+    **Provenance and pooling (0.49.0).** Each site's features record :func:`omop_etl.run_manifest.run_provenance` of its database
+    (package, DuckDB and vocabulary versions, database fingerprint). Before pooling, the sites must agree on package version,
+    DuckDB major.minor and vocabulary release (check ``pooling_compatibility``, an error that ``allow_data_gaps`` can accept);
+    reused features whose database has changed since they were saved fail the same check. ``<prefix>_run.json`` carries the
+    pooled stamp (``provenance``: versions, distinct vocabulary releases, one fingerprint over all sites, no site letter beside
+    any value); the per-site stamps go to ``<prefix>_run_private.json``. Last, ``<prefix>_manifest.json`` hashes every shareable
+    file under that stamp (:func:`write_output_manifest`)."""
     from omop_etl.manuscript_tables import compare_workbooks, manuscript_workbook
     from omop_etl.study_report import build_study_tables
 
@@ -913,6 +974,7 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
     combination_share: dict[str, Any] = {}
     qualifying_stays: dict[str, int | None] = {}
     redrawn_total = 0
+    site_provenance: dict[str, dict[str, Any]] = {}
     for site in sites:
         t_site = time.time()
         f = priv / f"features_{site}.parquet"
@@ -937,6 +999,16 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
                 diff = sorted(k for k in set(settings) | set(saved_settings) if settings.get(k) != saved_settings.get(k))
                 saved.append({"site": labels[site], "check": "stale_features", "severity": "error",
                               "message": f"reused features were built with different settings ({', '.join(diff)}); rerun without --reuse-features"})
+            now_prov = _site_provenance(db, site) if (db / f"omop_{site}.duckdb").exists() else None
+            if not meta.get("provenance"):
+                saved.append({"site": labels[site], "check": "pooling_compatibility", "severity": "warning",
+                              "message": "reused features were saved before 0.49.0: the package, DuckDB and vocabulary versions and the "
+                                         "database they were built from are unknown"})
+            elif now_prov is not None and now_prov.get("database_fingerprint") != meta["provenance"].get("database_fingerprint"):
+                saved.append({"site": labels[site], "check": "pooling_compatibility", "severity": "error",
+                              "message": "the site database changed (tables, columns or row counts) since these features were saved; "
+                                         "rerun this site without --reuse-features"})
+            site_provenance[site] = dict(meta.get("provenance") or {**(now_prov or {}), "package_version": None, "duckdb_version": None})
             address_used[labels[site]] = sanitize(str(meta.get("address_table")), scrub)
             coverage[labels[site]] = group_missing_shares(df, meta.get("feature_groups"))
             if meta.get("geography"):
@@ -967,6 +1039,7 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
                                         attrition_mode=attrition_mode, redraw=dec["ineligible_draw"] == "redraw", random_state=random_state,
                                         observation_period_cap=observation_period_cap, all_stays=sensitivity)
         df["site_anon"] = labels.get(site, site)
+        site_provenance[site] = dict(meta.get("provenance") or {})
         every = meta.pop("all_stays_frame", None)
         if every is not None:
             every["site_anon"] = labels.get(site, site)
@@ -993,6 +1066,15 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
         frames.append(df)
         atts.append(att)
         timings[f"site_{labels.get(site, site)}"] = round(time.time() - t_site, 1)  # keyed by the anonymous letter: the run record is shareable and must not name sites
+    # every site's features must come from the same package, DuckDB line and vocabulary before they are pooled
+    from omop_etl.run_manifest import PoolingCompatibilityError, check_pooling_compatibility
+
+    try:
+        pooling = check_pooling_compatibility({labels[s_]: {"provenance": p_} for s_, p_ in site_provenance.items()},
+                                              checks=("package_version", "duckdb_version", "vocabulary_version"))
+    except PoolingCompatibilityError as exc:
+        pooling = exc.report
+        _gate([{"site": "-", "check": "pooling_compatibility", "severity": "error", "message": " ".join(str(exc).split())}])
     findings[:] = collapse_concept_set_exclusions(findings)   # an intentional concept-set exclusion is listed once per study
     if check_only:
         _write_gaps()
@@ -1138,6 +1220,7 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
                            "note": "; ".join(x for x in [doc_record.get("note"), "withheld: the privacy check found a site name; nothing was written to the output folder"] if x)})
     shutil.rmtree(stage, ignore_errors=True)
     timings["total"] = round(time.time() - t_start, 1)
+    run_stamp = _pooled_provenance(site_provenance)
     label_mode = ("explicit" if isinstance(site_labels_arg, Mapping) else "file" if isinstance(site_labels_arg, (str, Path)) and
                   str(site_labels_arg) not in ("random", "ordered") else str(site_labels_arg or "ordered"))
     (out / f"{prefix}_run.json").write_text(json.dumps({"n_sites": len(labels), "labels": sorted(labels.values()), "window": [start, end], "profile": profile, "preset": preset, "decisions": dec, "pinned": pinned is not None,
@@ -1167,11 +1250,19 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
                                                                        "by_cause": {c: sum(1 for x in findings if x.get("cause") == c) for c in GAP_CAUSES},
                                                                        "n_unexpected": sum(1 for x in findings if not x.get("expected")),
                                                                        "known_source_gaps": len(known_gaps)},
-                                                       "document": doc_record, "privacy_check": privacy, "environment": run_environment()}, indent=1, default=str), encoding="utf-8")
+                                                       "document": doc_record, "privacy_check": privacy, "environment": run_environment(),
+                                                       "provenance": run_stamp,
+                                                       "pooling_compatibility": {"checked": sorted(pooling["values"]),
+                                                                                 "differences": [d["check"] for d in pooling["differences"]],
+                                                                                 "allowed": pooling["allowed"]}}, indent=1, default=str), encoding="utf-8")
     # what only the operating site may see: the --sites order and the command line (with real names they reveal the labels)
     (priv / f"{prefix}_run_private.json").write_text(json.dumps({"sites": list(sites), "label_seed": label_seed, "address_table_by_site":
-                                                                {s_: address_used.get(labels[s_]) for s_ in sites}, "run_args": dict(run_args or {})},
+                                                                {s_: address_used.get(labels[s_]) for s_ in sites}, "run_args": dict(run_args or {}),
+                                                                "provenance_by_site": {s_: site_provenance.get(s_) for s_ in sites}},
                                                                indent=1, default=str), encoding="utf-8")
+    # last: every shareable file (run record, workbook, CSVs, figures, manuscript) hashed under the run's provenance stamp
+    out_manifest = write_output_manifest(out, run_stamp, prefix=prefix)
+    files.append(str(out_manifest))
     if hits:
         where = "; ".join(sorted({f"{h[0]} ({h[2]})" for h in hits})[:20])
         raise RunPrivacyError(f"{len(hits)} privacy finding(s) in the study outputs, reported by file only: {where}. "

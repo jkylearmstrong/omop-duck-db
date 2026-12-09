@@ -60,4 +60,11 @@ out$monitoring <- list(psi = population_stability_index(base, p), psi_tied = pop
                        calibration = lapply(cal, function(v) if (is.na(v)) NULL else v),
                        thresholds = lapply(th, function(t) list(t$name, t$min)), tiers = as.list(map_risk_tiers(p, th)))
 
+# 6. provenance stamp: an R run manifest on the same database, for Python's pooling check
+con <- connect("dqd.duckdb")
+write_run_manifest(run_manifest("cross-language", con = con, options = list(window = c("2017-01-01", "2022-09-30"))),
+                   file.path(work, "r_run_manifest.json"))
+out$provenance <- run_provenance(con)
+DBI::dbDisconnect(con, shutdown = TRUE)
+
 jsonlite::write_json(out, file.path(work, "r_results.json"), auto_unbox = TRUE, digits = NA, na = "null", null = "null")
