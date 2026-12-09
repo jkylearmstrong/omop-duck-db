@@ -134,6 +134,8 @@ def main(argv=None) -> int:
     p.add_argument("--external", action="append", default=[], metavar="NAME=PATH",
                    help="parquet of held-out probabilities made elsewhere (columns site_anon, visit_occurrence_id or person_id, and p): judged "
                         "against the champion like a network (repeatable)")
+    p.add_argument("--extra-features", help="folder written by extract_encounter_fields.py (encounter_fields.parquet): columns joined to "
+                   "the study features by site and visit, for every arch (0.47.0; the champion comparator keeps its own features)")
     p.add_argument("--blend", action="store_true",
                    help="also judge the equal-weight mean of the champion's probabilities and each network's (and, with several --archs, of all "
                         "networks): weights are fixed in advance, not tuned on the held-out stays")
@@ -151,7 +153,10 @@ def main(argv=None) -> int:
     out = Path(a.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
-    df = load_study_frame(a.private_dir, a.run_json)
+    df = load_study_frame(a.private_dir, a.run_json, extra_features=a.extra_features)
+    extra_cols = list(df.attrs.get("extra_columns", []))
+    if extra_cols:
+        print(f"extra features joined (deep-model / champion track, not the paper): {len(extra_cols)} columns from {Path(a.extra_features).name}")
     _, te = temporal_split_rows(df, a.cutoff)
     crit = {**(json.loads(Path(a.criteria).read_text(encoding="utf-8")) if a.criteria else {}), "n_boot": a.n_boot}
     dev = device_report()
@@ -246,7 +251,7 @@ def main(argv=None) -> int:
             for i, change in enumerate(trials):
                 prm = {**base_params, **change}
                 t1 = time.time()
-                r = fit_temporal_challenger(df, make_fp(arch, prm, a.seeds[:1]), cutoff=tune_date, rows=pre_rows, name=arch,
+                r = fit_temporal_challenger(df, extra_columns=extra_cols, fit_predict=make_fp(arch, prm, a.seeds[:1]), cutoff=tune_date, rows=pre_rows, name=arch,
                                             row_ids=(arch in row_archs))
                 rep = r["report"][arch]
                 table.append({"trial": i, **{k: v for k, v in change.items()}, "auroc": rep["auroc"], "slope": rep["slope"],
@@ -259,7 +264,7 @@ def main(argv=None) -> int:
                                                                 "best_trial": best, "best": trials[best]}, indent=1, default=str), encoding="utf-8")
             print(f"tune {arch}: best trial {best} {trials[best] or '(command-line setting)'}; tuning slice admitted from {tune_date}, before the cutoff")
         t1 = time.time()
-        res = fit_temporal_challenger(df, make_fp(arch, params, a.seeds), cutoff=a.cutoff, champion_bundle=a.champion_bundle, benchmark_manifest=a.benchmark,
+        res = fit_temporal_challenger(df, extra_columns=extra_cols, fit_predict=make_fp(arch, params, a.seeds), cutoff=a.cutoff, champion_bundle=a.champion_bundle, benchmark_manifest=a.benchmark,
                                       name=arch, row_ids=(arch in row_archs))
         res["provenance"]["params"] = ({"model": study_cfg[arch][0], "configuration": study_cfg[arch][1], "selection": a.study_select}
                                        if arch in STUDY_ARCHS else
@@ -274,7 +279,7 @@ def main(argv=None) -> int:
         champ_rep = next(iter(scored.values()))["report"]["champion"] if scored else None
         prov0 = next(iter(scored.values()))["provenance"] if scored else None
         if base is None:
-            r0 = fit_temporal_challenger(df, None, cutoff=a.cutoff, champion_bundle=a.champion_bundle, benchmark_manifest=a.benchmark)
+            r0 = fit_temporal_challenger(df, extra_columns=extra_cols, fit_predict=None, cutoff=a.cutoff, champion_bundle=a.champion_bundle, benchmark_manifest=a.benchmark)
             base, champ_rep, prov0 = r0["scores"], r0["report"]["champion"], r0["provenance"]
         for spec in a.external:
             if "=" not in spec:

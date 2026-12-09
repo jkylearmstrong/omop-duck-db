@@ -1,0 +1,177 @@
+"""Encounter fields (payer, DRG, visit times, admitting source, provider specialty) for the deep-model / champion track. Synthetic data only."""
+from __future__ import annotations
+
+import duckdb
+import numpy as np
+import pandas as pd
+import pytest
+
+from omop_etl.encounter_fields import (EncounterFieldsError, PRIMARY_PAYER_PLAN, backfill_encounter_fields, encode_encounter_fields,
+                                       extract_encounter_fields, extract_site_encounter_fields, join_encounter_fields,
+                                       load_encounter_fields, save_encounter_fields)
+
+VOCAB = [  # concept_id, name, vocabulary, code, standard
+    (1001, "Medicare", "SOP", "1", "S"), (1002, "Medicare FFS", "SOP", "11", "S"), (1005, "Private health insurance", "SOP", "5", "S"),
+    (2001, "Heart failure and shock w MCC", "DRG", "291", "S"), (2002, "Heart failure and shock w CC", "DRG", "292", "S"),
+    (2003, "Major joint replacement w/o MCC", "DRG", "470", "S"),
+    (3005, "Diseases & disorders of the circulatory system", "MDC", "05", "S"), (3008, "Musculoskeletal system", "MDC", "08", "S"),
+    (4001, "Internal Medicine", "NUCC", "207R00000X", "S"), (4002, "Cardiovascular Disease", "NUCC", "207RC0000X", "S"),
+    (4003, "Orthopaedic Surgery", "NUCC", "207X00000X", "S"),
+]
+
+
+def _ddl(con, tables):
+    import re
+    from pathlib import Path
+    from omop_etl.build_omop_cdm import _resource_path
+
+    text = Path(_resource_path("extdata", "5.4", "duckdb", "OMOPCDM_duckdb_5.4_ddl.sql")).read_text(encoding="utf-8")
+    for t in tables:
+        m = re.search(r"CREATE TABLE @cdmDatabaseSchema\." + t + r" \((.*?)\);", text, flags=re.S)
+        con.execute(f"CREATE TABLE {t} ({m.group(1)})")
+
+
+def _site_db(path, *, with_vocab=True):
+    con = duckdb.connect(str(path))
+    _ddl(con, ["visit_occurrence", "provider", "payer_plan_period", "cost"])
+    if with_vocab:
+        con.execute("CREATE TABLE concept (concept_id INTEGER, concept_name VARCHAR, domain_id VARCHAR, vocabulary_id VARCHAR, concept_class_id VARCHAR, "
+                    "standard_concept VARCHAR, concept_code VARCHAR, valid_start_date DATE, valid_end_date DATE, invalid_reason VARCHAR)")
+        con.executemany("INSERT INTO concept VALUES (?, ?, 'X', ?, 'X', ?, ?, DATE '1970-01-01', DATE '2099-12-31', NULL)",
+                        [(i, n, v, s, c) for i, n, v, c, s in VOCAB])
+        con.execute("CREATE TABLE concept_relationship (concept_id_1 INTEGER, concept_id_2 INTEGER, relationship_id VARCHAR, valid_start_date DATE, "
+                    "valid_end_date DATE, invalid_reason VARCHAR)")
+        con.execute("INSERT INTO concept_relationship VALUES (2001, 3005, 'Is a', NULL, NULL, NULL), (2002, 3005, 'Is a', NULL, NULL, NULL), "
+                    "(2003, 3008, 'Is a', NULL, NULL, NULL)")
+        con.execute("CREATE TABLE concept_ancestor (ancestor_concept_id INTEGER, descendant_concept_id INTEGER, min_levels_of_separation INTEGER, "
+                    "max_levels_of_separation INTEGER)")
+        con.execute("INSERT INTO concept_ancestor VALUES (1001, 1001, 0, 0), (1002, 1002, 0, 0), (1001, 1002, 1, 1), (1005, 1005, 0, 0)")
+    visits = [  # id, person, start, end, start_dt, end_dt, provider, source
+        (1, 1, "2021-01-04", "2021-01-07", "2021-01-04 00:00:00", "2021-01-07 00:00:00", None, "E1"),
+        (2, 2, "2021-02-06", "2021-02-08", "2021-02-06 00:00:00", "2021-02-08 00:00:00", 10, "E2"),
+        (3, 3, "2021-03-01", "2021-03-02", "2021-03-01 09:30:00", "2021-03-02 00:00:00", None, "E3"),
+        (4, 4, "2021-04-01", "2021-04-03", None, None, None, "E4"),
+        (5, 5, "2021-05-01", "2021-05-02", None, None, None, "NOT_IN_RAW"),
+    ]
+    for v in visits:
+        con.execute("INSERT INTO visit_occurrence (visit_occurrence_id, person_id, visit_concept_id, visit_start_date, visit_end_date, "
+                    "visit_start_datetime, visit_end_datetime, visit_type_concept_id, provider_id, visit_source_value) "
+                    "VALUES (?, ?, 9201, ?, ?, ?, ?, 32827, ?, ?)", list(v[:6]) + [v[6], v[7]])
+    con.execute("INSERT INTO provider (provider_id, provider_source_value, specialty_concept_id) VALUES (10, 'PR10', 0), (11, 'PR11', 0)")
+    con.close()
+
+
+ENC = """ENCOUNTERID,PATID,ENC_TYPE,ADMIT_DATE,ADMIT_TIME,DISCHARGE_DATE,DISCHARGE_TIME,ADMITTING_SOURCE,PAYER_TYPE_PRIMARY,PAYER_TYPE_SECONDARY,DRG,DRG_TYPE,PROVIDERID
+E1,P1,IP,2021-01-04,14:20,2021-01-07,11:05,ED,11,,291,02,PR11
+E2,P2,IP,2021-02-06,0830,2021-02-08,16:00,HO,5,1,470,02,PR10
+E3,P3,IP,2021-03-01,07:00,2021-03-02,12:00,NI,NI,,92,01,
+E4,P4,EI,2021-04-01,,2021-04-03,,XX,UN,,,,
+E4,P4,EI,2021-04-01,,2021-04-03,,XX,UN,,,,
+"""
+PROV = """PROVIDERID,PROVIDER_SPECIALTY_PRIMARY
+PR10,207X00000X
+PR11,207RC0000X
+"""
+
+
+@pytest.fixture()
+def site(tmp_path):
+    _site_db(tmp_path / "omop_a.duckdb")
+    (tmp_path / "ENCOUNTER.csv").write_text(ENC)
+    (tmp_path / "PROVIDER.csv").write_text(PROV)
+    return tmp_path
+
+
+def test_dry_run_counts_and_writes_nothing(site):
+    con = duckdb.connect(str(site / "omop_a.duckdb"), read_only=True)
+    r = backfill_encounter_fields(con, site / "ENCOUNTER.csv", provider=site / "PROVIDER.csv", dry_run=True)
+    assert r["matched"] == 4
+    assert (r["times_start"], r["times_end"]) == (2, 3)  # visit 3 start already timed; visit 4 has no raw time
+    assert (r["admitted_from"], r["payer_primary"], r["payer_secondary"], r["drg"], r["drg_concept"]) == (3, 2, 1, 3, 2)
+    assert (r["provider_specialty"], r["visit_provider"]) == (2, 1)
+    assert con.execute("SELECT count(*) FROM payer_plan_period").fetchone()[0] == 0
+    con.close()
+
+
+def test_backfill_writes_cdm_places_and_is_idempotent(site):
+    con = duckdb.connect(str(site / "omop_a.duckdb"))
+    first = backfill_encounter_fields(con, site / "ENCOUNTER.csv", provider=site / "PROVIDER.csv")
+    v = con.execute("SELECT visit_occurrence_id, CAST(visit_start_datetime AS VARCHAR), CAST(visit_end_datetime AS VARCHAR), admitted_from_source_value, "
+                    "provider_id FROM visit_occurrence ORDER BY 1").fetchall()
+    assert v[0] == (1, "2021-01-04 14:20:00", "2021-01-07 11:05:00", "ED", 11)
+    assert v[1][1:4] == ("2021-02-06 08:30:00", "2021-02-08 16:00:00", "HO") and v[1][4] == 10
+    assert v[2][1] == "2021-03-01 09:30:00"  # an existing time of day is never overwritten
+    assert v[3][3] == "XX" and v[4][1] is None
+    pay = con.execute("SELECT person_id, payer_concept_id, payer_source_value, plan_source_value FROM payer_plan_period ORDER BY 1, 4").fetchall()
+    assert pay == [(1, 1002, "11", PRIMARY_PAYER_PLAN), (2, 1005, "5", PRIMARY_PAYER_PLAN), (2, 1001, "1", "PCORnet PAYER_TYPE_SECONDARY")]
+    cost = con.execute("SELECT cost_event_id, cost_domain_id, drg_concept_id, drg_source_value FROM cost ORDER BY 1").fetchall()
+    assert cost == [(1, "Visit", 2001, "291"), (2, "Visit", 2003, "470"), (3, "Visit", 0, "092")]  # CMS-DRG (type 01): source only
+    assert con.execute("SELECT provider_id, specialty_concept_id FROM provider ORDER BY 1").fetchall() == [(10, 4003), (11, 4002)]
+    again = backfill_encounter_fields(con, site / "ENCOUNTER.csv", provider=site / "PROVIDER.csv")
+    assert first["matched"] == again["matched"] == 4
+    assert all(again[k] == 0 for k in again if k != "matched")
+    con.close()
+
+
+def test_extract_and_encode(site):
+    con = duckdb.connect(str(site / "omop_a.duckdb"))
+    backfill_encounter_fields(con, site / "ENCOUNTER.csv", provider=site / "PROVIDER.csv")
+    stays = pd.DataFrame({"visit_occurrence_id": [2, 1, 4, 5, 99]})
+    raw = extract_encounter_fields(con, stays)
+    con.close()
+    assert list(raw["visit_occurrence_id"]) == [2, 1, 4, 5, 99]
+    r = raw.set_index("visit_occurrence_id")
+    assert r.loc[1, "admit_hour"] == 14 and r.loc[1, "discharge_hour"] == 11 and r.loc[1, "los_hours"] == pytest.approx(3 * 24 - 3.25)
+    assert np.isnan(r.loc[4, "admit_hour"]) and np.isnan(r.loc[4, "los_hours"])  # no time of day: missing, not midnight
+    assert r.loc[2, "admit_weekend"] == 1.0 and r.loc[1, "admit_weekend"] == 0.0  # 2021-02-06 was a Saturday
+    assert (r.loc[1, "payer_group"], r.loc[2, "payer_group"]) == ("medicare", "private")
+    assert (r.loc[2, "payer_secondary_any"], r.loc[1, "payer_secondary_any"]) == (1.0, 0.0)
+    assert (r.loc[1, "mdc"], r.loc[2, "mdc"], r.loc[1, "drg_severity"], r.loc[2, "drg_severity"]) == ("05", "08", 2.0, 0.0)
+    assert (r.loc[1, "drg_missing"], r.loc[4, "drg_missing"]) == (0.0, 1.0)
+    assert (r.loc[1, "specialty"], r.loc[2, "specialty"]) == ("207R00000X", "207X00000X")  # cardiology rolls up to internal medicine
+    assert (r.loc[1, "admit_source"], r.loc[4, "admit_source"]) == ("ED", "OTHER")
+    assert pd.isna(r.loc[5, "admit_source"]) and pd.isna(r.loc[99, "payer_group"])
+    enc, cats = encode_encounter_fields(raw, min_share=0.3)
+    assert cats["payer_group"] == [] and cats["admit_source"] == []  # each value is 1 of 5 stays (20%)
+    assert enc["payer_missing"].tolist() == [0, 0, 1, 1, 1]
+    enc2, cats2 = encode_encounter_fields(raw, min_share=0.0)
+    assert {"payer_medicare", "payer_private", "mdc_05", "mdc_08", "spec_207r00000x", "admit_src_ed", "admit_src_other"} <= set(enc2.columns)
+    again, _ = encode_encounter_fields(raw.iloc[:1], categories=cats2)
+    assert list(again.columns) == list(enc2.columns)  # fitted categories fix the columns for a new site
+
+
+def test_sop_fallback_without_vocabulary(tmp_path):
+    _site_db(tmp_path / "omop_a.duckdb", with_vocab=False)
+    (tmp_path / "ENCOUNTER.csv").write_text(ENC)
+    con = duckdb.connect(str(tmp_path / "omop_a.duckdb"))
+    r = backfill_encounter_fields(con, tmp_path / "ENCOUNTER.csv")
+    assert r["payer_primary"] == 2 and r["drg_concept"] == 0
+    raw = extract_encounter_fields(con, pd.DataFrame({"visit_occurrence_id": [1, 2]}))
+    assert raw["payer_group"].tolist() == ["medicare", "private"]  # first digit of the SOP code = its top level
+    assert raw["mdc"].isna().all() and raw["drg_missing"].tolist() == [0.0, 0.0]
+    con.close()
+
+
+def test_overlay_never_writes_the_site_db_and_site_driver(site):
+    db = site / "omop_a.duckdb"
+    before = db.stat().st_mtime_ns
+    feats = pd.DataFrame({"person_id": [1, 2, 3, 4], "visit_occurrence_id": [1, 2, 3, 4], "site_source": "a"})
+    feats.to_parquet(site / "features_a.parquet")
+    (site / "ENC_OLD.csv").write_text("ENCOUNTERID,ADMIT_DATE\nZZ,2020-01-01\n")
+    res = extract_site_encounter_fields(site, site, ["a"], encounter={"a": [site / "ENC_OLD.csv", site / "ENCOUNTER.csv"]},
+                                        provider={"a": site / "PROVIDER.csv"}, min_share=0.0, vocabulary_db=None)
+    assert db.stat().st_mtime_ns == before
+    con = duckdb.connect(str(db), read_only=True)
+    assert con.execute("SELECT count(*) FROM payer_plan_period").fetchone()[0] == 0
+    con.close()
+    t = res["table"]
+    assert list(t["visit_occurrence_id"]) == [1, 2, 3, 4] and (t["site_source"] == "a").all()
+    assert res["summary"]["sites"][0]["match_share"] == 1.0  # the matching extract version was chosen
+    assert t.loc[0, "payer_medicare"] == 1.0 and t.loc[0, "mdc_05"] == 1.0
+    save_encounter_fields(site / "out", res)
+    back = load_encounter_fields(site / "out")
+    frame = feats.assign(readmitted_30d=[0, 1, 0, 1])
+    joined, cols = join_encounter_fields(frame, back)
+    assert len(cols) == back.shape[1] - 2 and joined["admit_hour"].tolist()[:2] == [14, 8]
+    with pytest.raises(EncounterFieldsError):
+        join_encounter_fields(frame.assign(visit_occurrence_id=[7, 8, 9, 10]), back)
