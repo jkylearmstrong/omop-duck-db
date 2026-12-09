@@ -65,3 +65,25 @@ test_that("concept-level checks can be switched off, restricted and need their p
   male <- Filter(function(r) dqdcl_key(r) == "plausibleGender|condition_occurrence|26662", loose)[[1]]
   expect_false(male$failed)
 })
+
+test_that("a bad reference table is refused", {
+  src <- readLines(system.file("extdata", "dqd", "OMOP_CDMv5.4_Concept_Level.csv", package = "omopduckdb"), warn = FALSE)
+  if (!length(src)) src <- readLines(file.path("..", "..", "inst", "extdata", "dqd", "OMOP_CDMv5.4_Concept_Level.csv"), warn = FALSE)
+  head <- strsplit(src[[1]], ",", fixed = TRUE)[[1]]
+  row_with <- function(...) {
+    row <- stats::setNames(rep("", length(head)), head)
+    row[c("cdmTableName", "cdmFieldName", "conceptId")] <- c("MEASUREMENT", "MEASUREMENT_CONCEPT_ID", "3004249")
+    v <- list(...); row[names(v)] <- unlist(v)
+    f <- tempfile(fileext = ".csv")
+    writeLines(c(src[[1]], paste(row, collapse = ",")), f)
+    f
+  }
+  expect_error(dqd_concept_level_table(row_with(plausibleGender = "Other")), "Male or Female")
+  expect_error(dqd_concept_level_table(row_with(plausibleGender = "Male", conceptId = "abc")), "comma-separated")
+  expect_error(dqd_concept_level_table(row_with(plausibleUnitConceptIdsThreshold = "5")), "no plausible units")
+  expect_error(dqd_concept_level_table(row_with(plausibleGender = "Male", conceptId = "")), "no conceptId")
+  short <- tempfile(fileext = ".csv")
+  writeLines("cdmTableName,cdmFieldName", short)
+  expect_error(dqd_concept_level_table(short), "missing column")
+  expect_error(dqd_concept_level_table(tempfile(fileext = ".csv")), "not found")
+})
