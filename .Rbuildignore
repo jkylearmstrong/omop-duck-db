@@ -43,3 +43,5 @@
 ^\.gitleaks\.toml$
 ^\.pre-commit-config\.yaml$
 ^CONTRIBUTING\.md$
+^SECURITY\.md$
+^CODE_OF_CONDUCT\.md$
