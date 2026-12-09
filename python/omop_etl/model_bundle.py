@@ -310,6 +310,8 @@ def score_cohort(
     X_seq: np.ndarray | None = None,
     check_concepts: Any = None,
     unit_check: bool = False,
+    empty_check: str = "raise",
+    empty_min_rows: int = 20,
 ) -> pd.DataFrame | tuple[pd.DataFrame, FeatureValidationReport]:
     """Scores a feature table (DataFrame, ``.parquet`` or ``.csv``) with a bundle.
 
@@ -321,7 +323,13 @@ def score_cohort(
     ``check_concepts`` (a DuckDB connection, a registry mapping or a registry JSON file) first checks the custom concept ids recorded in the
     bundle's feature spec against this site's (:func:`omop_etl.bundle_concepts.validate_bundle_concepts`) and raises on a mismatch.
     ``unit_check=True`` warns when a lab's median is >3x off the reference median (:func:`omop_etl.unit_guard.check_unit_sanity`).
+
+    ``empty_check`` (raise|warn|off): a feature whose ``missing_share`` in the spec (training) is at most 0.5 but that is missing in
+    every scored row (at least ``empty_min_rows`` rows) means its source table did not reach the frame, for example an extra-feature
+    table that was not joined; imputing the whole column would score silently wrong. Bundles without ``missing_share`` are not checked.
     """
+    if empty_check not in ("raise", "warn", "off"):
+        raise ValueError("empty_check must be 'raise', 'warn' or 'off'.")
     b = bundle if isinstance(bundle, ModelBundle) else load_model_bundle(bundle)
     if check_concepts is not None:
         from omop_etl.bundle_concepts import validate_bundle_concepts
@@ -336,6 +344,17 @@ def score_cohort(
         check_unit_sanity(df, warn=True)
     rep = validate_feature_frame(df, b.feature_spec, on_violation)
     X = rep.frame.copy()
+    if empty_check != "off" and len(X) >= empty_min_rows:
+        empty = [f["name"] for f in b.feature_spec["features"]
+                 if f.get("missing_share") is not None and float(f["missing_share"]) <= 0.5 and X[f["name"]].isna().all()]
+        if empty:
+            extra = [n for n in empty if any(f["name"] == n and f.get("source") == "extra" for f in b.feature_spec["features"])]
+            msg = (f"{len(empty)} feature(s) are missing in every scored row but were mostly filled in training "
+                   f"({len(extra)} from an extra-feature table): {empty[:5]}. Was a feature table left out?")
+            if empty_check == "raise":
+                raise ValueError(msg)
+            import warnings
+            warnings.warn(msg, stacklevel=2)
     for f in b.feature_spec["features"]:
         n = f["name"]
         if X[n].isna().any():

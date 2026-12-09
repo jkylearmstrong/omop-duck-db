@@ -103,3 +103,22 @@ def test_early_stopping_config_exports_a_bundle_that_reproduces_the_estimator(co
     assert abs(p.mean() - y.mean()) < 0.06
     with pytest.raises(ValueError, match="early_stopping"):
         ch.export_study_bundle(cohort, tmp_path / "bad", config="no such config")
+
+
+def test_score_cohort_refuses_a_feature_that_arrives_empty(cohort, small_grid, tmp_path):
+    # a column filled in training but missing in every scored row means its table was not joined: imputing it all would score wrong
+    df = cohort.assign(extra_flag=(np.arange(len(cohort)) % 3 == 0).astype(float))
+    ch.export_study_bundle(df, tmp_path / "b", config="40 trees", extra_columns=["extra_flag"])
+    b = load_model_bundle(tmp_path / "b")
+    spec = {f["name"]: f for f in b.feature_spec["features"]}
+    assert spec["extra_flag"]["source"] == "extra" and spec["extra_flag"]["missing_share"] == 0.0
+    X, _ = sr.prepare_model_matrix(df)
+    X = X[b.feature_names]
+    assert len(score_cohort(b, X, key_columns=[], on_violation="clip")) == len(X)
+    gone = X.assign(extra_flag=np.nan)
+    with pytest.raises(ValueError, match="extra-feature table"):
+        score_cohort(b, gone, key_columns=[], on_violation="clip")
+    with pytest.warns(UserWarning, match="left out"):
+        score_cohort(b, gone, key_columns=[], on_violation="clip", empty_check="warn")
+    assert len(score_cohort(b, gone, key_columns=[], on_violation="clip", empty_check="off")) == len(X)
+    assert len(score_cohort(b, gone.iloc[:5], key_columns=[], on_violation="clip")) == 5   # too few rows to judge

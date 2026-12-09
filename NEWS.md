@@ -20,6 +20,7 @@ In-stay procedure groups and a stricter champion-challenger gate for the deep-mo
     Drift describes the data rather than the challenger, so these rows are reported with `blocking` False unless `criteria={"drift_blocks": True}`.
   - The checks table has a new `blocking` column. `run_challenger.py` and `export_challenger.py` now report feature drift, pre-cutoff against held-out stays, in every gate.
   - A challenger that passed before can now fail on ECE or group O/E.
+- **Scoring refuses a feature that arrives empty.** Exported bundles (`champion.export_study_bundle`) now record each feature's training `missing_share`, and mark extra-table columns with `source: "extra"`. `score_cohort()` raises when a feature that was at most half missing in training is missing in every scored row (20 rows or more): that pattern means a feature table was left out, and imputing the whole column would score silently wrong. Use `empty_check="warn"` or `"off"` to relax it. Bundles exported before this change carry no `missing_share` and are not checked.
 - **Several extra-feature tables.** `load_study_frame(extra_features=)` and the `--extra-features` option of `run_challenger.py` and `export_challenger.py` take several folders or parquets, for example the encounter fields and the procedure groups together. The new `challenger.load_extra_table()` reads a folder holding `encounter_fields.parquet` or `procedure_groups.parquet`.
 
 # omopduckdb 0.48.0
