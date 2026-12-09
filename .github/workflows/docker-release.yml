@@ -21,6 +21,11 @@ permissions:
 
 env:
   IMAGE: ghcr.io/${{ github.repository }}
+  # Shown on the GHCR package page. A multi-arch image takes its description
+  # from the index annotation, not from the per-arch image labels.
+  IMAGE_DESCRIPTION: >-
+    Build and populate an OMOP CDM v5.4 database in DuckDB: R and Python ETL,
+    Athena vocabulary loading, cohorts and OHDSI data-quality checks.
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -134,6 +139,9 @@ jobs:
         working-directory: /tmp/digests
         run: |
           docker buildx imagetools create $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+            --annotation "index:org.opencontainers.image.description=$IMAGE_DESCRIPTION" \
+            --annotation "index:org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}" \
+            --annotation "index:org.opencontainers.image.licenses=GPL-3.0-only OR MIT" \
             $(printf '${{ env.IMAGE }}@sha256:%s ' *)
 
       - name: Inspect
@@ -152,4 +160,8 @@ jobs:
           DH_IMAGE: ${{ env.DOCKERHUB_USERNAME }}/${{ github.event.repository.name }}
         run: |
           tags=$(jq -cr --arg src "${{ env.IMAGE }}" --arg dst "$DH_IMAGE" '.tags | map("-t " + sub("^" + $src; $dst)) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON")
-          docker buildx imagetools create $tags "${{ env.IMAGE }}:${{ steps.meta.outputs.version }}"
+          docker buildx imagetools create $tags \
+            --annotation "index:org.opencontainers.image.description=$IMAGE_DESCRIPTION" \
+            --annotation "index:org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}" \
+            --annotation "index:org.opencontainers.image.licenses=GPL-3.0-only OR MIT" \
+            "${{ env.IMAGE }}:${{ steps.meta.outputs.version }}"
