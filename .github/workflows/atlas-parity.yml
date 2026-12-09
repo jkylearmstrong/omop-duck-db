@@ -28,7 +28,8 @@ jobs:
           python-version: "3.12"
 
       - name: Install the package with the PostgreSQL extra
-        run: python -m pip install -e ".[postgres]"
+        # scipy (the ml extra): `import omop_etl` loads omop_etl.negative_controls, which imports scipy at module level
+        run: python -m pip install -e ".[postgres,ml]"
 
       - name: Start PostgreSQL and WebAPI
         run: docker compose -f scripts/atlas/docker-compose.yml up -d postgres webapi
