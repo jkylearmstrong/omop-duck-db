@@ -181,6 +181,12 @@ def test_overlay_never_writes_the_site_db_and_site_driver(site):
     assert res2["summary"]["sites"][0]["chosen_index"] == 0 and len(lines) == 2
     assert lines[0].startswith("site 1 of 1: version 1 of 2 matches 100.0%") and lines[1].startswith("site 1 of 1 done")
     assert not any("ENC" in x or str(site) in x for x in lines)
+    lines.clear()  # a single candidate is not read twice: its match share comes from the backfill
+    res3 = extract_site_encounter_fields(site, site, ["a"], encounter={"a": [site / "ENCOUNTER.csv"]}, min_share=0.0, vocabulary_db=None,
+                                         progress=lines.append)
+    assert res3["summary"]["sites"][0]["match_share"] == 1.0 and res3["summary"]["sites"][0]["chosen_index"] == 0
+    assert lines[0].startswith("site 1 of 1: version 1 of 1 matches 100.0%")
+    pd.testing.assert_frame_equal(res3["table"], res2["table"])
 
 
 def test_overlay_widens_ids_for_64_bit_keys(tmp_path):

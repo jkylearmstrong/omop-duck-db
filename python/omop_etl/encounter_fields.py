@@ -116,7 +116,9 @@ def backfill_encounter_fields(con, encounter, *, provider=None, dry_run: bool = 
                 "asrc": _clean(col("ADMITTING_SOURCE")), "pay1": _clean(col("PAYER_TYPE_PRIMARY")), "pay2": _clean(col("PAYER_TYPE_SECONDARY")),
                 "drg": _clean(col("DRG")), "drgt": _clean(col("DRG_TYPE")), "prov": f"NULLIF(trim(CAST({col('PROVIDERID')} AS VARCHAR)), '')",
             }
-            con.execute("CREATE OR REPLACE TEMP TABLE _ef_raw AS SELECT " + ", ".join(f"{v} AS {k}" for k, v in sel.items()) + f" FROM {src} r")
+            # keep only the raw rows of encounters the database holds (E10b: the whole raw file was copied into a temp table first)
+            con.execute("CREATE OR REPLACE TEMP TABLE _ef_raw AS SELECT " + ", ".join(f"{v} AS {k}" for k, v in sel.items()) + f" FROM {src} r "
+                        f"WHERE {sel['eid']} IN (SELECT trim(CAST(visit_source_value AS VARCHAR)) FROM visit_occurrence)")
         con.execute(f"""CREATE OR REPLACE TEMP TABLE _ef AS
             SELECT v.visit_occurrence_id AS vid, v.person_id AS pid, v.visit_start_date AS vsd, v.visit_end_date AS ved,
                    {', '.join(f'{_one("e." + k)} AS {k}' for k in sel if k != 'eid')}
@@ -485,7 +487,11 @@ def extract_site_encounter_fields(db_dir: str | os.PathLike, private_dir: str | 
         con = stay_overlay(db, feat, vocabulary_db=vocabulary_db)
         try:
             for i, path in enumerate(files):  # the extract version that matches the most stays (reads the ENCOUNTERID column only)
-                share = _match_share(con, path, len(feat))
+                # one candidate: no choice to make, so skip the extra full read of the file (E10b: the largest file took > 2 min a pass)
+                share = _match_share(con, path, len(feat)) if len(files) > 1 else None
+                if share is None:
+                    best, best_i = path, i
+                    break
                 if progress:
                     progress(f"site {k} of {len(sites)}: version {i + 1} of {len(files)} matches {100 * share:.1f}% ({time.time() - t0:.0f} s)")
                 if share > best_share:
@@ -493,6 +499,10 @@ def extract_site_encounter_fields(db_dir: str | os.PathLike, private_dir: str | 
                 if match_enough is not None and share >= match_enough:
                     break
             counts = backfill_encounter_fields(con, best, provider=(provider or {}).get(site)) if best is not None else {}
+            if best is not None and best_share < 0:  # single candidate: its match share comes from the backfill itself
+                best_share = counts.get("matched", 0) / max(len(feat), 1)
+                if progress:
+                    progress(f"site {k} of {len(sites)}: version 1 of 1 matches {100 * best_share:.1f}% ({time.time() - t0:.0f} s)")
             r = extract_encounter_fields(con, feat)
         finally:
             con.close()
