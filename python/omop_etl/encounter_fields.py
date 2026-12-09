@@ -100,7 +100,7 @@ def backfill_encounter_fields(con, encounter, *, provider=None, dry_run: bool = 
     out = dict.fromkeys(("matched", "times_start", "times_end", "admitted_from", "payer_primary", "payer_secondary", "drg", "drg_concept",
                          "provider_specialty", "provider_added", "visit_provider"), 0)
     has_concept = "concept" in have_t
-    temps = ("_ef_raw", "_ef", "_ef_prov")
+    temps, temps_extra = ("_ef_raw", "_ef", "_ef_prov"), []
     try:
         with _open_raw_relation(encounter) as (src, _):
             have = {r[0].upper(): r[0] for r in con.execute(f"DESCRIBE SELECT * FROM {src} LIMIT 0").fetchall()}
@@ -211,18 +211,25 @@ def backfill_encounter_fields(con, encounter, *, provider=None, dry_run: bool = 
             if "provider_id" in vcols and "provider_source_value" in pcols:
                 # link the visit to its encounter's provider when it has none, or when the one it has carries no specialty and the
                 # encounter's own provider does (a link that holds a specialty is never replaced)
-                no_spec = ("(v.provider_id IS NULL OR NOT EXISTS (SELECT 1 FROM provider q WHERE q.provider_id = v.provider_id "
-                           "AND coalesce(q.specialty_concept_id, 0) <> 0))")
-                cond = (f"v.visit_occurrence_id = e.vid AND e.prov IS NOT NULL AND {no_spec} AND v.provider_id IS DISTINCT FROM p.provider_id "
-                        "AND p.provider_id = (SELECT min(p2.provider_id) FROM provider p2 WHERE trim(CAST(p2.provider_source_value AS VARCHAR)) = e.prov) "
-                        "AND (v.provider_id IS NULL OR coalesce(p.specialty_concept_id, 0) <> 0)")
-                n = f"SELECT count(*) FROM visit_occurrence v, _ef e, provider p WHERE {cond}"
-                out["visit_provider"] = int(fetchone(con.execute(n))[0])
+                # one hash-joined link table (E10b: correlated subqueries per visit x provider pair took minutes per site)
+                con.execute("""CREATE OR REPLACE TEMP TABLE _ef_link AS
+                    WITH pmap AS (SELECT trim(CAST(provider_source_value AS VARCHAR)) AS prov, min(provider_id) AS pid FROM provider
+                                  WHERE provider_source_value IS NOT NULL GROUP BY 1),
+                         spec AS (SELECT provider_id, coalesce(specialty_concept_id, 0) <> 0 AS has_spec FROM provider)
+                    SELECT e.vid, m.pid AS new_pid FROM _ef e
+                    JOIN visit_occurrence v ON v.visit_occurrence_id = e.vid
+                    JOIN pmap m ON m.prov = e.prov
+                    LEFT JOIN spec cur ON cur.provider_id = v.provider_id
+                    JOIN spec tgt ON tgt.provider_id = m.pid
+                    WHERE e.prov IS NOT NULL AND v.provider_id IS DISTINCT FROM m.pid
+                      AND (v.provider_id IS NULL OR (NOT coalesce(cur.has_spec, FALSE) AND tgt.has_spec))""")
+                temps_extra.append("_ef_link")
+                out["visit_provider"] = int(fetchone(con.execute("SELECT count(*) FROM _ef_link"))[0])
                 if out["visit_provider"] and not dry_run:
-                    con.execute(f"UPDATE visit_occurrence v SET provider_id = p.provider_id FROM _ef e, provider p WHERE {cond}")
+                    con.execute("UPDATE visit_occurrence v SET provider_id = l.new_pid FROM _ef_link l WHERE v.visit_occurrence_id = l.vid")
         return out
     finally:
-        for t in temps:
+        for t in (*temps, *temps_extra):
             con.execute(f"DROP TABLE IF EXISTS {t}")
 
 
