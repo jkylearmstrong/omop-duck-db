@@ -175,6 +175,18 @@ def test_overlay_never_writes_the_site_db_and_site_driver(site):
     assert len(cols) == back.shape[1] - 2 and joined["admit_hour"].tolist()[:2] == [14, 8]
     with pytest.raises(EncounterFieldsError):
         join_encounter_fields(frame.assign(visit_occurrence_id=[7, 8, 9, 10]), back)
+    lines = []  # E10b: --match-enough stops at the first good version; progress lines carry positions and shares, never names
+    res2 = extract_site_encounter_fields(site, site, ["a"], encounter={"a": [site / "ENCOUNTER.csv", site / "ENC_OLD.csv"]},
+                                         min_share=0.0, vocabulary_db=None, match_enough=0.99, progress=lines.append)
+    assert res2["summary"]["sites"][0]["chosen_index"] == 0 and len(lines) == 2
+    assert lines[0].startswith("site 1 of 1: version 1 of 2 matches 100.0%") and lines[1].startswith("site 1 of 1 done")
+    assert not any("ENC" in x or str(site) in x for x in lines)
+    lines.clear()  # a single candidate is not read twice: its match share comes from the backfill
+    res3 = extract_site_encounter_fields(site, site, ["a"], encounter={"a": [site / "ENCOUNTER.csv"]}, min_share=0.0, vocabulary_db=None,
+                                         progress=lines.append)
+    assert res3["summary"]["sites"][0]["match_share"] == 1.0 and res3["summary"]["sites"][0]["chosen_index"] == 0
+    assert lines[0].startswith("site 1 of 1: version 1 of 1 matches 100.0%")
+    pd.testing.assert_frame_equal(res3["table"], res2["table"])
 
 
 def test_overlay_widens_ids_for_64_bit_keys(tmp_path):
@@ -217,3 +229,100 @@ def test_nulls_from_real_site_tables_do_not_break_extraction(tmp_path):
     assert raw["admit_hour"].isna().sum() == 3 and raw.loc[2, "admit_hour"] == 9
     enc, _ = encode_encounter_fields(raw, min_share=0.0)
     assert enc.select_dtypes(exclude="number").empty
+
+
+def test_missing_raw_provider_is_added_and_visit_relinked(tmp_path):
+    """E10 (real data): the site DB keyed providers differently, so the encounter's PROVIDERID was absent and the visit's own provider
+    carried no specialty. The raw provider is added and the visit relinked; a link that already has a specialty is kept."""
+    _site_db(tmp_path / "omop_a.duckdb")
+    con = duckdb.connect(str(tmp_path / "omop_a.duckdb"))
+    con.execute("UPDATE visit_occurrence SET provider_id = 11 WHERE visit_occurrence_id = 3")  # E3 has no raw PROVIDERID: keep as is
+    con.execute("UPDATE visit_occurrence SET provider_id = 12 WHERE visit_occurrence_id = 1")
+    con.execute("INSERT INTO provider (provider_id, provider_source_value, specialty_concept_id) VALUES (12, 'OTHER_KEY', 0)")
+    con.execute("UPDATE provider SET provider_source_value = 'X10' WHERE provider_id = 10")  # PR10 no longer present by source value
+    con.execute("UPDATE provider SET specialty_concept_id = 4001 WHERE provider_id = 11")  # visit 3's link has a specialty
+    con.close()
+    enc = ENC.replace("E3,P3,IP,2021-03-01,07:00,2021-03-02,12:00,NI,NI,,92,01,", "E3,P3,IP,2021-03-01,07:00,2021-03-02,12:00,NI,NI,,92,01,PR10")
+    (tmp_path / "ENCOUNTER.csv").write_text(enc)
+    (tmp_path / "PROVIDER.csv").write_text(PROV)
+    con = duckdb.connect(str(tmp_path / "omop_a.duckdb"))
+    dry = backfill_encounter_fields(con, tmp_path / "ENCOUNTER.csv", provider=tmp_path / "PROVIDER.csv", dry_run=True)
+    assert dry["provider_added"] == 1
+    r = backfill_encounter_fields(con, tmp_path / "ENCOUNTER.csv", provider=tmp_path / "PROVIDER.csv")
+    assert r["provider_added"] == 1
+    new_id, spec = con.execute("SELECT provider_id, specialty_concept_id FROM provider WHERE provider_source_value = 'PR10'").fetchone()
+    assert spec == 4003
+    links = dict(con.execute("SELECT visit_occurrence_id, provider_id FROM visit_occurrence").fetchall())
+    assert links[2] == new_id  # visit 2 pointed at a provider without specialty: relinked to the encounter's own provider
+    assert links[1] == 11  # PR11 (now with specialty 4002) replaces OTHER_KEY, which has none
+    assert links[3] == 11  # a link that already holds a specialty is never replaced
+    again = backfill_encounter_fields(con, tmp_path / "ENCOUNTER.csv", provider=tmp_path / "PROVIDER.csv")
+    assert (again["provider_added"], again["visit_provider"]) == (0, 0)
+    con.close()
+
+
+def test_specialty_rolls_up_to_top_level_nucc_ancestor(site):
+    """E10 (real data): the classification-level code kept 3 categories with >= 1% of stays and sent the rest to missing (fill 10% vs
+    60% in E01); the specialty now rolls up through concept_ancestor to its top-level NUCC ancestor, as E01 did."""
+    con = duckdb.connect(str(site / "omop_a.duckdb"))
+    con.execute("INSERT INTO concept VALUES (4000, 'Allopathic & Osteopathic Physicians', 'X', 'NUCC', 'X', 'S', '20', "
+                "DATE '1970-01-01', DATE '2099-12-31', NULL)")
+    con.execute("INSERT INTO concept_ancestor VALUES (4000, 4000, 0, 0), (4001, 4001, 0, 0), (4002, 4002, 0, 0), (4003, 4003, 0, 0), "
+                "(4000, 4001, 1, 1), (4000, 4003, 1, 1), (4001, 4002, 1, 1), (4000, 4002, 2, 2)")
+    backfill_encounter_fields(con, site / "ENCOUNTER.csv", provider=site / "PROVIDER.csv")
+    r = extract_encounter_fields(con, pd.DataFrame({"visit_occurrence_id": [1, 2, 3]})).set_index("visit_occurrence_id")
+    assert (r.loc[1, "specialty"], r.loc[2, "specialty"]) == ("20", "20")  # cardiology (2 levels) and orthopaedics (1) -> one group
+    assert pd.isna(r.loc[3, "specialty"])
+    con.execute("DELETE FROM concept_ancestor WHERE ancestor_concept_id = 4000")  # a code at the top keeps itself
+    r = extract_encounter_fields(con, pd.DataFrame({"visit_occurrence_id": [1, 2]})).set_index("visit_occurrence_id")
+    assert (r.loc[1, "specialty"], r.loc[2, "specialty"]) == ("207R00000X", "207X00000X")
+    con.close()
+
+
+def test_specialty_walks_is_a_when_concept_ancestor_has_no_nucc_rows(site):
+    """E10b (real data): the shared vocabulary keeps the NUCC hierarchy in concept_relationship 'Is a' and has almost no NUCC rows in
+    concept_ancestor, so the roll-up walks 'Is a' to the root."""
+    con = duckdb.connect(str(site / "omop_a.duckdb"))
+    con.execute("INSERT INTO concept VALUES (4000, 'Allopathic & Osteopathic Physicians', 'X', 'NUCC', 'X', 'S', '20', "
+                "DATE '1970-01-01', DATE '2099-12-31', NULL)")
+    con.execute("INSERT INTO concept_relationship VALUES (4002, 4001, 'Is a', NULL, NULL, NULL), (4001, 4000, 'Is a', NULL, NULL, NULL), "
+                "(4003, 4000, 'Is a', NULL, NULL, NULL), (4001, 4002, 'Subsumes', NULL, NULL, NULL)")
+    backfill_encounter_fields(con, site / "ENCOUNTER.csv", provider=site / "PROVIDER.csv")
+    r = extract_encounter_fields(con, pd.DataFrame({"visit_occurrence_id": [1, 2]})).set_index("visit_occurrence_id")
+    con.close()
+    assert (r.loc[1, "specialty"], r.loc[2, "specialty"]) == ("20", "20")  # cardiology -> internal medicine -> physicians; orthopaedics
+
+
+def test_non_standard_nucc_code_keeps_its_nucc_group(site):
+    """E10b (real data): most classification-level NUCC codes are non-standard and map to another vocabulary, so the NUCC code must
+    come from specialty_source_concept_id (or specialty_source_value), not from specialty_concept_id."""
+    con = duckdb.connect(str(site / "omop_a.duckdb"))
+    con.execute("UPDATE concept SET standard_concept = NULL WHERE concept_id = 4003")
+    con.execute("INSERT INTO concept VALUES (5003, 'Orthopedic Surgery', 'X', 'Medicare Specialty', 'X', 'S', '20', DATE '1970-01-01', "
+                "DATE '2099-12-31', NULL)")
+    con.execute("INSERT INTO concept_relationship VALUES (4003, 5003, 'Maps to', NULL, NULL, NULL)")
+    backfill_encounter_fields(con, site / "ENCOUNTER.csv", provider=site / "PROVIDER.csv")
+    assert con.execute("SELECT specialty_concept_id, specialty_source_concept_id, specialty_source_value FROM provider "
+                       "WHERE provider_source_value = 'PR10'").fetchone() == (5003, 4003, "207X00000X")
+    r = extract_encounter_fields(con, pd.DataFrame({"visit_occurrence_id": [1, 2]})).set_index("visit_occurrence_id")
+    assert r.loc[2, "specialty"] == "207X00000X"
+    # a site builder that set a non-NUCC specialty concept and kept only the raw code: the code is looked up in NUCC
+    con.execute("UPDATE provider SET specialty_source_concept_id = 0 WHERE provider_source_value = 'PR10'")
+    r = extract_encounter_fields(con, pd.DataFrame({"visit_occurrence_id": [2]}))
+    con.close()
+    assert r.loc[0, "specialty"] == "207X00000X"
+
+
+def test_non_standard_nucc_code_without_maps_to_still_recorded(site):
+    """Review of PR 151: a non-standard NUCC code with no 'Maps to' row was skipped by the specialty update; its NUCC source concept is
+    now recorded (specialty_concept_id stays 0) and the extract reads it. A second run changes nothing."""
+    con = duckdb.connect(str(site / "omop_a.duckdb"))
+    con.execute("UPDATE concept SET standard_concept = NULL WHERE concept_id = 4003")
+    r1 = backfill_encounter_fields(con, site / "ENCOUNTER.csv", provider=site / "PROVIDER.csv")
+    assert con.execute("SELECT specialty_concept_id, specialty_source_concept_id FROM provider "
+                       "WHERE provider_source_value = 'PR10'").fetchone() == (0, 4003)
+    r = extract_encounter_fields(con, pd.DataFrame({"visit_occurrence_id": [2]}))
+    assert r.loc[0, "specialty"] == "207X00000X"
+    r2 = backfill_encounter_fields(con, site / "ENCOUNTER.csv", provider=site / "PROVIDER.csv")
+    con.close()
+    assert r1["provider_specialty"] == 2 and r2["provider_specialty"] == 0

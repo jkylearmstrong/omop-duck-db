@@ -84,8 +84,10 @@ def backfill_encounter_fields(con, encounter, *, provider=None, dry_run: bool = 
     ``encounter`` / ``provider``: ``.csv``, ``.parquet`` or single-file ``.zip``. Encounters are matched to visits by
     ``visit_source_value`` = ``ENCOUNTERID`` (as the converter writes it); a field whose raw rows for one encounter disagree is left
     alone. Tables or columns the database does not have are skipped. Returns counts (``matched``, ``times_start``, ``times_end``,
-    ``admitted_from``, ``payer_primary``, ``payer_secondary``, ``drg``, ``drg_concept``, ``provider_specialty``,
-    ``visit_provider``); with ``dry_run`` they are what would be written."""
+    ``admitted_from``, ``payer_primary``, ``payer_secondary``, ``drg``, ``drg_concept``, ``provider_specialty``, ``provider_added``,
+    ``visit_provider``); with ``dry_run`` they are what would be written. With ``provider``, a provider named by an encounter but missing
+    from the database is added, and a visit whose provider is missing or has no specialty is linked to its encounter's provider when that
+    one has a specialty; a link to a provider with a specialty is never replaced."""
     from omop_etl.build_omop_cdm import _insert_mapped_cols
     from omop_etl.lab_text import _date_sql, _hhmm_sql, _open_raw_relation
 
@@ -96,9 +98,9 @@ def backfill_encounter_fields(con, encounter, *, provider=None, dry_run: bool = 
     if "visit_source_value" not in vcols:
         raise EncounterFieldsError("visit_occurrence has no visit_source_value (the ENCOUNTERID) to match encounters on.")
     out = dict.fromkeys(("matched", "times_start", "times_end", "admitted_from", "payer_primary", "payer_secondary", "drg", "drg_concept",
-                         "provider_specialty", "visit_provider"), 0)
+                         "provider_specialty", "provider_added", "visit_provider"), 0)
     has_concept = "concept" in have_t
-    temps = ("_ef_raw", "_ef", "_ef_prov")
+    temps, temps_extra = ("_ef_raw", "_ef", "_ef_prov"), []
     try:
         with _open_raw_relation(encounter) as (src, _):
             have = {r[0].upper(): r[0] for r in con.execute(f"DESCRIBE SELECT * FROM {src} LIMIT 0").fetchall()}
@@ -114,7 +116,9 @@ def backfill_encounter_fields(con, encounter, *, provider=None, dry_run: bool = 
                 "asrc": _clean(col("ADMITTING_SOURCE")), "pay1": _clean(col("PAYER_TYPE_PRIMARY")), "pay2": _clean(col("PAYER_TYPE_SECONDARY")),
                 "drg": _clean(col("DRG")), "drgt": _clean(col("DRG_TYPE")), "prov": f"NULLIF(trim(CAST({col('PROVIDERID')} AS VARCHAR)), '')",
             }
-            con.execute("CREATE OR REPLACE TEMP TABLE _ef_raw AS SELECT " + ", ".join(f"{v} AS {k}" for k, v in sel.items()) + f" FROM {src} r")
+            # keep only the raw rows of encounters the database holds (E10b: the whole raw file was copied into a temp table first)
+            con.execute("CREATE OR REPLACE TEMP TABLE _ef_raw AS SELECT " + ", ".join(f"{v} AS {k}" for k, v in sel.items()) + f" FROM {src} r "
+                        f"WHERE {sel['eid']} IN (SELECT trim(CAST(visit_source_value AS VARCHAR)) FROM visit_occurrence)")
         con.execute(f"""CREATE OR REPLACE TEMP TABLE _ef AS
             SELECT v.visit_occurrence_id AS vid, v.person_id AS pid, v.visit_start_date AS vsd, v.visit_end_date AS ved,
                    {', '.join(f'{_one("e." + k)} AS {k}' for k in sel if k != 'eid')}
@@ -188,22 +192,57 @@ def backfill_encounter_fields(con, encounter, *, provider=None, dry_run: bool = 
                                     FROM concept c LEFT JOIN concept_relationship cr ON cr.concept_id_1 = c.concept_id AND cr.relationship_id = 'Maps to'
                                          AND cr.invalid_reason IS NULL
                                     WHERE c.vocabulary_id = 'NUCC' AND upper(c.concept_code) = s.code)""" if has_concept and "concept_relationship" in have_t else "NULL")
+                        nucc_src = ("(SELECT min(c.concept_id) FROM concept c WHERE c.vocabulary_id = 'NUCC' AND upper(c.concept_code) = s.code)"
+                                    if has_concept else "NULL")
+                        # a non-standard NUCC code without a 'Maps to' row still records its NUCC source concept (specialty_concept_id
+                        # stays 0); once recorded, the row is not counted again (idempotent)
+                        has_src = "specialty_source_concept_id" in pcols and nucc_src != "NULL"
+                        todo = (f"({nucc} IS NOT NULL OR ({nucc_src} IS NOT NULL AND coalesce(p.specialty_source_concept_id, 0) = 0))"
+                                if has_src else f"{nucc} IS NOT NULL")
                         cond = (f"trim(CAST(p.provider_source_value AS VARCHAR)) = s.prov AND s.code IS NOT NULL "
-                                f"AND coalesce(p.specialty_concept_id, 0) = 0 AND {nucc} IS NOT NULL")
+                                f"AND coalesce(p.specialty_concept_id, 0) = 0 AND {todo}")
                         out["provider_specialty"] = int(fetchone(con.execute(f"SELECT count(*) FROM provider p, _ef_prov s WHERE {cond}"))[0])
                         if out["provider_specialty"] and not dry_run:
                             src_set = ", specialty_source_value = coalesce(p.specialty_source_value, s.code)" if "specialty_source_value" in pcols else ""
-                            con.execute(f"UPDATE provider p SET specialty_concept_id = {nucc}{src_set} FROM _ef_prov s WHERE {cond}")
+                            if has_src:
+                                # the NUCC concept itself (E10b: most classification-level NUCC codes are non-standard and map to
+                                # Medicare Specialty / ABMS, so specialty_concept_id alone loses the NUCC code)
+                                src_set += f", specialty_source_concept_id = coalesce(nullif(p.specialty_source_concept_id, 0), {nucc_src}, 0)"
+                            con.execute(f"UPDATE provider p SET specialty_concept_id = coalesce({nucc}, 0){src_set} FROM _ef_prov s WHERE {cond}")
+                        # a provider the stays' encounters name that the database does not hold under its PROVIDERID (E10: site builders
+                        # keyed providers differently): add it, so the visit can be linked to the encounter's own provider below
+                        new_p = """FROM _ef_prov s WHERE s.code IS NOT NULL AND s.prov IN (SELECT prov FROM _ef WHERE prov IS NOT NULL)
+                            AND NOT EXISTS (SELECT 1 FROM provider p WHERE trim(CAST(p.provider_source_value AS VARCHAR)) = s.prov)"""
+                        out["provider_added"] = int(fetchone(con.execute(f"SELECT count(*) {new_p}"))[0])
+                        if out["provider_added"] and not dry_run:
+                            _insert_mapped_cols(con, "provider", {
+                                "provider_id": "(SELECT coalesce(max(provider_id), 0) FROM provider) + row_number() OVER (ORDER BY s.prov)",
+                                "provider_source_value": "s.prov", "specialty_concept_id": f"coalesce({nucc}, 0)", "specialty_source_value": "s.code",
+                                "gender_concept_id": "0", "specialty_source_concept_id": f"coalesce({nucc_src}, 0)" if nucc_src != "NULL" else "0",
+                                "gender_source_concept_id": "0"}, new_p)
             if "provider_id" in vcols and "provider_source_value" in pcols:
-                cond = ("v.visit_occurrence_id = e.vid AND v.provider_id IS NULL AND e.prov IS NOT NULL AND p.provider_id = "
-                        "(SELECT min(p2.provider_id) FROM provider p2 WHERE trim(CAST(p2.provider_source_value AS VARCHAR)) = e.prov)")
-                n = f"SELECT count(*) FROM visit_occurrence v, _ef e, provider p WHERE {cond}"
-                out["visit_provider"] = int(fetchone(con.execute(n))[0])
+                # link the visit to its encounter's provider when it has none, or when the one it has carries no specialty and the
+                # encounter's own provider does (a link that holds a specialty is never replaced)
+                # one hash-joined link table (E10b: correlated subqueries per visit x provider pair took minutes per site)
+                src_spec = " OR coalesce(specialty_source_concept_id, 0) <> 0" if "specialty_source_concept_id" in pcols else ""
+                con.execute(f"""CREATE OR REPLACE TEMP TABLE _ef_link AS
+                    WITH pmap AS (SELECT trim(CAST(provider_source_value AS VARCHAR)) AS prov, min(provider_id) AS pid FROM provider
+                                  WHERE provider_source_value IS NOT NULL GROUP BY 1),
+                         spec AS (SELECT provider_id, coalesce(specialty_concept_id, 0) <> 0{src_spec} AS has_spec FROM provider)
+                    SELECT e.vid, m.pid AS new_pid FROM _ef e
+                    JOIN visit_occurrence v ON v.visit_occurrence_id = e.vid
+                    JOIN pmap m ON m.prov = e.prov
+                    LEFT JOIN spec cur ON cur.provider_id = v.provider_id
+                    JOIN spec tgt ON tgt.provider_id = m.pid
+                    WHERE e.prov IS NOT NULL AND v.provider_id IS DISTINCT FROM m.pid
+                      AND (v.provider_id IS NULL OR (NOT coalesce(cur.has_spec, FALSE) AND tgt.has_spec))""")
+                temps_extra.append("_ef_link")
+                out["visit_provider"] = int(fetchone(con.execute("SELECT count(*) FROM _ef_link"))[0])
                 if out["visit_provider"] and not dry_run:
-                    con.execute(f"UPDATE visit_occurrence v SET provider_id = p.provider_id FROM _ef e, provider p WHERE {cond}")
+                    con.execute("UPDATE visit_occurrence v SET provider_id = l.new_pid FROM _ef_link l WHERE v.visit_occurrence_id = l.vid")
         return out
     finally:
-        for t in temps:
+        for t in (*temps, *temps_extra):
             con.execute(f"DROP TABLE IF EXISTS {t}")
 
 
@@ -274,8 +313,11 @@ def extract_encounter_fields(con, stays: pd.DataFrame) -> pd.DataFrame:
     ``concept_ancestor`` when the vocabulary has the SOP concepts, else the code's first digit, which is the same level),
     ``payer_secondary_any``, ``mdc`` (Major Diagnostic Category code of the stay's MS-DRG, via the vocabulary), ``drg_severity``
     (2 "W MCC", 1 "W CC" / "W CC/MCC", 0 otherwise, from the DRG concept name; NaN without a DRG), ``drg_missing``,
-    ``admit_source`` (PCORnet ADMITTING_SOURCE value; other values ``OTHER``) and ``specialty`` (NUCC classification code of the
-    visit provider's specialty: the code's first four characters + ``00000X``, NUCC's own classification level)."""
+    ``admit_source`` (PCORnet ADMITTING_SOURCE value; other values ``OTHER``) and ``specialty`` (the visit provider's specialty rolled up
+    to its top-level NUCC ancestor through ``concept_ancestor``, else by walking ``concept_relationship`` 'Is a' within NUCC; a code with no
+    parent is its own group; only when the vocabulary holds no NUCC hierarchy at all the code's classification level, its first four
+    characters + ``00000X``, is used).
+    A raw time of exactly 00:00 counts as no time of day: one site writes it for every untimed stay, and as hour 0 it would be a false signal."""
     have_t = _tables(con)
     vcols = _cols(con, "visit_occurrence")
     has_voc = {"concept", "concept_relationship", "concept_ancestor"} <= have_t
@@ -349,12 +391,18 @@ def extract_encounter_fields(con, stays: pd.DataFrame) -> pd.DataFrame:
         # provider specialty -> NUCC classification
         base["specialty"] = None
         if "provider" in have_t and has_voc and base["prov"].notna().any():
-            spec = con.execute("""SELECT x.ord, max(c.concept_code) AS code FROM _xs x JOIN visit_occurrence v ON v.visit_occurrence_id = x.vid
+            spec = con.execute("""SELECT x.ord, max(c.concept_id) AS cid, max(c.concept_code) AS code
+                FROM _xs x JOIN visit_occurrence v ON v.visit_occurrence_id = x.vid
                 JOIN provider p ON p.provider_id = v.provider_id
-                JOIN concept c ON c.concept_id = coalesce(nullif(p.specialty_concept_id, 0), p.specialty_source_concept_id) AND c.vocabulary_id = 'NUCC'
+                JOIN concept c ON c.vocabulary_id = 'NUCC' AND c.concept_id = coalesce(
+                    (SELECT n.concept_id FROM concept n WHERE n.concept_id = nullif(p.specialty_source_concept_id, 0) AND n.vocabulary_id = 'NUCC'),
+                    (SELECT n.concept_id FROM concept n WHERE n.concept_id = nullif(p.specialty_concept_id, 0) AND n.vocabulary_id = 'NUCC'),
+                    (SELECT min(n.concept_id) FROM concept n WHERE n.vocabulary_id = 'NUCC' AND upper(n.concept_code) = upper(trim(CAST(p.specialty_source_value AS VARCHAR)))))
                 GROUP BY 1""").df().set_index("ord")
+            top = _nucc_top(con, spec["cid"].astype("int64").unique().tolist(), "concept_relationship" in have_t) if len(spec) else {}
             code = spec["code"].astype(str).str.upper()
-            base.loc[spec.index, "specialty"] = np.where(code.str.len() == 10, code.str[:4] + "00000X", code)
+            fallback = np.where(code.str.len() == 10, code.str[:4] + "00000X", code)
+            base.loc[spec.index, "specialty"] = [top.get(int(c), f) for c, f in zip(spec["cid"], fallback)]
     finally:
         con.unregister("_xs")
     keep = ["admit_hour", "discharge_hour", "los_hours", "admit_weekend", "discharge_weekend", "payer_group", "payer_secondary_any",
@@ -390,19 +438,64 @@ def encode_encounter_fields(raw: pd.DataFrame, *, min_share: float = 0.01, categ
     return out, fitted
 
 
+def _nucc_top(con, cids: list[int], has_rel: bool) -> dict[int, str]:
+    """Top-level NUCC ancestor code of each concept: the farthest NUCC ancestor in ``concept_ancestor``, else the root reached by walking
+    ``concept_relationship`` 'Is a' within NUCC (E10b: the shared vocabulary keeps the NUCC hierarchy there, with almost no NUCC rows in
+    ``concept_ancestor``; the classification-level code left 3 categories with >= 1% of stays). A concept with no NUCC parent but a
+    vocabulary that has a NUCC hierarchy keeps its own code; with no NUCC hierarchy at all the caller falls back to the classification level."""
+    if not cids:
+        return {}
+    ids = ", ".join(str(int(i)) for i in cids)
+    label = "coalesce(nullif(upper(a.concept_code), ''), CAST(a.concept_id AS VARCHAR))"
+    rows = con.execute(f"""SELECT ca.descendant_concept_id, arg_max({label}, ca.max_levels_of_separation), max(ca.max_levels_of_separation)
+        FROM concept_ancestor ca JOIN concept a ON a.concept_id = ca.ancestor_concept_id AND a.vocabulary_id = 'NUCC'
+        WHERE ca.descendant_concept_id IN ({ids}) GROUP BY 1""").fetchall()
+    top = {int(d): str(t) for d, t, lv in rows if lv and lv > 0}
+    hierarchy = bool(fetchone(con.execute("""SELECT count(*) > 0 FROM concept_ancestor ca JOIN concept a ON a.concept_id = ca.ancestor_concept_id
+        AND a.vocabulary_id = 'NUCC' WHERE ca.max_levels_of_separation > 0"""))[0])
+    if has_rel:
+        rest = [i for i in cids if int(i) not in top]
+        if rest:
+            walk = con.execute(f"""WITH RECURSIVE up(start, cid, depth) AS (
+                    SELECT unnest([{", ".join(str(int(i)) for i in rest)}]), unnest([{", ".join(str(int(i)) for i in rest)}]), 0
+                    UNION ALL
+                    SELECT u.start, r.concept_id_2, u.depth + 1 FROM up u
+                    JOIN concept_relationship r ON r.concept_id_1 = u.cid AND r.relationship_id = 'Is a' AND r.invalid_reason IS NULL
+                         AND r.concept_id_2 <> u.cid
+                    JOIN concept p ON p.concept_id = r.concept_id_2 AND p.vocabulary_id = 'NUCC'
+                    WHERE u.depth < 10)
+                SELECT u.start, arg_max({label}, u.depth), max(u.depth) FROM up u JOIN concept a ON a.concept_id = u.cid GROUP BY 1""").fetchall()
+            top.update({int(d): str(t) for d, t, dep in walk if dep and dep > 0})
+            hierarchy = hierarchy or bool(fetchone(con.execute("""SELECT count(*) > 0 FROM concept_relationship r
+                JOIN concept a ON a.concept_id = r.concept_id_1 AND a.vocabulary_id = 'NUCC'
+                JOIN concept b ON b.concept_id = r.concept_id_2 AND b.vocabulary_id = 'NUCC'
+                WHERE r.relationship_id = 'Is a' AND r.invalid_reason IS NULL AND r.concept_id_1 <> r.concept_id_2"""))[0])
+    if hierarchy:  # a concept with no NUCC parent is a top-level code itself
+        for cid, code in con.execute(f"SELECT concept_id, upper(concept_code) FROM concept WHERE concept_id IN ({ids})").fetchall():
+            top.setdefault(int(cid), str(code))
+    return top
+
+
 def extract_site_encounter_fields(db_dir: str | os.PathLike, private_dir: str | os.PathLike, sites: Sequence[str], *,
                                   encounter: Mapping[str, Sequence[str | os.PathLike]] | None = None,
                                   provider: Mapping[str, str | os.PathLike] | None = None, min_share: float = 0.01, limit: int | None = None,
                                   features_pattern: str = "features_{site}.parquet", db_pattern: str = "omop_{site}.duckdb",
-                                  vocabulary_db: str | os.PathLike | None = "auto") -> dict[str, Any]:
+                                  vocabulary_db: str | os.PathLike | None = "auto", match_enough: float | None = None,
+                                  progress=None) -> dict[str, Any]:
     """Encounter features for every stay of ``private_dir/features_<site>.parquet``, keyed by ``site_source`` and ``visit_occurrence_id``.
 
     For each site the stays' rows are copied into memory (:func:`stay_overlay`; the site database is only read). With ``encounter``
     (``{site: [raw ENCOUNTER file, ...]}``) the raw fields are backfilled into that copy first; with several files for a site the one
     that matches the most stays is used. ``provider`` (``{site: raw PROVIDER file}``) adds the specialty. Categories are chosen on the
-    pooled stays. Returns ``{"table": DataFrame, "categories": {...}, "summary": {aggregate shares, no counts per site}}``."""
+    pooled stays. Choosing among versions reads each file's ``ENCOUNTERID`` column in full (E10b: about 60 GB for 15 versions took
+    15 minutes): pass one file per site when the version is known, or ``match_enough`` (e.g. 0.99) to stop at the first file that matches
+    that share of the stays. ``progress`` (e.g. ``print``) gets one line per site and per candidate file, with positions and shares only.
+    Returns ``{"table": DataFrame, "categories": {...}, "summary": {aggregate shares, no counts per site}}``."""
+    import time
+
+    t0 = time.time()
     raws, summary_sites = [], []
-    for site in sites:
+    for k, site in enumerate(sites, 1):
         f = Path(private_dir) / features_pattern.format(site=site)
         if not f.is_file():
             raise EncounterFieldsError(f"{f.name} not found in the private folder.")
@@ -413,29 +506,52 @@ def extract_site_encounter_fields(db_dir: str | os.PathLike, private_dir: str | 
         if need:
             raise EncounterFieldsError(f"{f.name} lacks {sorted(need)}.")
         db = Path(db_dir) / db_pattern.format(site=site)
-        best, best_share, files = None, -1.0, list((encounter or {}).get(site, []) or [])
-        for path in files:
-            con = stay_overlay(db, feat, vocabulary_db=vocabulary_db)
-            try:
-                share = backfill_encounter_fields(con, path, dry_run=True)["matched"] / max(len(feat), 1)
-            finally:
-                con.close()
-            if share > best_share:
-                best, best_share = path, share
+        best, best_i, best_share, files = None, None, -1.0, list((encounter or {}).get(site, []) or [])
         con = stay_overlay(db, feat, vocabulary_db=vocabulary_db)
         try:
+            for i, path in enumerate(files):  # the extract version that matches the most stays (reads the ENCOUNTERID column only)
+                # one candidate: no choice to make, so skip the extra full read of the file (E10b: the largest file took > 2 min a pass)
+                share = _match_share(con, path, len(feat)) if len(files) > 1 else None
+                if share is None:
+                    best, best_i = path, i
+                    break
+                if progress:
+                    progress(f"site {k} of {len(sites)}: version {i + 1} of {len(files)} matches {100 * share:.1f}% ({time.time() - t0:.0f} s)")
+                if share > best_share:
+                    best, best_i, best_share = path, i, share
+                if match_enough is not None and share >= match_enough:
+                    break
             counts = backfill_encounter_fields(con, best, provider=(provider or {}).get(site)) if best is not None else {}
+            if best is not None and best_share < 0:  # single candidate: its match share comes from the backfill itself
+                best_share = counts.get("matched", 0) / max(len(feat), 1)
+                if progress:
+                    progress(f"site {k} of {len(sites)}: version 1 of 1 matches {100 * best_share:.1f}% ({time.time() - t0:.0f} s)")
             r = extract_encounter_fields(con, feat)
         finally:
             con.close()
         r.insert(0, "site_source", feat["site_source"].astype(str).to_numpy())
         raws.append(r)
-        summary_sites.append({"match_share": round(best_share, 3) if best is not None else None, "n_candidates": len(files),
+        if progress:
+            progress(f"site {k} of {len(sites)} done ({time.time() - t0:.0f} s)")
+        summary_sites.append({"match_share": round(best_share, 3) if best is not None else None, "n_candidates": len(files), "chosen_index": best_i,
                               **{f"{k}_share": round(v / max(len(feat), 1), 3) for k, v in counts.items() if k != "matched"}})
     raw = pd.concat(raws, ignore_index=True)
     table, cats = encode_encounter_fields(raw, min_share=min_share)
     fill = {c: round(float(raw[c].notna().mean()), 3) for c in ("admit_hour", "payer_group", "mdc", "drg_severity", "admit_source", "specialty")}
     return {"table": table, "categories": cats, "summary": {"n_sites": len(sites), "fill_share": fill, "sites": summary_sites}}
+
+
+def _match_share(con, path, n_stays: int) -> float:
+    """Share of the overlay's stays whose ``visit_source_value`` is an ``ENCOUNTERID`` of the raw file (0 when it has no such column)."""
+    from omop_etl.lab_text import _open_raw_relation
+
+    with _open_raw_relation(path) as (src, _):
+        have = {r[0].upper(): r[0] for r in con.execute(f"DESCRIBE SELECT * FROM {src} LIMIT 0").fetchall()}
+        if "ENCOUNTERID" not in have:
+            return 0.0
+        n = fetchone(con.execute(f"""SELECT count(*) FROM visit_occurrence v WHERE trim(CAST(v.visit_source_value AS VARCHAR)) IN
+            (SELECT DISTINCT trim(CAST(r.{have['ENCOUNTERID']} AS VARCHAR)) FROM (SELECT {have['ENCOUNTERID']} FROM {src}) r)"""))[0]
+    return int(n) / max(n_stays, 1)
 
 
 def save_encounter_fields(out_dir: str | os.PathLike, result: Mapping[str, Any]) -> Path:
