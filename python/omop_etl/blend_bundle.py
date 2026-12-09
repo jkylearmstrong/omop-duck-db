@@ -10,6 +10,12 @@ prior visits) passes the promotion gate. This module turns that blend into a :mo
   calibration as a component calibration and its feature spec), the sequence component with its own prevalence calibration, the token
   vocabulary (hash-listed), fixed weights, and capacity risk tiers.
 * :func:`choose_blend_weight` picks the champion's weight on a grid from probabilities of a tuning slice (never the held-out stays).
+* :func:`export_tabm_scorer` (0.49.0) does the same for captured ``arch="tabm"`` networks (dense features only), and
+  :func:`export_xgboost_components` writes captured early-stopped XGBoost boosters (:func:`omop_etl.gbm_models.make_gbm_fit_predict`).
+* :func:`compose_components_bundle` (0.49.0) writes a bundle from any list of such components with fixed weights, for champion v3 (tree
+  seeds + TabM + sequence network on the study features plus extra-feature tables). Its feature spec says ``"missing": "native"``: every
+  component handles missing values itself, as it did in training (XGBoost natively, the networks with their own medians), so
+  :func:`omop_etl.model_bundle.score_cohort` passes NaN through instead of filling it.
 * :func:`bundle_stay_tokens` tokenises new stays with the bundle's vocabulary (unseen concepts become ``[UNK]``), for scoring.
 
 A blend bundle holds weights fitted on patient data: keep it private, like every bundle.
@@ -23,7 +29,8 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
-__all__ = ["export_seq_scorer", "compose_blend_bundle", "choose_blend_weight", "bundle_stay_tokens", "BlendBundleError"]
+__all__ = ["export_seq_scorer", "export_tabm_scorer", "export_xgboost_components", "compose_blend_bundle", "compose_components_bundle",
+           "choose_blend_weight", "bundle_stay_tokens", "BlendBundleError"]
 
 PAD, UNK = 3, 4
 
@@ -51,6 +58,7 @@ def _build_scorer(captures: Sequence[Mapping[str, Any]], n_features: int):
             cfg = cap["config"]
             keep = np.flatnonzero(np.asarray(cap["keep"], dtype=bool))
             self.register_buffer("keep", torch.as_tensor(keep, dtype=torch.int64))
+            self.register_buffer("med", torch.as_tensor(np.asarray(cap["med"], dtype="float64")))
             self.register_buffer("mu", torch.as_tensor(np.asarray(cap["mu"], dtype="float64")))
             self.register_buffer("sd", torch.as_tensor(np.asarray(cap["sd"], dtype="float64")))
             self.n_vocab = int(cfg["vocab"])
@@ -61,12 +69,14 @@ def _build_scorer(captures: Sequence[Mapping[str, Any]], n_features: int):
             self.dense = nn.Sequential(nn.Linear(len(keep), h), nn.ReLU(), nn.Dropout(0.0))
             self.head = nn.Sequential(nn.Linear(h + int(cfg["d_model"]), h), nn.ReLU(), nn.Dropout(0.0), nn.Linear(h, 1))
             state = {k: v for k, v in cap["state"].items()}
-            missing, unexpected = self.load_state_dict({**state, "keep": self.keep, "mu": self.mu, "sd": self.sd}, strict=False)
+            missing, unexpected = self.load_state_dict({**state, "keep": self.keep, "med": self.med, "mu": self.mu, "sd": self.sd}, strict=False)
             if missing or unexpected:
                 raise BlendBundleError(f"captured weights do not fit the scorer: missing {missing}, unexpected {unexpected}.")
 
         def forward(self, x: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
-            z = ((x.index_select(1, self.keep) - self.mu) / self.sd).to(torch.float32)
+            xk = x.index_select(1, self.keep)
+            xk = torch.where(torch.isnan(xk), self.med.unsqueeze(0).expand_as(xk), xk)  # 0.49.0: raw features with NaN, as in training
+            z = ((xk - self.mu) / self.sd).to(torch.float32)
             t = torch.where((t >= self.n_vocab) | (t < 0), torch.full_like(t, self.unk_id), t)
             m = t != self.pad_id
             mf = m.to(torch.float32)
@@ -127,6 +137,137 @@ def export_seq_scorer(captures: Sequence[Mapping[str, Any]], path: str | Path, *
     out.parent.mkdir(parents=True, exist_ok=True)
     scripted.save(str(out))
     return out
+
+
+def _build_tabm_scorer(captures: Sequence[Mapping[str, Any]], n_features: int):
+    import torch
+    from torch import nn
+
+    class _Member(nn.Module):
+        """One seed of the arch='tabm' network of :func:`omop_etl.deep_models.make_mlp_fit_predict`, eval mode, NaN filled with its medians."""
+
+        def __init__(self, cap: Mapping[str, Any]):
+            super().__init__()
+            keep = np.flatnonzero(np.asarray(cap["keep"], dtype=bool))
+            self.register_buffer("keep", torch.as_tensor(keep, dtype=torch.int64))
+            self.register_buffer("med", torch.as_tensor(np.asarray(cap["med"], dtype="float64")))
+            self.register_buffer("mu", torch.as_tensor(np.asarray(cap["mu"], dtype="float64")))
+            self.register_buffer("sd", torch.as_tensor(np.asarray(cap["sd"], dtype="float64")))
+            st = cap["state"]
+            kk, n_in = (int(v) for v in st["r"].shape)
+            if n_in != len(keep):
+                raise BlendBundleError(f"a TabM network takes {n_in} inputs but kept {len(keep)} columns.")
+            self.r = nn.Parameter(torch.zeros(kk, n_in))
+            layers: list[Any] = []
+            w = n_in
+            for h in cap["config"]["hidden"]:
+                layers += [nn.Linear(w, int(h)), nn.ReLU(), nn.Dropout(0.0)]
+                w = int(h)
+            self.body = nn.Sequential(*layers)
+            self.w_out = nn.Parameter(torch.zeros(kk, w))
+            self.b_out = nn.Parameter(torch.zeros(kk))
+            missing, unexpected = self.load_state_dict({**st, "keep": self.keep, "med": self.med, "mu": self.mu, "sd": self.sd}, strict=False)
+            if missing or unexpected:
+                raise BlendBundleError(f"captured TabM weights do not fit the scorer: missing {missing}, unexpected {unexpected}.")
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            xk = x.index_select(1, self.keep)
+            xk = torch.where(torch.isnan(xk), self.med.unsqueeze(0).expand_as(xk), xk)
+            z = ((xk - self.mu) / self.sd).to(torch.float32)
+            h = self.body(z.unsqueeze(1) * self.r.unsqueeze(0))
+            return torch.sigmoid((h * self.w_out.unsqueeze(0)).sum(-1) + self.b_out.unsqueeze(0)).mean(1)
+
+    class _Scorer(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.members = nn.ModuleList([_Member(c) for c in captures])
+            self.n_features = int(n_features)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            if x.size(1) != self.n_features:
+                raise ValueError("wrong number of dense features")
+            x = x.to(torch.float64)
+            acc = torch.zeros(x.size(0), dtype=torch.float32, device=x.device)
+            for mem in self.members:
+                acc = acc + mem(x)
+            return acc / float(len(self.members))
+
+    return _Scorer().eval()
+
+
+def export_tabm_scorer(captures: Sequence[Mapping[str, Any]], path: str | Path, *, n_features: int) -> Path:
+    """Write captured ``arch="tabm"`` networks (one per seed) as one TorchScript file at ``path``: ``model(x [N, n_features], raw
+    features, NaN allowed) -> seed-averaged probability`` before any prevalence step. Each network fills NaN with its own training
+    medians and standardises as in training."""
+    import warnings
+
+    import torch
+
+    if not captures:
+        raise BlendBundleError("no captured networks.")
+    if any(c.get("arch") != "tabm" for c in captures):
+        raise BlendBundleError("export_tabm_scorer takes arch='tabm' networks only.")
+    for c in captures:
+        if len(c["keep"]) != n_features:
+            raise BlendBundleError(f"a network was fitted on {len(c['keep'])} features, not {n_features}.")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", FutureWarning)
+        scripted = torch.jit.script(_build_tabm_scorer(captures, n_features))
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    scripted.save(str(out))
+    return out
+
+
+def export_xgboost_components(captures: Sequence[Mapping[str, Any]], folder: str | Path, *, prefix: str = "gbdt_xgb") -> list[Path]:
+    """Write captured early-stopped XGBoost boosters (``make_gbm_fit_predict(kind="xgboost", capture=...)``) as JSON files
+    ``<prefix>_<seed>.json`` in ``folder``; returns their paths in capture order."""
+    if not captures or any(c.get("kind") != "xgboost" for c in captures):
+        raise BlendBundleError("export_xgboost_components takes captured kind='xgboost' boosters.")
+    out = Path(folder)
+    out.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for i, c in enumerate(captures):
+        fp = out / f"{prefix}_{c.get('random_state', i)}.json"
+        fp.write_bytes(c["model_json"])
+        paths.append(fp)
+    return paths
+
+
+def compose_components_bundle(out_dir: str | Path, components: Sequence[Mapping[str, Any]], feature_spec: Mapping[str, Any], *,
+                              name: str = "readmission-30d", version: str = "3", risk_tiers: Sequence[Mapping[str, Any]] | None = None,
+                              vocabulary: str | Path | None = None, intended_use: str | None = None) -> Path:
+    """Write a bundle at ``out_dir`` from ``components`` (dicts with ``name``, ``kind`` (``xgboost_json`` or ``torchscript``), ``file``,
+    ``filename``, ``weight`` > 0, optional ``calibration`` (platt) and, for a stay-token network, ``input="dense_tokens"`` and
+    ``token_shape``). ``feature_spec`` is the study's spec (``features`` with ``name``, ``dtype``, ``impute``, ...); it is written with
+    ``"missing": "native"``, so scoring passes missing values to the components, which handle them as in training. A ``vocabulary`` is
+    required when a component reads tokens. No bundle-level calibration. The bundle is loaded back (hashes verified) before returning."""
+    from omop_etl.model_bundle import load_model_bundle, write_model_bundle
+
+    if not components:
+        raise BlendBundleError("no components.")
+    comps = []
+    needs_tokens = False
+    for c in components:
+        if c.get("kind") not in ("xgboost_json", "torchscript"):
+            raise BlendBundleError(f"component {c.get('name')!r}: kind must be 'xgboost_json' or 'torchscript'.")
+        if not float(c.get("weight", 0)) > 0:
+            raise BlendBundleError(f"component {c.get('name')!r}: weight must be positive.")
+        d = {k: v for k, v in c.items() if v is not None}
+        if c.get("input") == "dense_tokens":
+            needs_tokens = True
+            d["vocabulary"] = "intra_stay_vocabulary.json"
+        comps.append(d)
+    if needs_tokens and vocabulary is None:
+        raise BlendBundleError("a component reads stay tokens: give the vocabulary.")
+    spec = {**dict(feature_spec), "missing": "native"}
+    extra = [{"file": str(vocabulary), "filename": "intra_stay_vocabulary.json"}] if needs_tokens else None
+    write_model_bundle(out_dir, name=name, version=str(version), feature_spec=spec, components=comps, calibration=None,
+                       risk_tiers=risk_tiers, license="UNLICENSED (private: fitted on patient data)",
+                       intended_use=intended_use or "30-day readmission risk at discharge from an index inpatient stay; research and shadow scoring only.",
+                       **({"extra_files": extra} if extra else {}))
+    load_model_bundle(out_dir)
+    return Path(out_dir)
 
 
 def choose_blend_weight(y: Any, p_champion: Any, p_other: Any, *, grid: Sequence[float] | None = None) -> dict[str, Any]:

@@ -532,6 +532,7 @@ def handle_build(args: argparse.Namespace) -> int:
         )
         con = duckdb.connect(args.target, read_only=True)
         try:
+            m.set_connection(con)  # the vocabulary release and fingerprint of the database just built
             for t in ("person", "visit_occurrence", "condition_occurrence", "measurement", "drug_exposure"):
                 m.add_step(f"rows:{t}", fetchone(con.execute(f"SELECT count(*) FROM {t}"))[0])
             m.add_step("observation_period:total", fetchone(con.execute("SELECT count(*) FROM observation_period"))[0])
@@ -586,6 +587,7 @@ def handle_cohort(args: argparse.Namespace) -> int:
                            extra={"type": args.type, "out": args.out, "db": str(args.db)})
     con = duckdb.connect(args.db)
     try:
+        manifest.set_connection(con)  # the database as it was before the cohort table is written
         if args.type == "inpatient":
             df = define_study_cohort(con, visit_type="inpatient", random_state=args.seed, persist_keys=args.persist_keys,
                                      table_name=args.out)

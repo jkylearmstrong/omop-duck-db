@@ -44,6 +44,8 @@ GAP_CHECKS: dict[str, str] = {
     "observation_period": "observation periods pile up on one end date (events filled with the build date), so follow-up is unreliable",
     "concept_set_coverage": "a lab's rows at a site use LOINC codes its concept set does not hold (blood vs serum/plasma, molar units)",
     "sdoh_partial": "many stays have a ZIP that is not in the SDI or RUCA table (ZIP vs ZCTA format, an old crosswalk)",
+    "pooling_compatibility": "the sites' features were made with different package, DuckDB or vocabulary versions, or a site's "
+                             "database changed since its reused features were saved",
 }
 
 #: Column-name prefixes of the benchmark features; ``--allow-data-gaps lab_ldl`` accepts that column (and ``lab_ldl_last`` ...).

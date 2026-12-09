@@ -498,6 +498,8 @@ def federated_meta_analysis(
     model: str = "random",
     effect_type: str = "beta",
     alpha: float = 0.05,
+    manifests: Any = None,
+    allow_mismatch: Sequence[str] = (),
 ) -> FederatedMetaAnalysisResult:
     """Computes multi-site federated summary estimates using the DerSimonian-Laird method.
 
@@ -516,6 +518,11 @@ def federated_meta_analysis(
         model: 'random' (DerSimonian-Laird random effects) or 'fixed' (inverse-variance fixed effect).
         effect_type: 'beta', 'log_or', 'log_hr', or 'mean_diff'.
         alpha: Significance level for confidence intervals (default: 0.05).
+        manifests: Optional ``{site label: manifest dict or path}`` of the runs that made the estimates. When given, the sites
+            are checked with :func:`omop_etl.run_manifest.check_pooling_compatibility` before pooling (package, DuckDB,
+            vocabulary and CDM versions, run options) and a difference raises ``PoolingCompatibilityError``; the report is
+            kept as ``result.data["compatibility"]``.
+        allow_mismatch: Checks whose differences are accepted (recorded in the report), or ``"all"``.
 
     Returns:
         FederatedMetaAnalysisResult: Result object with summary stats and forest plot methods.
@@ -524,6 +531,12 @@ def federated_meta_analysis(
     import numpy as np
     import pandas as pd
     from scipy import stats
+
+    compatibility = None
+    if manifests is not None:
+        from omop_etl.run_manifest import check_pooling_compatibility
+
+        compatibility = check_pooling_compatibility(manifests, allow=allow_mismatch)
 
     site_list: list[str] = []
     est_list: list[float] = []
@@ -660,6 +673,8 @@ def federated_meta_analysis(
         out["pooled_exp_estimate"] = math.exp(pooled_est)
         out["exp_ci_lower"] = math.exp(ci_lower)
         out["exp_ci_upper"] = math.exp(ci_upper)
+    if compatibility is not None:
+        out["compatibility"] = compatibility
 
     return FederatedMetaAnalysisResult(out)
 
