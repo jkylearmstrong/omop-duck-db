@@ -16,6 +16,10 @@ distillation (``--distill``, ``--distill-epochs``) and masked-token pretraining 
 network that can use them; ``--tune N`` random hyperparameter search judged on the latest ``--tune-val-share`` of the pre-cutoff stays
 (never on the held-out stays), the best configuration then refitted with every seed; ``--external NAME=PATH`` judges probabilities
 produced outside the package (for example by ``scripts/run_deepplp_challenger.R``) against the champion on the same held-out stays.
+
+0.47.0: ``--archs study_lr study_rf study_hgb study_xgb`` refit the manuscript's own models (the configuration the study's grid search selected,
+``--study-select f1`` as in the paper's Table 2) on the pre-cutoff stays and judge them on the same held-out stays, so the deep arms can be
+compared with the models the paper reports and not only with the champion. ``study_xgb`` with ``f1`` is the champion's configuration.
 """
 import argparse
 import json
@@ -52,6 +56,9 @@ def _subgroups(df: pd.DataFrame, rows: np.ndarray, explicit: list[str]) -> dict[
 
 
 _LOG = "log"
+
+#: the manuscript models (0.47.0): arch name -> model name in :func:`omop_etl.study_report.default_model_grid`
+STUDY_ARCHS = {"study_lr": "Logistic Regression", "study_rf": "Random Forest", "study_hgb": "HistGBM", "study_xgb": "XGBoost"}
 SPACES = {
     "mlp": {"hidden": [[128, 64], [256, 128], [512, 256], [512, 256, 128]], "dropout": [0.1, 0.2, 0.3, 0.4], "lr": (_LOG, 3e-4, 3e-3),
             "weight_decay": [1e-5, 1e-4, 1e-3], "batch_size": [256, 512, 1024]},
@@ -93,10 +100,14 @@ def main(argv=None) -> int:
     p.add_argument("--benchmark", help="Study_benchmark_manifest.json: refuse a frame whose feature hash or size differs")
     p.add_argument("--cutoff", default="2021-08-01", help="stays admitted on or after this date are held out")
     p.add_argument("--archs", nargs="*", default=["mlp", "resnet"],
-                   choices=["mlp", "resnet", "ft", "tabm", "seq", "sard", "fused", "lightgbm", "catboost", "xgboost"],
-                   help="ft is the FT-Transformer (DeepPLP-style); tabm is TabM-mini; seq (deep arm B) needs --tokens; sard (deep arm C, a labelled "
+                   choices=["mlp", "resnet", "ft", "tabm", "seq", "sard", "fused", "lightgbm", "catboost", "xgboost"] + list(STUDY_ARCHS),
+                   help="study_lr, study_rf, study_hgb and study_xgb are the manuscript's own models (logistic regression, random forest, HistGBM, "
+                        "XGBoost) in the configuration the study's grid search selected (--study-select; needs --benchmark), refitted on the "
+                        "pre-cutoff stays (0.47.0); ft is the FT-Transformer (DeepPLP-style); tabm is TabM-mini; seq (deep arm B) needs --tokens; sard (deep arm C, a labelled "
                         "extra arm using prior visits) needs --history; fused needs --tokens and/or --history (with --history it is an arm C model); "
                         "lightgbm and catboost are the shallow fairness-control baselines. Give no arch with --external to judge outside scores only")
+    p.add_argument("--study-select", choices=["f1", "auc", "fixed"], default="f1",
+                   help="which configuration of each manuscript model: the one tuned for F1 (the paper's Table 2), for AUC-ROC, or the fixed benchmark")
     p.add_argument("--epochs", type=int, default=40)
     p.add_argument("--batch-size", type=int, default=256)
     p.add_argument("--lr", type=float, default=2e-3)
@@ -184,6 +195,19 @@ def main(argv=None) -> int:
                        weight_decay=a.weight_decay, patience=a.patience, d_token=a.d_token, d_model=a.d_model, n_layers=a.n_layers,
                        n_heads=a.n_heads, npools=a.npools, k=a.k, distill=a.distill, distill_epochs=a.distill_epochs, teacher_c=a.teacher_c,
                        pretrain_epochs=a.pretrain_epochs, mask_rate=a.mask_rate)
+    study_cfg = {}
+    if any(arch in STUDY_ARCHS for arch in a.archs):
+        if not a.benchmark:
+            p.error("the study_* archs need --benchmark (its manifest records the configuration the grid search selected)")
+        selected = json.loads(Path(a.benchmark).read_text(encoding="utf-8")).get("selected", {})
+        key = {"f1": "best_by_f1", "auc": "best_by_auc", "fixed": "fixed"}[a.study_select]
+        for arch in a.archs:
+            if arch in STUDY_ARCHS:
+                model = STUDY_ARCHS[arch]
+                if model not in selected or key not in selected[model]:
+                    p.error(f"the benchmark manifest records no {key} configuration for {model}")
+                study_cfg[arch] = (model, selected[model][key])
+                print(f"{arch}: {model}, configuration {selected[model][key]!r} ({key})")
     if "fused" in a.archs and tokens is None and hist is None:
         p.error("--archs fused needs --tokens, --history or both")
 
@@ -191,6 +215,11 @@ def main(argv=None) -> int:
         def fit_predict(xtr, ytr, xte):
             ps = []
             for s in seeds:
+                if arch in STUDY_ARCHS:
+                    from omop_etl.study_report import study_fit_predict
+
+                    ps.append(study_fit_predict(*study_cfg[arch], random_state=s)(xtr, ytr, xte))
+                    continue
                 if arch in ("lightgbm", "catboost", "xgboost"):
                     from omop_etl.gbm_models import make_gbm_fit_predict
 
@@ -208,7 +237,7 @@ def main(argv=None) -> int:
     row_archs = ("seq", "sard", "fused")
     for arch in a.archs:
         params = dict(base_params)
-        if a.tune and arch not in ("lightgbm", "catboost", "xgboost"):
+        if a.tune and arch not in ("lightgbm", "catboost", "xgboost") + tuple(STUDY_ARCHS):
             from omop_etl.challenger import inner_cutoff
 
             pre_rows, tune_date = inner_cutoff(df, a.cutoff, val_share=a.tune_val_share)
@@ -232,7 +261,9 @@ def main(argv=None) -> int:
         t1 = time.time()
         res = fit_temporal_challenger(df, make_fp(arch, params, a.seeds), cutoff=a.cutoff, champion_bundle=a.champion_bundle, benchmark_manifest=a.benchmark,
                                       name=arch, row_ids=(arch in row_archs))
-        res["provenance"]["params"] = {k: params[k] for k in sorted(params)} if arch not in ("lightgbm", "catboost", "xgboost") else None
+        res["provenance"]["params"] = ({"model": study_cfg[arch][0], "configuration": study_cfg[arch][1], "selection": a.study_select}
+                                       if arch in STUDY_ARCHS else
+                                       {k: params[k] for k in sorted(params)} if arch not in ("lightgbm", "catboost", "xgboost") else None)
         scored[arch] = res
         judge(arch, res["scores"], res["scores"]["p_challenger"].to_numpy(), res["report"], res["provenance"], time.time() - t1)
 
