@@ -1,6 +1,6 @@
 # omopduckdb (development version)
 
-In-stay procedure groups for the deep-model / champion track. No default, model, table or manuscript-text change: the shallow-models paper path is unchanged.
+In-stay procedure groups and a stricter champion-challenger gate for the deep-model / champion track. No model, table or manuscript-text change: the shallow-models paper path is unchanged. The gate's defaults change, as described below.
 
 - **In-stay procedure groups** (opt-in). New module `omop_etl.procedure_groups` and `scripts/extract_procedure_groups.py`. They take every `procedure_occurrence` row of each index stay: the row carries the stay's visit, or the stay's person and a date inside the stay. Each standard concept is rolled up its own vocabulary's hierarchy: `concept_ancestor` ancestors 1 or 2 levels up that are standard or classification concepts, with `concept_relationship` 'Is a' where the vocabulary has no such rows. The output is:
   - one 0/1 `proc_grp_<concept_id>` flag per group;
