@@ -1,29 +1,38 @@
 #' Parity audit between a legacy table and its OMOP-derived counterpart
 #'
-#' Matches the rows of two data frames on a key and reports, for every shared column, how far the two derivations
-#' agree: marginal differences, missingness discrepancies and concordance statistics. Generic: it needs two data frames
-#' and a key.
+#' Matches the rows of two data frames on a key and reports, for every shared column, how far the
+#' two derivations agree: marginal differences, missingness discrepancies and concordance
+#' statistics. Generic: it needs two data frames and a key.
 #'
-#' Numeric columns: matched N, means, SDs, standardized mean difference (SMD), Pearson correlation, Lin's concordance
-#' correlation coefficient (CCC), mean absolute difference and the share of pairs within `tolerance`. Other columns: percent
-#' agreement, Cohen's kappa and the total variation distance between the two marginal distributions. All columns: missingness
-#' in each table and the gap. `levels` gives each category's count in each table. Counts below `min_cell` (default 11) and the
-#' statistics computed from them are blanked ([suppress_small_counts()]); key values are never written.
+#' Numeric columns: matched N, means, SDs, standardized mean difference (SMD), Pearson
+#' correlation, Lin's concordance correlation coefficient (CCC), mean absolute difference and the
+#' share of pairs within `tolerance`. Other columns: percent agreement, Cohen's kappa and the
+#' total variation distance between the two marginal distributions. All columns: missingness in each
+#' table and the gap. `levels` gives each category's count in each table. Counts below `min_cell`
+#' (default 11) and the statistics computed from them are blanked ([suppress_small_counts()]); key
+#' values are never written.
 #'
-#' This is the R counterpart of Python's `omop_etl.audit_matrix_parity()`; the R version reports the pooled (`ALL`) stratum only.
+#' This is the R counterpart of Python's `omop_etl.audit_matrix_parity()`; the R version reports the
+#' pooled (`ALL`) stratum only.
 #'
 #' @param legacy_df,omop_df The two tables. Duplicate keys in either one are an error.
 #' @param key_col Key column name(s) present in both.
 #' @param columns Columns to compare (default: all shared columns except the key).
 #' @param tolerance Numeric pairs agree when `|a - b| <= tolerance`.
-#' @param smd_threshold,missingness_gap_threshold,kappa_threshold,ccc_threshold Thresholds that set `flagged`.
-#' @param max_levels Categorical columns with more levels than this are compared but not tabulated in `levels`.
-#' @param min_cell Suppression threshold (`NULL` or 1 keeps exact counts; only for use inside the site).
-#' @return A list with `ledger` (one row per column), `levels`, `keys` (match counts) and `flagged` (column names).
+#' @param smd_threshold,missingness_gap_threshold,kappa_threshold,ccc_threshold Thresholds that
+#'   set `flagged`.
+#' @param max_levels Categorical columns with more levels than this are compared but not tabulated
+#'   in `levels`.
+#' @param min_cell Suppression threshold (`NULL` or 1 keeps exact counts; only for use inside the
+#'   site).
+#' @return A list with `ledger` (one row per column), `levels`, `keys` (match counts) and
+#'   `flagged` (column names).
 #' @examples
 #' legacy <- data.frame(id = 1:40, sbp = seq(100, 139), sex = rep(c("F", "M"), 20))
 #' omop <- legacy; omop$sbp <- omop$sbp + 6
-#' audit_matrix_parity(legacy, omop, "id", min_cell = NULL)$ledger[, c("column", "smd", "ccc", "flagged")]
+#' audit_matrix_parity(
+#'   legacy, omop, "id", min_cell = NULL
+#' )$ledger[, c("column", "smd", "ccc", "flagged")]
 #' @export
 audit_matrix_parity <- function(legacy_df, omop_df, key_col, columns = NULL, tolerance = 0, smd_threshold = 0.10,
                                 missingness_gap_threshold = 0.05, kappa_threshold = 0.80, ccc_threshold = 0.90,

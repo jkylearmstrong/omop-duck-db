@@ -25,8 +25,8 @@ reconcile_cohort(
 
 \item{definition}{A Circe definition (list, JSON text or path) the native compiler can evaluate.}
 
-\item{cohort}{A table name or data frame with \code{subject_id} (or \code{person_id}); optional
-when \code{definition} is given.}
+\item{cohort}{A table name or data frame with \code{subject_id} (or \code{person_id}); optional when
+\code{definition} is given.}
 
 \item{id_col}{Name of the identifier column in \code{reference}.}
 
@@ -38,23 +38,21 @@ when \code{definition} is given.}
 
 \item{cdm_schema}{Schema of the CDM tables.}
 
-\item{min_cell}{Suppress counts from 1 to \code{min_cell - 1}
-(see \code{\link[=suppress_small_cells]{suppress_small_cells()}}).}
+\item{min_cell}{Suppress counts from 1 to \code{min_cell - 1} (see
+\code{\link[=suppress_small_cells]{suppress_small_cells()}}).}
 
 \item{include_person_rows}{Return one row per reference patient with its reason.}
 }
 \value{
-A list with \code{counts}, \code{gaps}, \code{dates} (or \code{NULL}) and \code{persons}
-(or \code{NULL}).
+A list with \code{counts}, \code{gaps}, \code{dates} (or \code{NULL}) and \code{persons} (or \code{NULL}).
 }
 \description{
-Returns the patient-level overlap (\code{counts}: \code{n_reference}, \code{n_mapped_to_cdm},
-\code{n_cohort}, \code{both}, \code{reference_only}, \code{cohort_only}, \code{jaccard}), the
-reasons for the missing patients (\code{gaps}, see
-\code{\link[=explain_cohort_gaps]{explain_cohort_gaps()}}), and, when \code{index_date_col}
-names a date in the reference, how many matched patients have the same index date and how far
-apart the others are (\code{dates}; the nearest \code{cohort_start_date} is used when the cohort
-has several). Counts only unless \code{include_person_rows = TRUE}.
+Returns the patient-level overlap (\code{counts}: \code{n_reference}, \code{n_mapped_to_cdm}, \code{n_cohort},
+\code{both}, \code{reference_only}, \code{cohort_only}, \code{jaccard}), the reasons for the missing patients
+(\code{gaps}, see \code{\link[=explain_cohort_gaps]{explain_cohort_gaps()}}), and, when \code{index_date_col} names a date in the
+reference, how many matched patients have the same index date and how far apart the others are
+(\code{dates}; the nearest \code{cohort_start_date} is used when the cohort has several). Counts only
+unless \code{include_person_rows = TRUE}.
 }
 \examples{
 \dontrun{

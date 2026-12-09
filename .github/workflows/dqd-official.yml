@@ -5,6 +5,15 @@ name: DQD official parity
 # Synthetic data only; the check itself takes seconds, package installation a few minutes.
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "inst/extdata/dqd/**"
+      - "R/dqd_catalog.R"
+      - "python/omop_etl/dqd_catalog.py"
+      - "tests/fixtures/dqd_concept_level_*"
+      - ".github/scripts/dqd_official_concept_level.R"
+      - ".github/workflows/dqd-official.yml"
   pull_request:
     paths:
       - "inst/extdata/dqd/**"

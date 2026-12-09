@@ -85,12 +85,14 @@ suppress_small_cells <- function(df, count_cols, min_cell, also = NULL) {
 #' @param con A DBI connection to an OMOP DuckDB.
 #' @param reference A data frame, CSV / parquet path or table name with one identifier column.
 #' @param definition A Circe definition (list, JSON text or path) the native compiler can evaluate.
-#' @param cohort A table name or data frame with `subject_id` (or `person_id`); optional when `definition` is given.
+#' @param cohort A table name or data frame with `subject_id` (or `person_id`); optional when
+#'   `definition` is given.
 #' @param id_col Name of the identifier column in `reference`.
 #' @param id_type `"person_source_value"` or `"person_id"`.
 #' @param group_col Optional column of `reference` kept in the person rows.
 #' @param cdm_schema Schema of the CDM tables.
-#' @param min_cell Suppress counts from 1 to `min_cell - 1` (see [suppress_small_cells()]).
+#' @param min_cell Suppress counts from 1 to `min_cell - 1` (see
+#'   [suppress_small_cells()]).
 #' @param include_person_rows Return one row per reference patient with its reason.
 #' @return A list with `gaps` (`reason`, `detail`, `n`, `pct`, `suppressed`), `n_reference` and `persons` (or `NULL`).
 #' @export
@@ -157,20 +159,26 @@ explain_cohort_gaps <- function(con, reference, definition = NULL, cohort = NULL
 
 #' Compare a reference patient list with a cohort built here and explain the patients we miss
 #'
-#' Returns the patient-level overlap (`counts`: `n_reference`, `n_mapped_to_cdm`, `n_cohort`, `both`, `reference_only`, `cohort_only`,
-#' `jaccard`), the reasons for the missing patients (`gaps`, see [explain_cohort_gaps()]), and, when `index_date_col` names a date in the
-#' reference, how many matched patients have the same index date and how far apart the others are (`dates`; the nearest
-#' `cohort_start_date` is used when the cohort has several). Counts only unless `include_person_rows = TRUE`.
+#' Returns the patient-level overlap (`counts`: `n_reference`, `n_mapped_to_cdm`, `n_cohort`,
+#' `both`, `reference_only`, `cohort_only`, `jaccard`), the reasons for the missing patients
+#' (`gaps`, see [explain_cohort_gaps()]), and, when `index_date_col` names a date in the
+#' reference, how many matched patients have the same index date and how far apart the others are
+#' (`dates`; the nearest `cohort_start_date` is used when the cohort has several). Counts only
+#' unless `include_person_rows = TRUE`.
 #'
 #' @inheritParams explain_cohort_gaps
 #' @param index_date_col Optional name of a date column in `reference`.
 #' @return A list with `counts`, `gaps`, `dates` (or `NULL`) and `persons` (or `NULL`).
 #' @examples
 #' \dontrun{
-#' # a legacy extraction's patient list (one identifier per row, optionally its index date) against a Circe definition
+#' # a legacy extraction's patient list (one identifier per row, optionally its index date)
+#' # against a Circe definition
 #' con <- DBI::dbConnect(duckdb::duckdb(), "cdm.duckdb", read_only = TRUE)
-#' out <- reconcile_cohort(con, "legacy_patients.csv", definition = file.path(cohort_definitions_dir(), "target_cohort.circe.json"),
-#'                         id_col = "patient_id", index_date_col = "admit_date", min_cell = 11)
+#' out <- reconcile_cohort(
+#'   con, "legacy_patients.csv",
+#'   definition = file.path(cohort_definitions_dir(), "target_cohort.circe.json"),
+#'   id_col = "patient_id", index_date_col = "admit_date", min_cell = 11
+#' )
 #' out$counts   # both, reference_only, cohort_only, jaccard
 #' out$gaps     # why the reference patients we miss are missing, as counts by step
 #' out$dates    # how many matched patients share the index date
