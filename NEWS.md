@@ -12,6 +12,8 @@ In-stay procedure groups for the deep-model / champion track. No default, model,
   - Test E23: the package reproduces E20 on the real data. 285 groups are identical and 40 more have the same stays under another id, because the package's tie-break keeps the higher-level ancestor. Held-out AUROC is 0.724 for XGBoost and LightGBM, against 0.725 and 0.724 in E20, and both pass the gate. The near-duplicate check now runs as one sparse product, after taking about 3 minutes as a set loop.
 - **Several extra-feature tables.** `load_study_frame(extra_features=)` and the `--extra-features` option of `run_challenger.py` and `export_challenger.py` take several folders or parquets, for example the encounter fields and the procedure groups together. The new `challenger.load_extra_table()` reads a folder holding `encounter_fields.parquet` or `procedure_groups.parquet`.
 
+- **API freeze test.** The R exports (`NAMESPACE`, 460 names) and Python's `omop_etl.__all__` (463 names) are snapshotted in `tests/testthat/api/NAMESPACE-exports.txt` and `tests/api/omop_etl-all.txt`. `tests/testthat/test-api-freeze.R` (installed package) and `tests/test_api_freeze.py` (NAMESPACE text and `__all__`, no R needed) fail when a name is added or removed without updating the snapshot, and every name in `__all__` must exist. `python scripts/update_api_snapshot.py` rewrites the snapshots (`--check` reports only).
+
 # omopduckdb 0.48.0
 
 Encounter fields for the deep-model track, DQD concept-level checks, ATLAS via PostgreSQL, and fixes from the round-8 review of 0.47.0 (2026-12-08/09). No model, table or manuscript-text change: the shallow-models paper path is unchanged (the ETL's PCORnet date columns hold dates, which parse exactly as before).
