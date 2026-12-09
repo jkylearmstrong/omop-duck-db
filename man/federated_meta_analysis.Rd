@@ -14,7 +14,9 @@ federated_meta_analysis(
   query = NULL,
   model = "random",
   effect_type = "beta",
-  alpha = 0.05
+  alpha = 0.05,
+  manifests = NULL,
+  allow_mismatch = character()
 )
 }
 \arguments{
@@ -37,6 +39,12 @@ federated_meta_analysis(
 \item{effect_type}{Effect metric: \code{"beta"}, \code{"log_or"}, \code{"log_hr"}, or \code{"mean_diff"}.}
 
 \item{alpha}{Significance level for confidence intervals (default \code{0.05}).}
+
+\item{manifests}{Optional named list (anonymous site label -> manifest list or JSON path) of the runs that made the
+estimates. When given, the sites are checked with \code{\link[=check_pooling_compatibility]{check_pooling_compatibility()}} before pooling (package, DuckDB,
+vocabulary and CDM versions, run options); a difference is an error, and the report is kept as \verb{$compatibility}.}
+
+\item{allow_mismatch}{Checks whose differences are accepted (recorded in the report), or \code{"all"}.}
 }
 \value{
 An object of class \code{federated_meta_analysis} containing pooled estimates and statistics.

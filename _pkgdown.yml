@@ -258,6 +258,9 @@ reference:
   - run_manifest_add_step
   - write_run_manifest
   - verify_manifest
+  - run_provenance
+  - database_fingerprint
+  - check_pooling_compatibility
   - split_by_date
   - DEFAULT_SPLIT_DATE_COLUMNS
   - EXTRA_EXPORT_TARGETS

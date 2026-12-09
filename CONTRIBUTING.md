@@ -21,6 +21,8 @@ Several people (and AI sessions) often work from the same review report or issue
 - The public API is frozen: a test compares the R exports (`NAMESPACE`) and Python's `omop_etl.__all__` with snapshots in
   `tests/testthat/api/` and `tests/api/`. A deliberate addition or removal needs `python scripts/update_api_snapshot.py`
   and a `NEWS.md` line saying what changed.
+- Vignette code is checked against the package (`python scripts/check_vignette_code.py`, `--r` for the R blocks). Put
+  `<!-- ci: run -->` on the line before a block that needs no site data so CI runs it too.
 - Changes to shared SQL (`inst/sql/`) or the DDL must be checked in both languages.
 
 ## Releases

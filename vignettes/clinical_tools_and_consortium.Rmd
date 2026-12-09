@@ -246,7 +246,7 @@ cif = estimate_cif(surv_df, time_col="time_days", status_col="status")
 print(cif.summary())
 fig = plot_cif(cif)
 
-fg = fine_gray_estimator(surv_df, time_col="time_days", status_col="status", covar_cols=["age", "charlson_score"])
+fg = fine_gray_estimator(surv_df, time_col="time_days", status_col="status", group_col="high_charlson")
 print(fg.summary())
 ```
 
@@ -257,6 +257,6 @@ cif <- estimate_cif(surv_df, time_col = "time_days", status_col = "status")
 summary(cif)
 plot_cif(cif)
 
-fg <- fine_gray_estimator(surv_df, time_col = "time_days", status_col = "status", covar_cols = c("age", "charlson_score"))
+fg <- fine_gray_estimator(surv_df, time_col = "time_days", status_col = "status", group_col = "high_charlson")
 summary(fg)
 ```

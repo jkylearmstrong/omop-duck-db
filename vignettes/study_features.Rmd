@@ -151,11 +151,47 @@ says so). Nothing in the framework reads events after discharge.
 
 ## The same API in Python
 
-These examples are illustrative and are not run when the package is built.
+These examples are not run when the package is built; CI runs the first one (`scripts/check_vignette_code.py`) and checks the
+others' imports and argument names.
 
 `omop_etl.study_features` is the Python twin of the R API described above. Names map one to one
 (`add_feature` is `FeatureSet.add`, `compute_features` is `FeatureSet.compute`, `write_feature_set` is `FeatureSet.write`, ...), the
 manifest format is the same, and fitted state moves freely between the languages: fit in Python, apply in R, or the other way.
+
+### The synthetic example in Python
+
+The same six patients and reference tables as the R example above:
+
+<!-- ci: run -->
+```python
+import duckdb, pandas as pd
+from omop_etl import FeatureSet, build_schema, ruca_feature, sdi_feature, area_feature
+
+con = duckdb.connect()
+build_schema(con)
+zips = ["19104", "15213", "08101", "17821", "19104", "99999"]          # 99999 is in no reference table
+con.execute("CREATE TABLE person_address_history (person_id BIGINT, location_id BIGINT, zip5 VARCHAR, address_start DATE, "
+            "address_end DATE, preferred VARCHAR)")
+for i, z in enumerate(zips, 1):
+    con.execute("INSERT INTO person (person_id, gender_concept_id, year_of_birth, race_concept_id, ethnicity_concept_id) "
+                "VALUES (?, 8507, 1960, 0, 0)", [i])
+    con.execute("INSERT INTO visit_occurrence (visit_occurrence_id, person_id, visit_concept_id, visit_start_date, visit_end_date, "
+                "visit_type_concept_id) VALUES (?, ?, 9201, ?, ?, 0)", [i, i, f"2018-0{i}-10", f"2018-0{i}-14"])
+    con.execute("INSERT INTO person_address_history VALUES (?, ?, ?, DATE '2010-01-01', NULL, 'Y')", [i, i, z])
+
+ruca = pd.DataFrame({"ZIPCODE": ["19104", "15213", "08101", "17821"], "RUCA_CODE": ["1", "2.1", "4", "99"]})
+sdi = pd.DataFrame({"ZCTA5_FIPS": ["19104", "15213", "08101", "17821"], "SDI_score": [95, 40, 10, 70]})
+income = pd.DataFrame({"zcta": ["19104", "15213", "08101", "17821"], "median_income": [31000, 88000, 61000, 54000]})
+
+fs = (FeatureSet()
+      .add(ruca_feature(ruca))
+      .add(sdi_feature(sdi, cut_points=[20, 45, 65, 85]))
+      .add(area_feature("income", income, "median_income", transform="log1p")))
+wide = fs.compute(con)                               # every inpatient visit when no stays are given
+assert len(wide) == 6 and wide.loc[wide.stay_id == 6, "income_missing"].item() == 1
+concepts = fs.write(con, wide)
+print(fs.feature_extraction_r(concepts))
+```
 
 ### Build, compute, write
 
