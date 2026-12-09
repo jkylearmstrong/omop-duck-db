@@ -1,0 +1,11 @@
+{
+  "package": "DataQualityDashboard",
+  "version": "2.9.1",
+  "tag": "v2.9.1",
+  "upstream_path": "inst/csv/OMOP_CDMv5.4_Concept_Level.csv",
+  "url": "https://raw.githubusercontent.com/OHDSI/DataQualityDashboard/v2.9.1/inst/csv/OMOP_CDMv5.4_Concept_Level.csv",
+  "file": "OMOP_CDMv5.4_Concept_Level.csv",
+  "sha256": "cd663cd1c631505f4609cec93ba44c4932291f1bf2fcb259f866f52549ec9185",
+  "license": "Apache-2.0",
+  "retrieved": "2026-12-09"
+}

@@ -1,3 +1,7 @@
+# omopduckdb (development version)
+
+- **DQD concept-level checks.** `run_dqd_catalog()` (R and Python) now runs DataQualityDashboard's three concept-level checks, `plausibleGender`, `plausibleGenderUseDescendants` and `plausibleUnitConceptIds`: 472 checks (287 / 4 / 181) with DQD's per-concept thresholds and the same SQL semantics as DQD 2.9.1. Their parameters are curated knowledge, not derivable from the vocabulary, so DQD's own `OMOP_CDMv5.4_Concept_Level.csv` (2.9.1, Apache-2.0) is bundled unchanged in `inst/extdata/dqd` with its SHA-256, provenance and licence; `scripts/refresh_dqd_concept_level.py --tag <tag>` checks or replaces it. Results carry `check_level = "CONCEPT"`, `concept_id` and `concept_name`; a concept with no rows is `NOT_APPLICABLE`. New arguments `concept_level` (default on), `concept_threshold_pct` and `concept_level_file`; new `dqd_concept_level_table()`. Checked against the official DQD 2.9.1 on a planted fixture by the new CI job `dqd-official.yml`, which fails on any difference in violated rows or denominators. Only the catalog changes: no study, model, table or manuscript output.
+
 # omopduckdb 0.47.0
 
 Minor release (2026-12-08) that collects the work merged since 0.46.1: champion v2 as a blend bundle (opt-in), DeepPLP from the main images, exact DeepPLP visit ids and README guide links. No default, model, table or manuscript-text change: the shallow-models paper path is unchanged. Run C470 reruns that manuscript from the real data on DuckDB 2.x with this release.
