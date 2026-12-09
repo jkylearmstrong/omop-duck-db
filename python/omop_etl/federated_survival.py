@@ -14,7 +14,6 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
-from scipy import stats
 
 __all__ = [
     "consortium_survival_meta_analysis",
@@ -82,6 +81,7 @@ class FederatedSurvivalResult:
 
 def _pool_dl(site_df: pd.DataFrame) -> tuple[float, tuple[float, float], float, float, float, float, float, float, float]:
     """DerSimonian-Laird random-effects pooling."""
+    from scipy import stats  # lazy: scipy is optional ([ml] extra)
     betas = site_df["log_hr"].values.astype(float)
     ses = site_df["se"].values.astype(float)
     w_fe = 1.0 / np.maximum(ses**2, 1e-6)

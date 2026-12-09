@@ -97,6 +97,7 @@ def test_python_and_r_agree(tmp_path):
     con.close()
     con = duckdb.connect(str(py_dir / "dqd.duckdb"))
     res = run_dqd_catalog(con, today=dq.TODAY)
+    out["dqd_fingerprint"] = res["Metadata"]["database_fingerprint"]
     out["dqd"] = [{"name": r["check_name"], "table": r["cdm_table_name"], "field": r["cdm_field_name"] or "", "violated": r["num_violated_rows"],
                    "denominator": r["num_denominator_rows"], "status": r["execution_status"]} for r in res["CheckResults"]]
     con.close()
@@ -144,6 +145,7 @@ def test_python_and_r_agree(tmp_path):
     for k in py_dqd:
         a, b = py_dqd[k], r_dqd[k]
         assert (a["violated"], a["denominator"], a["status"]) == (b["violated"], b["denominator"], b["status"]), k
+    assert out["dqd_fingerprint"] == rr["dqd_fingerprint"]  # the same database has the same identity in both languages
     assert {k: (float(v) if isinstance(v, float) else v) for k, v in out["reconcile_counts"].items()} == {k: v for k, v in rr["reconcile_counts"].items()}
     assert out["reconcile_gaps"] == (rr["reconcile_gaps"] if isinstance(rr["reconcile_gaps"], list) else [rr["reconcile_gaps"]])
     assert out["concept_ids"] == rr["concept_ids"]

@@ -24,6 +24,7 @@ checks that need per-concept reference data (``plausibleGender``, ``plausibleUni
 from __future__ import annotations
 
 import datetime
+import hashlib
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -34,7 +35,7 @@ from omop_etl.export_targets import load_cdm_schema
 from omop_etl.jsonio import strict_dumps
 from omop_etl._duckdb_compat import fetchone
 
-__all__ = ["run_dqd_catalog", "run_dqd_full", "DQD_CATALOG_CHECKS"]
+__all__ = ["run_dqd_catalog", "run_dqd_full", "dqd_provenance", "DQD_CATALOG_CHECKS"]
 
 # check names that exist in the official DataQualityDashboard (checked against v2.x for CDM 5.4); the other catalog checks
 # (plausibleFutureDate, visitPersonMatch) are extensions of this package and are labelled so in ``check_origin``
@@ -276,14 +277,45 @@ def run_dqd_catalog(con: duckdb.DuckDBPyConnection, output_json: str | Path | No
             v = fetchone(con.execute(f"SELECT count(*) FROM {_q(tbl)} WHERE CAST({_q(d)} AS DATE) > DATE '{today.isoformat()}'"))[0]
             add("plausibleFutureDate", tbl, d, f"{tbl}.{d} is not after {today.isoformat()}.", v, nn, threshold_pct)
 
-    return _package(results, cdm_version, output_json)
+    return _package(results, cdm_version, output_json, dqd_provenance(con))
 
 
-def _package(results: list[dict[str, Any]], cdm_version: str, output_json: str | Path | None) -> dict[str, Any]:
+def dqd_provenance(con: duckdb.DuckDBPyConnection) -> dict[str, Any]:
+    """Provenance stamped into a DQD result's ``Metadata``: the package and DuckDB versions, and an identity of the
+    database checked.
+
+    ``database_fingerprint`` is a SHA-256 over every table of the connection's current schema, its columns and types,
+    and its row count, so two runs on the same CDM give the same value and a reloaded or changed CDM gives another.
+    It does not read the file's bytes (cheap on a large CDM) and it holds no path, file name or count: a path can name
+    a site, and the JSON is meant to be shareable. ``vocabulary_version`` is copied from ``cdm_source`` when present.
+    """
+    from omop_etl import __version__ as pkg_version
+
+    cols = con.execute("SELECT lower(table_name), lower(column_name), upper(data_type) FROM information_schema.columns "
+                       "WHERE table_catalog = current_database() AND table_schema = current_schema() "
+                       "ORDER BY 1, ordinal_position").fetchall()
+    tables: dict[str, list[str]] = {}
+    for t, c, d in cols:
+        tables.setdefault(t, []).append(f"{c}:{d}")
+    h = hashlib.sha256()
+    for t in sorted(tables):
+        n = fetchone(con.execute(f"SELECT count(*) FROM {_q(t)}"))[0]
+        h.update(f"{t}|{','.join(tables[t])}|{int(n)}\n".encode("utf-8"))
+    vocab = None
+    if "cdm_source" in tables and any(c.startswith("vocabulary_version:") for c in tables["cdm_source"]):
+        row = fetchone(con.execute("SELECT max(vocabulary_version) FROM cdm_source"))
+        vocab = row[0] if row else None
+    return {"package": "omop-duck-db", "package_version": pkg_version, "duckdb_version": duckdb.__version__,
+            "database_fingerprint": "sha256:" + h.hexdigest(), "database_tables": len(tables), "vocabulary_version": vocab}
+
+
+def _package(results: list[dict[str, Any]], cdm_version: str, output_json: str | Path | None,
+             provenance: dict[str, Any] | None = None) -> dict[str, Any]:
     applicable = [r for r in results if r["execution_status"] != "NOT_APPLICABLE"]
     failed = sum(1 for r in applicable if r["failed"])
     out = {"Metadata": {"cdm_version": cdm_version, "dqa_tool": "omop-duck-db native DQD catalog",
-                        "execution_timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()},
+                        "execution_timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                        **(provenance or {})},
            "Overview": {"count_total": len(results), "count_not_applicable": len(results) - len(applicable),
                         "count_passed": len(applicable) - failed, "count_failed": failed,
                         "percent_passed": round(100.0 * (len(applicable) - failed) / len(applicable), 2) if applicable else 100.0},
@@ -299,4 +331,5 @@ def run_dqd_full(con: duckdb.DuckDBPyConnection, output_json: str | Path | None 
     """``run_dqd`` (the hand-written checks) plus ``run_dqd_catalog`` in one DQD-shaped result."""
     base = run_dqd(con)
     cat = run_dqd_catalog(con, **catalog_kwargs)
-    return _package(base["CheckResults"] + cat["CheckResults"], catalog_kwargs.get("cdm_version", "5.4"), output_json)
+    prov = {k: v for k, v in cat["Metadata"].items() if k not in ("cdm_version", "dqa_tool", "execution_timestamp")}
+    return _package(base["CheckResults"] + cat["CheckResults"], catalog_kwargs.get("cdm_version", "5.4"), output_json, prov)

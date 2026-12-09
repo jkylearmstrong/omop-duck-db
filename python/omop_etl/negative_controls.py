@@ -14,7 +14,6 @@ from typing import Any, Sequence
 import duckdb
 import numpy as np
 import pandas as pd
-from scipy import stats
 
 __all__ = [
     "generate_negative_controls",
@@ -213,6 +212,7 @@ def calibrate_estimates(
     Returns:
         EmpiricalCalibrationResult: Empirical null parameters, calibrated effect, CI, and p-value.
     """
+    from scipy import stats  # lazy: scipy is optional ([ml] extra)
     if isinstance(null_estimates, pd.DataFrame):
         df = null_estimates.copy()
         # Find effect column

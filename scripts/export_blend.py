@@ -41,7 +41,12 @@ SEQ_DEFAULTS = dict(hidden=[256, 128], dropout=0.2, epochs=40, batch_size=256, l
 SEQ_KEYS = set(SEQ_DEFAULTS)
 
 
-def _logit(p: float) -> float:
+def _logit(p: float, what: str = "outcome rate") -> float:
+    """log(p / (1 - p)); refuses a rate of 0 or 1 (a degenerate cohort), which would give an infinite Platt intercept."""
+    p = float(p)
+    if not 0.0 < p < 1.0:
+        raise SystemExit(f"the {what} is {p!r}: it must be strictly between 0 and 1 to calibrate the sequence scorer "
+                         "(a cohort with no events, or only events, cannot be calibrated).")
     return float(np.log(p / (1.0 - p)))
 
 
@@ -98,6 +103,7 @@ def main(argv=None) -> int:
     X, y = prepare_model_matrix(df)
     yv = y.to_numpy().astype(int)
     tr, te = temporal_split_rows(df, a.cutoff)
+    _logit(float(yv[tr].mean()) if len(tr) else float("nan"), "pre-cutoff training rate")  # fail fast, before any training
     tokens, missing = align_stay_tokens(df, load_stay_tokens(a.tokens))
     vocab = Path(a.tokens) / "intra_stay_vocabulary.json"
     token_shape = [int(tokens.shape[1]), int(tokens.shape[2])]
@@ -188,7 +194,7 @@ def main(argv=None) -> int:
                                   name="seq", row_ids=True)
     ytr = yv[tr]
     rate, rate_bal = float(ytr.mean()), float(ytr[balanced_training_indices(ytr, random_state=42)].mean())
-    seq_cal = {"method": "platt", "slope": 1.0, "intercept": _logit(rate) - _logit(rate_bal)}
+    seq_cal = {"method": "platt", "slope": 1.0, "intercept": _logit(rate, "pre-cutoff training rate") - _logit(rate_bal, "balanced training rate")}
     impute = [f["impute"] for f in champ_pre.feature_spec["features"]]
     pre_dir = out / f"pre_{a.cutoff}"
     scorer = export_seq_scorer(caps, out / "_seq_pre.ts", n_features=X.shape[1], impute=impute)
@@ -235,7 +241,7 @@ def main(argv=None) -> int:
         caps_full: list = []
         raw = seq_fp(caps_full)(A[keep], yv[keep], A[:n_check])
         rate_f, rate_bal_f = float(yv.mean()), float(yv[keep].mean())
-        cal_f = {"method": "platt", "slope": 1.0, "intercept": _logit(rate_f) - _logit(rate_bal_f)}
+        cal_f = {"method": "platt", "slope": 1.0, "intercept": _logit(rate_f, "full-data rate") - _logit(rate_bal_f, "balanced full-data rate")}
         full_dir = out / "full"
         scorer = export_seq_scorer(caps_full, out / "_seq_full.ts", n_features=X.shape[1],
                                    impute=[f["impute"] for f in champ_full.feature_spec["features"]])

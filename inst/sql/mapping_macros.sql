@@ -124,6 +124,19 @@ CREATE OR REPLACE MACRO parse_omop_datetime(date_col, time_col) AS (
         TRY_STRPTIME(date_col || ' ' || normalize_time_str(time_col), '%m/%d/%Y %H:%M'),
         TRY_STRPTIME(date_col || ' ' || normalize_time_str(time_col), '%d%b%Y %I:%M:%S %p'),
         TRY_STRPTIME(date_col || ' ' || normalize_time_str(time_col), '%d%b%Y %I:%M %p'),
+        -- date_col already carries the time (single-column datetime, e.g. '2020-03-01 4:15 PM' with a NULL
+        -- time_col): every attempt above saw it with ' 00:00:00' appended and failed, so parse it on its
+        -- own before the date-only fallback, which would drop the time to midnight. Only strings holding
+        -- a time reach these formats, so no date-only value changes.
+        TRY_STRPTIME(trim(CAST(date_col AS VARCHAR)), [
+            '%Y-%m-%d %I:%M:%S %p', '%Y-%m-%d %I:%M %p', '%Y-%m-%d %I:%M%p',
+            '%m/%d/%Y %I:%M:%S %p', '%m/%d/%Y %I:%M %p', '%m/%d/%Y %I:%M%p',
+            '%d%b%Y %I:%M:%S %p', '%d%b%Y %I:%M %p', '%d%b%Y %I:%M%p',
+            '%d-%b-%Y %I:%M:%S %p', '%d-%b-%Y %I:%M %p',
+            '%Y-%m-%dT%H:%M:%S', '%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M',
+            '%m/%d/%Y %H:%M:%S', '%m/%d/%Y %H:%M',
+            '%d%b%Y %H:%M:%S', '%d%b%Y %H:%M', '%d-%b-%Y %H:%M:%S', '%d-%b-%Y %H:%M'
+        ]),
         TRY_CAST(parse_omop_date(date_col) AS TIMESTAMP)
     )
 );

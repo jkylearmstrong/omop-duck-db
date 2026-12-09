@@ -370,7 +370,7 @@ from omop_etl.bundle_concepts import stamp_feature_spec_concepts, validate_bundl
 from omop_etl.cohort_reconcile import explain_cohort_gaps, reconcile_cohort, suppress_small_cells
 from omop_etl.custom_covariates import (check_custom_concepts, custom_concept_registry, export_custom_concept_registry,
                                         register_custom_concepts, write_custom_covariates, write_custom_features)
-from omop_etl.dqd_catalog import run_dqd_catalog, run_dqd_full
+from omop_etl.dqd_catalog import dqd_provenance, run_dqd_catalog, run_dqd_full
 from omop_etl.bigquery_sync import read_bigquery_table, sync_vocabulary_from_bigquery
 from omop_etl.federated_learning import FederatedFitResult, FederatedNode, federated_cox, federated_logistic_regression
 from omop_etl.federated_survival import (
@@ -759,6 +759,7 @@ __all__ = [
     "write_custom_features",
     "register_custom_concepts",
     "run_dqd_catalog",
+    "dqd_provenance",
     "run_dqd_full",
     "read_bigquery_table",
     "sync_vocabulary_from_bigquery",

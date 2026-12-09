@@ -11,5 +11,7 @@ DEFAULT_DATETIME_FORMATS
 }
 \description{
 The formats seen in PCORnet feeds come first (\verb{\%d\%b\%Y \%H:\%M}, \verb{\%Y-\%m-\%d \%H:\%M:\%S}, \verb{\%m/\%d/\%Y \%H:\%M}),
-followed by seconds / minute-less and date-only variants.
+followed by seconds / minute-less variants, 12-hour (AM/PM) single-column shapes (\verb{2020-03-01 4:15 PM},
+\verb{03/01/2020 4:15:09 PM}, \verb{05JAN2020 4:15PM}) and date-only variants. A 12-hour string never matches a \verb{\%H}
+format and a 24-hour string never matches a \verb{\%p} one, so the 12-hour block changes no value that parsed before.
 }

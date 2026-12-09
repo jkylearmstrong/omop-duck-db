@@ -83,6 +83,8 @@ jobs:
       RENV_CONFIG_AUTOLOADER_ENABLED: false
       # DuckDB 2.x needs Python >= 3.11, so on 3.10 pip installs the newest 1.x: this matrix tests both lines.
       OMOP_EXPECT_DUCKDB: ${{ matrix.python-version == '3.10' && '1' || '2' }}
+      # a missing [dev] dependency fails here instead of being skipped (tests/conftest.py)
+      OMOP_REQUIRE_TEST_DEPS: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -131,6 +133,7 @@ jobs:
       - name: Run pytest (parity test should skip, not fail)
         env:
           OMOP_EXPECT_DUCKDB: "2"
+          OMOP_REQUIRE_TEST_DEPS: "1"
         run: pytest tests/ -v
 
   schema-keys-numeric:
@@ -239,4 +242,6 @@ jobs:
           python -c "import duckdb; print('duckdb', duckdb.__version__); assert duckdb.__version__ == '1.5.6'"
 
       - name: Run pytest on duckdb 1.5.6
+        env:
+          OMOP_REQUIRE_TEST_DEPS: "1"
         run: pytest tests/ -v

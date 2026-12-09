@@ -12,6 +12,11 @@ Several people (and AI sessions) often work from the same review report or issue
 ## Before you open a PR
 
 - Run both suites: Python `PYTHONPATH=python python -m pytest tests -q`, R `devtools::test()`.
+- The full Python suite needs the `[dev]` extra: `pip install -e ".[dev]"` (scikit-learn, scipy, tabulate, openpyxl,
+  python-docx, matplotlib, statsmodels, shap, ...). The deep-model and bundle tests also use `torch` and `xgboost`
+  (`[deep]`, `[bundle]`) and skip without them. In a smaller install, pytest's header lists what is missing and a test
+  that fails only for a missing optional library is reported as skipped with the install hint. Set
+  `OMOP_REQUIRE_TEST_DEPS=1` (CI does) to make a missing dependency fail instead.
 - Add a `NEWS.md` entry; flag breaking changes as **Breaking**.
 - Changes to shared SQL (`inst/sql/`) or the DDL must be checked in both languages.
 
