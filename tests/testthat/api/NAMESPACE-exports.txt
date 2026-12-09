@@ -116,6 +116,7 @@ check_feature_set
 check_id_precision
 check_key_collisions
 check_observation_period_ends
+check_pooling_compatibility
 check_run_privacy
 check_source
 check_unit_sanity
@@ -175,6 +176,7 @@ create_federated_consortium
 custom_concept_registry
 custom_covariate_settings
 custom_feature
+database_fingerprint
 decision_curve_analysis
 define_study_cohort
 derive_geography_features
@@ -399,6 +401,7 @@ run_duckdb_demo
 run_manifest
 run_manifest_add_input
 run_manifest_add_step
+run_provenance
 run_study_grid
 sanitize_measurements
 sanitize_sql_path

@@ -39,7 +39,7 @@ table1 = build_table1(pool_table1_summaries({"a": summarize_table1_site(df_a, **
 
 # Aggregate-only site package (refuses identifier/date columns, suppresses small cells, hashes every file) and its pooling
 export_site_summary("out/site_a", "site_a", attrition=att, table1_summary=summarize_table1_site(df_a, **kw), parity=audit, con=con)
-pooled = pool_site_packages({"a": "out/site_a", "b": "out/site_b"})      # verifies each manifest first
+pooled = pool_site_packages({"a": "out/site_a", "b": "out/site_b"})      # verifies each manifest and the sites' versions first
 
 # After an ETL: how much of the source vocabulary reached a standard concept
 mapping_coverage_report(con)["summary"]
@@ -59,7 +59,12 @@ audit_matrix_parity(legacy_df, omop_df, "person_id")$ledger
   3025315 (weight) and 3038553 (BMI) even when the vocabulary tables are not loaded yet, derives BMI where only height
   and weight were recorded (`derive_bmi=True`) and can drop implausible readings (`plausible_ranges=True`); it returns the row counts.
 - `RunManifest(..., con=con, outputs=[...])` records the vocabulary release the run used and the SHA-256 of the files it wrote;
-  `verify_manifest()` checks both.
+  `verify_manifest()` checks both. With `con=` it also stamps `provenance` (`run_provenance()`: package, DuckDB and vocabulary
+  versions and a database fingerprint; R: `run_manifest(con = con)`).
+- **Version check before pooling.** `check_pooling_compatibility({"Site A": manifest_a, "Site B": manifest_b})` (R and Python)
+  refuses to pool outputs made with another package version, DuckDB line, vocabulary release or set of run `options`
+  (`export_site_summary(options=...)`); `pool_site_packages()` and `run_study()` run it before pooling. Name a check in
+  `allow_mismatch=` (`--allow-data-gaps pooling_compatibility` for a study run) to pool anyway; the difference is recorded.
 - `run_bigquery_demo()` (Python and R) is the entry point of the CMS SynPUF smoke test (`vignettes/bigquery_synthetic_demo.Rmd`).
 - The Achilles-style checks (missingness, plausibility, orphaned foreign keys) are `run_dqd()`; `sanitize_measurements()` screens implausible values.
 

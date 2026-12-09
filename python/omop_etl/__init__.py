@@ -425,7 +425,9 @@ from omop_etl.monitoring import (  # noqa: E402
     update_monitoring_log,
 )
 from omop_etl.risk_tiers import fit_capacity_thresholds, map_risk_tiers, tier_load  # noqa: E402
-from omop_etl.run_manifest import RunManifest, verify_manifest, vocabulary_info  # noqa: E402
+from omop_etl.run_manifest import (  # noqa: E402
+    PoolingCompatibilityError, RunManifest, check_pooling_compatibility, database_fingerprint, run_provenance, verify_manifest,
+    vocabulary_info)
 from omop_etl.disclosure import (  # noqa: E402
     DEFAULT_MIN_CELL, DisclosureError, assert_disclosure_safe, check_disclosure, format_count, small_cell_mask,
     suppress_attrition_table, suppress_small_counts,
@@ -452,7 +454,7 @@ __all__ = [
     "from_sql", "import_omop", "validate_feature_frame", "load_model_bundle", "score_cohort", "RunManifest",
     "score_encounter", "score_fhir_bundle", "resolve_codes", "resolve_fhir_codes", "VOCABULARY_BY_SYSTEM", "LOINC_TO_FEATURE", "REFERENCE_MEDIANS", "write_drift_report", "check_unit_sanity", "harmonize_contract_units", "calibration_summary", "monitor_scores", "population_stability_index", "update_monitoring_log",
     "fit_capacity_thresholds", "map_risk_tiers", "tier_load",
-    "verify_manifest", "check_source", "aggregate_telemetry", "site_telemetry", "split_by_date",
+    "verify_manifest", "run_provenance", "database_fingerprint", "check_pooling_compatibility", "PoolingCompatibilityError", "check_source", "aggregate_telemetry", "site_telemetry", "split_by_date",
     "extract_velocity_features",
     "DEFAULT_PHYSIOLOGIC_BOUNDS", "POPULATION_PHYSIOLOGIC_BOUNDS", "filter_bounds",
     "harmonize_measurement_units", "harmonize_anthropometrics", "MedicationExtractor",
