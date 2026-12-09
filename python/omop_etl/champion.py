@@ -156,7 +156,10 @@ def export_study_bundle(df: pd.DataFrame, out_dir: str | Path, *, model: str = "
     tmp = out / "_component.json"
     booster = est.get_booster()
     (booster[: best_iteration + 1] if best_iteration is not None else booster).save_model(str(tmp))
-    spec = {"features": [{"name": str(c), "dtype": _dtype(X[c]), "impute": float(v)} for c, v in zip(X.columns, imp.statistics_)]}
+    miss = Xtr.isna().mean()  # training missing share per feature: score_cohort refuses a column that arrives empty though it was mostly filled
+    extra_set = set(extra or ())
+    spec = {"features": [{"name": str(c), "dtype": _dtype(X[c]), "impute": float(v), "missing_share": round(float(miss[c]), 6),
+                          **({"source": "extra"} if c in extra_set else {})} for c, v in zip(X.columns, imp.statistics_)]}
     write_model_bundle(out, name=name, version=str(version), feature_spec=spec,
                        components=[{"name": f"{model}: {config}", "kind": "xgboost_json", "file": str(tmp), "filename": "gbdt_xgb.json"}],
                        calibration=cal, risk_tiers=tiers, license="UNLICENSED (private: fitted on patient data)",

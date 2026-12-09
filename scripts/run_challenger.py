@@ -157,7 +157,11 @@ def main(argv=None) -> int:
     extra_cols = list(df.attrs.get("extra_columns", []))
     if extra_cols:
         print(f"extra features joined (deep-model / champion track, not the paper): {len(extra_cols)} columns from {len(a.extra_features)} table(s)")
-    _, te = temporal_split_rows(df, a.cutoff)
+    tr, te = temporal_split_rows(df, a.cutoff)
+    from omop_etl.study_report import prepare_model_matrix
+
+    Xd, _ = prepare_model_matrix(df)
+    drift_frames = (Xd.iloc[tr], Xd.iloc[te])  # 0.49.0: feature drift, pre-cutoff vs held-out (reported in every gate, not blocking)
     crit = {**(json.loads(Path(a.criteria).read_text(encoding="utf-8")) if a.criteria else {}), "n_boot": a.n_boot}
     dev = device_report()
     print(f"omop-duck-db {__version__}; torch {dev['torch']}; device {dev['checked_device']}; N={len(df):,}; held out {100 * len(te) / len(df):.0f}%")
@@ -185,7 +189,7 @@ def main(argv=None) -> int:
         sc.to_parquet(out / f"{name}_heldout_scores.parquet")  # row-level: private
         sub = _subgroups(df, te, a.subgroup_col)
         gate = R.check_promotion(sc["y"], sc["p_champion"], p_new, sites=sc["site_anon"] if "site_anon" in sc else None,
-                                 subgroups=sub or None, criteria=crit)
+                                 subgroups=sub or None, criteria=crit, feature_frames=drift_frames)
         checks = gate["checks"]
         report = {"package_version": __version__, "arch": name, "seeds": a.seeds, "epochs": a.epochs, "provenance": prov, "heldout": rep,
                   "gate_passed": gate["passed"], "gate": checks.to_dict(orient="records"), "criteria": gate["criteria"],
