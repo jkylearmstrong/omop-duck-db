@@ -18,6 +18,9 @@ Several people (and AI sessions) often work from the same review report or issue
   that fails only for a missing optional library is reported as skipped with the install hint. Set
   `OMOP_REQUIRE_TEST_DEPS=1` (CI does) to make a missing dependency fail instead.
 - Add a `NEWS.md` entry; flag breaking changes as **Breaking**.
+- The public API is frozen: a test compares the R exports (`NAMESPACE`) and Python's `omop_etl.__all__` with snapshots in
+  `tests/testthat/api/` and `tests/api/`. A deliberate addition or removal needs `python scripts/update_api_snapshot.py`
+  and a `NEWS.md` line saying what changed.
 - Changes to shared SQL (`inst/sql/`) or the DDL must be checked in both languages.
 
 ## Releases

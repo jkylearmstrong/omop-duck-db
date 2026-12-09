@@ -83,7 +83,9 @@ ARG PYTHON_VERSION
 ARG R_VERSION
 ARG WITH_DEEPPLP
 
-LABEL org.opencontainers.image.title="omopduckdb"
+LABEL org.opencontainers.image.title="omopduckdb" \
+      org.opencontainers.image.description="Build and populate an OMOP CDM v5.4 database in DuckDB: R and Python ETL, Athena vocabulary loading, cohorts and OHDSI data-quality checks." \
+      org.opencontainers.image.licenses="GPL-3.0-only OR MIT"
 
 # Create non-root user (skip if already exists)
 RUN id -u ruser >/dev/null 2>&1 || useradd -m -u 1000 ruser
