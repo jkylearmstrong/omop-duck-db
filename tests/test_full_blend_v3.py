@@ -109,3 +109,33 @@ def test_export_full_blend_script_builds_judges_and_registers(cohort, tmp_path, 
     reg = tmp_path / "registry"
     R.register(reg, out / "full", model_id="v3-test", by="test", evaluation=out / "v3_evidence.json")
     assert R.verify(reg)["ok"].all()
+
+
+def test_component_exporters_refuse_what_does_not_fit(cohort, tmp_path):
+    X, y = sr.prepare_model_matrix(cohort)
+    A, yv = X.to_numpy("float64"), y.to_numpy().astype(int)
+    caps: list = []
+    dm.make_mlp_fit_predict(arch="tabm", k=2, hidden=(8,), epochs=1, batch_size=256, device="cpu", capture=caps)(A[:400], yv[:400], A[400:])
+    with pytest.raises(bb.BlendBundleError, match="no captured"):
+        bb.export_tabm_scorer([], tmp_path / "a.ts", n_features=A.shape[1])
+    with pytest.raises(bb.BlendBundleError, match="fitted on"):
+        bb.export_tabm_scorer(caps, tmp_path / "a.ts", n_features=A.shape[1] + 1)
+    bad = [{**caps[0], "keep": np.r_[caps[0]["keep"][:-1], not caps[0]["keep"][-1]] if caps[0]["keep"].all() else ~caps[0]["keep"]}]
+    with pytest.raises(bb.BlendBundleError, match="inputs"):
+        bb.export_tabm_scorer(bad, tmp_path / "a.ts", n_features=A.shape[1])
+    path = bb.export_tabm_scorer(caps, tmp_path / "a.ts", n_features=A.shape[1])
+    with pytest.raises(Exception, match="dense features"):
+        torch.jit.load(str(path))(torch.as_tensor(A[:3, :-1]))
+    with pytest.raises(bb.BlendBundleError, match="kind='xgboost'"):
+        bb.export_xgboost_components([{"kind": "lightgbm"}], tmp_path / "x")
+    spec = {"features": [{"name": c, "impute": 0.0} for c in X.columns]}
+    with pytest.raises(bb.BlendBundleError, match="no components"):
+        bb.compose_components_bundle(tmp_path / "b", [], spec)
+    with pytest.raises(bb.BlendBundleError, match="kind must be"):
+        bb.compose_components_bundle(tmp_path / "b", [{"name": "x", "kind": "onnx", "file": str(path), "filename": "x.onnx", "weight": 1}], spec)
+    with pytest.raises(bb.BlendBundleError, match="weight must be positive"):
+        bb.compose_components_bundle(tmp_path / "b", [{"name": "x", "kind": "torchscript", "file": str(path), "filename": "x.ts", "weight": 0}], spec)
+    b = bb.compose_components_bundle(tmp_path / "b", [{"name": "t", "kind": "torchscript", "file": str(path), "filename": "tabm.ts", "weight": 1}], spec)
+    loaded = mb.load_model_bundle(b)
+    assert loaded.feature_spec["missing"] == "native" and not loaded.needs_tokens
+    assert np.isfinite(loaded.predict_proba(A[:20])).all()          # NaN pass through to the network, which fills its own medians
