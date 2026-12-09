@@ -310,21 +310,25 @@ def extract_encounter_fields(con, stays: pd.DataFrame) -> pd.DataFrame:
                 JOIN payer_plan_period p ON p.person_id = v.person_id AND p.payer_plan_period_start_date = v.visit_start_date
                      AND p.payer_plan_period_end_date = v.visit_end_date
                 GROUP BY 1""").df().set_index("ord")
+            pay = pay.astype(object).where(pay.notna(), None)  # nullable integers (pd.NA) when a stay has only a secondary payer
             top = {}
-            if has_voc and len(pay) and (pay["pcid"] > 0).any():
-                ids = ", ".join(str(int(i)) for i in pay.loc[pay["pcid"] > 0, "pcid"].unique())
+            pcid = pd.to_numeric(pay["pcid"], errors="coerce").fillna(0).astype("int64")
+            if has_voc and len(pay) and (pcid > 0).any():
+                ids = ", ".join(str(int(i)) for i in pcid[pcid > 0].unique())
                 top = {int(d): str(a) for d, a in con.execute(f"""SELECT ca.descendant_concept_id, arg_max(c.concept_code, ca.max_levels_of_separation)
                     FROM concept_ancestor ca JOIN concept c ON c.concept_id = ca.ancestor_concept_id AND c.vocabulary_id = 'SOP'
                     WHERE ca.descendant_concept_id IN ({ids}) GROUP BY 1""").fetchall()}
-            grp = [SOP_TOP_LEVEL.get((top.get(int(c)) if c and c > 0 and int(c) in top else (str(code or "")))[:1]) for c, code in zip(pay["pcid"], pay["pcode"])]
+            grp = [SOP_TOP_LEVEL.get((top[int(c)] if c in top else (code.strip() if isinstance(code, str) else ""))[:1])
+                   for c, code in zip(pcid, pay["pcode"])]
             base.loc[pay.index, "payer_group"] = grp
-            base.loc[pay.index, "payer_secondary_any"] = pay["sec"].astype(float)
+            base.loc[pay.index, "payer_secondary_any"] = pd.to_numeric(pay["sec"], errors="coerce").fillna(0).astype(float)
 
         # DRG -> MDC and severity
         base["mdc"], base["drg_severity"], base["drg_missing"] = None, np.nan, 1.0
         if "cost" in have_t:
             drg = con.execute("""SELECT x.ord, max(k.drg_concept_id) AS cid, max(k.drg_source_value) AS code FROM _xs x
                 JOIN cost k ON k.cost_event_id = x.vid AND k.cost_domain_id = 'Visit' AND k.drg_source_value IS NOT NULL GROUP BY 1""").df().set_index("ord")
+            drg["cid"] = pd.to_numeric(drg["cid"], errors="coerce").astype("float64")
             base.loc[drg.index, "drg_missing"] = 0.0
             if has_voc and len(drg) and (drg["cid"].fillna(0) > 0).any():
                 ids = ", ".join(str(int(i)) for i in drg.loc[drg["cid"].fillna(0) > 0, "cid"].unique())

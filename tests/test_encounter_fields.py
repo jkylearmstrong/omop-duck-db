@@ -196,3 +196,24 @@ def test_overlay_widens_ids_for_64_bit_keys(tmp_path):
     raw = extract_encounter_fields(ov, pd.DataFrame({"visit_occurrence_id": [big_v]}))
     assert raw.loc[0, "payer_group"] == "medicare" and raw.loc[0, "drg_missing"] == 0.0
     ov.close()
+
+
+def test_nulls_from_real_site_tables_do_not_break_extraction(tmp_path):
+    """E10 (real data): pd.NA from nullable integer columns (payer without concept, secondary-only payer, DRG without concept, untimed visits)."""
+    _site_db(tmp_path / "omop_a.duckdb", with_vocab=False)
+    con = duckdb.connect(str(tmp_path / "omop_a.duckdb"))
+    con.execute("INSERT INTO payer_plan_period (payer_plan_period_id, person_id, payer_plan_period_start_date, payer_plan_period_end_date, "
+                "payer_concept_id, payer_source_value, plan_source_value) VALUES "
+                "(1, 1, DATE '2021-01-04', DATE '2021-01-07', NULL, '21', 'PCORnet PAYER_TYPE_PRIMARY'), "
+                "(2, 2, DATE '2021-02-06', DATE '2021-02-08', NULL, '5', 'PCORnet PAYER_TYPE_SECONDARY'), "
+                "(3, 3, DATE '2021-03-01', DATE '2021-03-02', NULL, NULL, 'PCORnet PAYER_TYPE_PRIMARY')")
+    con.execute("INSERT INTO cost (cost_id, cost_event_id, cost_domain_id, cost_type_concept_id, drg_concept_id, drg_source_value) VALUES "
+                "(1, 1, 'Visit', 32817, NULL, '291'), (2, 2, 'Visit', 32817, 2003, '470')")
+    raw = extract_encounter_fields(con, pd.DataFrame({"visit_occurrence_id": [1, 2, 3, 4]}))
+    con.close()
+    assert raw["payer_group"].tolist()[:3] == ["medicaid", None, None]  # secondary only: no primary group; no code: missing
+    assert raw["payer_secondary_any"].tolist() == [0.0, 1.0, 0.0, 0.0]
+    assert raw["drg_missing"].tolist() == [0.0, 0.0, 1.0, 1.0] and raw["mdc"].isna().all()  # no vocabulary: no MDC
+    assert raw["admit_hour"].isna().sum() == 3 and raw.loc[2, "admit_hour"] == 9
+    enc, _ = encode_encounter_fields(raw, min_share=0.0)
+    assert enc.select_dtypes(exclude="number").empty
