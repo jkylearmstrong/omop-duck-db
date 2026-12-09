@@ -292,8 +292,9 @@ def extract_encounter_fields(con, stays: pd.DataFrame) -> pd.DataFrame:
     ``payer_secondary_any``, ``mdc`` (Major Diagnostic Category code of the stay's MS-DRG, via the vocabulary), ``drg_severity``
     (2 "W MCC", 1 "W CC" / "W CC/MCC", 0 otherwise, from the DRG concept name; NaN without a DRG), ``drg_missing``,
     ``admit_source`` (PCORnet ADMITTING_SOURCE value; other values ``OTHER``) and ``specialty`` (the visit provider's specialty rolled up
-    to its top-level NUCC ancestor through ``concept_ancestor`` (a top-level code is its own); when ``concept_ancestor`` holds no row for it
-    the code's classification level, its first four characters + ``00000X``, is used).
+    to its top-level NUCC ancestor through ``concept_ancestor``, else by walking ``concept_relationship`` 'Is a' within NUCC; a code with no
+    parent is its own group; only when the vocabulary holds no NUCC hierarchy at all the code's classification level, its first four
+    characters + ``00000X``, is used).
     A raw time of exactly 00:00 counts as no time of day: one site writes it for every untimed stay, and as hour 0 it would be a false signal."""
     have_t = _tables(con)
     vcols = _cols(con, "visit_occurrence")
@@ -368,20 +369,15 @@ def extract_encounter_fields(con, stays: pd.DataFrame) -> pd.DataFrame:
         # provider specialty -> NUCC classification
         base["specialty"] = None
         if "provider" in have_t and has_voc and base["prov"].notna().any():
-            # top-level NUCC ancestor through concept_ancestor (E10: the classification-level code left 3 categories with >= 1% of stays
-            # and sent the rest to missing); the code's classification level only when the vocabulary holds no NUCC hierarchy
-            spec = con.execute("""SELECT x.ord, max(c.concept_code) AS code,
-                    (SELECT arg_max(coalesce(nullif(a.concept_code, ''), CAST(a.concept_id AS VARCHAR)), ca.max_levels_of_separation)
-                     FROM concept_ancestor ca JOIN concept a ON a.concept_id = ca.ancestor_concept_id AND a.vocabulary_id = 'NUCC'
-                     WHERE ca.descendant_concept_id = max(c.concept_id)) AS top
+            spec = con.execute("""SELECT x.ord, max(c.concept_id) AS cid, max(c.concept_code) AS code
                 FROM _xs x JOIN visit_occurrence v ON v.visit_occurrence_id = x.vid
                 JOIN provider p ON p.provider_id = v.provider_id
                 JOIN concept c ON c.concept_id = coalesce(nullif(p.specialty_concept_id, 0), p.specialty_source_concept_id) AND c.vocabulary_id = 'NUCC'
                 GROUP BY 1""").df().set_index("ord")
+            top = _nucc_top(con, spec["cid"].astype("int64").unique().tolist(), "concept_relationship" in have_t) if len(spec) else {}
             code = spec["code"].astype(str).str.upper()
-            fallback = pd.Series(np.where(code.str.len() == 10, code.str[:4] + "00000X", code), index=spec.index)
-            top = spec["top"].astype(object).where(spec["top"].notna(), None)
-            base.loc[spec.index, "specialty"] = [str(t).upper() if t is not None else f for t, f in zip(top, fallback)]
+            fallback = np.where(code.str.len() == 10, code.str[:4] + "00000X", code)
+            base.loc[spec.index, "specialty"] = [top.get(int(c), f) for c, f in zip(spec["cid"], fallback)]
     finally:
         con.unregister("_xs")
     keep = ["admit_hour", "discharge_hour", "los_hours", "admit_weekend", "discharge_weekend", "payer_group", "payer_secondary_any",
@@ -417,19 +413,64 @@ def encode_encounter_fields(raw: pd.DataFrame, *, min_share: float = 0.01, categ
     return out, fitted
 
 
+def _nucc_top(con, cids: list[int], has_rel: bool) -> dict[int, str]:
+    """Top-level NUCC ancestor code of each concept: the farthest NUCC ancestor in ``concept_ancestor``, else the root reached by walking
+    ``concept_relationship`` 'Is a' within NUCC (E10b: the shared vocabulary keeps the NUCC hierarchy there, with almost no NUCC rows in
+    ``concept_ancestor``; the classification-level code left 3 categories with >= 1% of stays). A concept with no NUCC parent but a
+    vocabulary that has a NUCC hierarchy keeps its own code; with no NUCC hierarchy at all the caller falls back to the classification level."""
+    if not cids:
+        return {}
+    ids = ", ".join(str(int(i)) for i in cids)
+    label = "coalesce(nullif(upper(a.concept_code), ''), CAST(a.concept_id AS VARCHAR))"
+    rows = con.execute(f"""SELECT ca.descendant_concept_id, arg_max({label}, ca.max_levels_of_separation), max(ca.max_levels_of_separation)
+        FROM concept_ancestor ca JOIN concept a ON a.concept_id = ca.ancestor_concept_id AND a.vocabulary_id = 'NUCC'
+        WHERE ca.descendant_concept_id IN ({ids}) GROUP BY 1""").fetchall()
+    top = {int(d): str(t) for d, t, lv in rows if lv and lv > 0}
+    hierarchy = bool(fetchone(con.execute("""SELECT count(*) > 0 FROM concept_ancestor ca JOIN concept a ON a.concept_id = ca.ancestor_concept_id
+        AND a.vocabulary_id = 'NUCC' WHERE ca.max_levels_of_separation > 0"""))[0])
+    if has_rel:
+        rest = [i for i in cids if int(i) not in top]
+        if rest:
+            walk = con.execute(f"""WITH RECURSIVE up(start, cid, depth) AS (
+                    SELECT unnest([{", ".join(str(int(i)) for i in rest)}]), unnest([{", ".join(str(int(i)) for i in rest)}]), 0
+                    UNION ALL
+                    SELECT u.start, r.concept_id_2, u.depth + 1 FROM up u
+                    JOIN concept_relationship r ON r.concept_id_1 = u.cid AND r.relationship_id = 'Is a' AND r.invalid_reason IS NULL
+                         AND r.concept_id_2 <> u.cid
+                    JOIN concept p ON p.concept_id = r.concept_id_2 AND p.vocabulary_id = 'NUCC'
+                    WHERE u.depth < 10)
+                SELECT u.start, arg_max({label}, u.depth), max(u.depth) FROM up u JOIN concept a ON a.concept_id = u.cid GROUP BY 1""").fetchall()
+            top.update({int(d): str(t) for d, t, dep in walk if dep and dep > 0})
+            hierarchy = hierarchy or bool(fetchone(con.execute("""SELECT count(*) > 0 FROM concept_relationship r
+                JOIN concept a ON a.concept_id = r.concept_id_1 AND a.vocabulary_id = 'NUCC'
+                JOIN concept b ON b.concept_id = r.concept_id_2 AND b.vocabulary_id = 'NUCC'
+                WHERE r.relationship_id = 'Is a' AND r.invalid_reason IS NULL AND r.concept_id_1 <> r.concept_id_2"""))[0])
+    if hierarchy:  # a concept with no NUCC parent is a top-level code itself
+        for cid, code in con.execute(f"SELECT concept_id, upper(concept_code) FROM concept WHERE concept_id IN ({ids})").fetchall():
+            top.setdefault(int(cid), str(code))
+    return top
+
+
 def extract_site_encounter_fields(db_dir: str | os.PathLike, private_dir: str | os.PathLike, sites: Sequence[str], *,
                                   encounter: Mapping[str, Sequence[str | os.PathLike]] | None = None,
                                   provider: Mapping[str, str | os.PathLike] | None = None, min_share: float = 0.01, limit: int | None = None,
                                   features_pattern: str = "features_{site}.parquet", db_pattern: str = "omop_{site}.duckdb",
-                                  vocabulary_db: str | os.PathLike | None = "auto") -> dict[str, Any]:
+                                  vocabulary_db: str | os.PathLike | None = "auto", match_enough: float | None = None,
+                                  progress=None) -> dict[str, Any]:
     """Encounter features for every stay of ``private_dir/features_<site>.parquet``, keyed by ``site_source`` and ``visit_occurrence_id``.
 
     For each site the stays' rows are copied into memory (:func:`stay_overlay`; the site database is only read). With ``encounter``
     (``{site: [raw ENCOUNTER file, ...]}``) the raw fields are backfilled into that copy first; with several files for a site the one
     that matches the most stays is used. ``provider`` (``{site: raw PROVIDER file}``) adds the specialty. Categories are chosen on the
-    pooled stays. Returns ``{"table": DataFrame, "categories": {...}, "summary": {aggregate shares, no counts per site}}``."""
+    pooled stays. Choosing among versions reads each file's ``ENCOUNTERID`` column in full (E10b: about 60 GB for 15 versions took
+    15 minutes): pass one file per site when the version is known, or ``match_enough`` (e.g. 0.99) to stop at the first file that matches
+    that share of the stays. ``progress`` (e.g. ``print``) gets one line per site and per candidate file, with positions and shares only.
+    Returns ``{"table": DataFrame, "categories": {...}, "summary": {aggregate shares, no counts per site}}``."""
+    import time
+
+    t0 = time.time()
     raws, summary_sites = [], []
-    for site in sites:
+    for k, site in enumerate(sites, 1):
         f = Path(private_dir) / features_pattern.format(site=site)
         if not f.is_file():
             raise EncounterFieldsError(f"{f.name} not found in the private folder.")
@@ -445,14 +486,20 @@ def extract_site_encounter_fields(db_dir: str | os.PathLike, private_dir: str | 
         try:
             for i, path in enumerate(files):  # the extract version that matches the most stays (reads the ENCOUNTERID column only)
                 share = _match_share(con, path, len(feat))
+                if progress:
+                    progress(f"site {k} of {len(sites)}: version {i + 1} of {len(files)} matches {100 * share:.1f}% ({time.time() - t0:.0f} s)")
                 if share > best_share:
                     best, best_i, best_share = path, i, share
+                if match_enough is not None and share >= match_enough:
+                    break
             counts = backfill_encounter_fields(con, best, provider=(provider or {}).get(site)) if best is not None else {}
             r = extract_encounter_fields(con, feat)
         finally:
             con.close()
         r.insert(0, "site_source", feat["site_source"].astype(str).to_numpy())
         raws.append(r)
+        if progress:
+            progress(f"site {k} of {len(sites)} done ({time.time() - t0:.0f} s)")
         summary_sites.append({"match_share": round(best_share, 3) if best is not None else None, "n_candidates": len(files), "chosen_index": best_i,
                               **{f"{k}_share": round(v / max(len(feat), 1), 3) for k, v in counts.items() if k != "matched"}})
     raw = pd.concat(raws, ignore_index=True)

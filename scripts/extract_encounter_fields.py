@@ -4,7 +4,8 @@ run: an opt-in extra-feature table for the deep-model / champion-challenger trac
 Reads ``features_<site>.parquet`` from the run's private folder and ``omop_<site>.duckdb`` from the database folder (attached read-only: the
 stays' rows are copied into memory and any backfill is done there, so the site database is never changed). Sites whose databases were
 built before these fields were loaded need their raw PCORnet files: ``--encounter SITE=PATH`` (repeatable; a glob is expanded and, with
-several files for one site, the one that matches the most stays is used) and ``--provider SITE=PATH`` for the specialty. Writes
+several files for one site, the one that matches the most stays is used; every candidate is read in full, so pass one file per site
+when the version is known, or ``--match-enough``) and ``--provider SITE=PATH`` for the specialty. Writes
 ``encounter_fields.parquet`` (row-level: keep private) and ``encounter_fields.json`` (categories and pooled shares) to ``--out-dir``.
 Use the folder with ``run_challenger.py --extra-features`` or ``export_challenger.py --extra-features``. ``--limit`` for a smoke run.
 
@@ -49,11 +50,13 @@ def main(argv=None) -> int:
     p.add_argument("--min-share", type=float, default=0.01, help="keep a category with at least this share of the pooled stays")
     p.add_argument("--vocabulary-db", default="auto", help="central vocabulary DuckDB ('auto': central_vocabulary.duckdb next to the site files)")
     p.add_argument("--limit", type=int, help="first N stays of each site only (smoke run)")
+    p.add_argument("--match-enough", type=float, help="stop trying a site's raw versions at the first that matches this share of stays (e.g. 0.99)")
     a = p.parse_args(argv)
     t0 = time.time()
     res = extract_site_encounter_fields(a.db_dir, a.private_dir, a.sites, encounter=_pairs(a.encounter, p, many=True),
                                         provider=_pairs(a.provider, p, many=False), min_share=a.min_share, limit=a.limit,
-                                        vocabulary_db=None if a.vocabulary_db == "none" else a.vocabulary_db)
+                                        vocabulary_db=None if a.vocabulary_db == "none" else a.vocabulary_db,
+                                        match_enough=a.match_enough, progress=lambda m: print(m, flush=True))
     save_encounter_fields(a.out_dir, res)
     t, s = res["table"], res["summary"]
     print(f"omop-duck-db {__version__}; {len(t):,} stays, {t.shape[1] - 2} feature columns; {round(time.time() - t0, 1)} s")

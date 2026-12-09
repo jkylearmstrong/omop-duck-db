@@ -175,6 +175,12 @@ def test_overlay_never_writes_the_site_db_and_site_driver(site):
     assert len(cols) == back.shape[1] - 2 and joined["admit_hour"].tolist()[:2] == [14, 8]
     with pytest.raises(EncounterFieldsError):
         join_encounter_fields(frame.assign(visit_occurrence_id=[7, 8, 9, 10]), back)
+    lines = []  # E10b: --match-enough stops at the first good version; progress lines carry positions and shares, never names
+    res2 = extract_site_encounter_fields(site, site, ["a"], encounter={"a": [site / "ENCOUNTER.csv", site / "ENC_OLD.csv"]},
+                                         min_share=0.0, vocabulary_db=None, match_enough=0.99, progress=lines.append)
+    assert res2["summary"]["sites"][0]["chosen_index"] == 0 and len(lines) == 2
+    assert lines[0].startswith("site 1 of 1: version 1 of 2 matches 100.0%") and lines[1].startswith("site 1 of 1 done")
+    assert not any("ENC" in x or str(site) in x for x in lines)
 
 
 def test_overlay_widens_ids_for_64_bit_keys(tmp_path):
@@ -265,3 +271,17 @@ def test_specialty_rolls_up_to_top_level_nucc_ancestor(site):
     r = extract_encounter_fields(con, pd.DataFrame({"visit_occurrence_id": [1, 2]})).set_index("visit_occurrence_id")
     assert (r.loc[1, "specialty"], r.loc[2, "specialty"]) == ("207R00000X", "207X00000X")
     con.close()
+
+
+def test_specialty_walks_is_a_when_concept_ancestor_has_no_nucc_rows(site):
+    """E10b (real data): the shared vocabulary keeps the NUCC hierarchy in concept_relationship 'Is a' and has almost no NUCC rows in
+    concept_ancestor, so the roll-up walks 'Is a' to the root."""
+    con = duckdb.connect(str(site / "omop_a.duckdb"))
+    con.execute("INSERT INTO concept VALUES (4000, 'Allopathic & Osteopathic Physicians', 'X', 'NUCC', 'X', 'S', '20', "
+                "DATE '1970-01-01', DATE '2099-12-31', NULL)")
+    con.execute("INSERT INTO concept_relationship VALUES (4002, 4001, 'Is a', NULL, NULL, NULL), (4001, 4000, 'Is a', NULL, NULL, NULL), "
+                "(4003, 4000, 'Is a', NULL, NULL, NULL), (4001, 4002, 'Subsumes', NULL, NULL, NULL)")
+    backfill_encounter_fields(con, site / "ENCOUNTER.csv", provider=site / "PROVIDER.csv")
+    r = extract_encounter_fields(con, pd.DataFrame({"visit_occurrence_id": [1, 2]})).set_index("visit_occurrence_id")
+    con.close()
+    assert (r.loc[1, "specialty"], r.loc[2, "specialty"]) == ("20", "20")  # cardiology -> internal medicine -> physicians; orthopaedics
