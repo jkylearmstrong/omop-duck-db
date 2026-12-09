@@ -27,31 +27,40 @@ audit_matrix_parity(
 
 \item{tolerance}{Numeric pairs agree when \verb{|a - b| <= tolerance}.}
 
-\item{smd_threshold, missingness_gap_threshold, kappa_threshold, ccc_threshold}{Thresholds that set \code{flagged}.}
+\item{smd_threshold, missingness_gap_threshold, kappa_threshold, ccc_threshold}{Thresholds that
+set \code{flagged}.}
 
-\item{max_levels}{Categorical columns with more levels than this are compared but not tabulated in \code{levels}.}
+\item{max_levels}{Categorical columns with more levels than this are compared but not tabulated
+in \code{levels}.}
 
-\item{min_cell}{Suppression threshold (\code{NULL} or 1 keeps exact counts; only for use inside the site).}
+\item{min_cell}{Suppression threshold (\code{NULL} or 1 keeps exact counts; only for use inside
+the site).}
 }
 \value{
-A list with \code{ledger} (one row per column), \code{levels}, \code{keys} (match counts) and \code{flagged} (column names).
+A list with \code{ledger} (one row per column), \code{levels}, \code{keys} (match counts) and
+\code{flagged} (column names).
 }
 \description{
-Matches the rows of two data frames on a key and reports, for every shared column, how far the two derivations
-agree: marginal differences, missingness discrepancies and concordance statistics. Generic: it needs two data frames
-and a key.
+Matches the rows of two data frames on a key and reports, for every shared column, how far the two
+derivations agree: marginal differences, missingness discrepancies and concordance statistics.
+Generic: it needs two data frames and a key.
 }
 \details{
-Numeric columns: matched N, means, SDs, standardized mean difference (SMD), Pearson correlation, Lin's concordance
-correlation coefficient (CCC), mean absolute difference and the share of pairs within \code{tolerance}. Other columns: percent
-agreement, Cohen's kappa and the total variation distance between the two marginal distributions. All columns: missingness
-in each table and the gap. \code{levels} gives each category's count in each table. Counts below \code{min_cell} (default 11) and the
-statistics computed from them are blanked (\code{\link[=suppress_small_counts]{suppress_small_counts()}}); key values are never written.
+Numeric columns: matched N, means, SDs, standardized mean difference (SMD), Pearson correlation,
+Lin's concordance correlation coefficient (CCC), mean absolute difference and the share of pairs
+within \code{tolerance}. Other columns: percent agreement, Cohen's kappa and the total variation
+distance between the two marginal distributions. All columns: missingness in each table and the
+gap. \code{levels} gives each category's count in each table. Counts below \code{min_cell}
+(default 11) and the statistics computed from them are blanked
+(\code{\link[=suppress_small_counts]{suppress_small_counts()}}); key values are never written.
 
-This is the R counterpart of Python's \code{omop_etl.audit_matrix_parity()}; the R version reports the pooled (\code{ALL}) stratum only.
+This is the R counterpart of Python's \code{omop_etl.audit_matrix_parity()}; the R version reports
+the pooled (\code{ALL}) stratum only.
 }
 \examples{
 legacy <- data.frame(id = 1:40, sbp = seq(100, 139), sex = rep(c("F", "M"), 20))
 omop <- legacy; omop$sbp <- omop$sbp + 6
-audit_matrix_parity(legacy, omop, "id", min_cell = NULL)$ledger[, c("column", "smd", "ccc", "flagged")]
+audit_matrix_parity(
+  legacy, omop, "id", min_cell = NULL
+)$ledger[, c("column", "smd", "ccc", "flagged")]
 }

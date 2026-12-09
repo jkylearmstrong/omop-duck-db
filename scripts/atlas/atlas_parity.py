@@ -79,6 +79,32 @@ def load_cdm(pg_url: str, duckdb_path: Path) -> int:
     return rows
 
 
+def clear_webapi_caches(pg_url: str, source_key: str) -> None:
+    import psycopg2
+
+    from omop_etl.embedded_postgres import _pg
+
+    conn = psycopg2.connect(_pg(pg_url)[1])
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute("SELECT source_id FROM webapi.source WHERE source_key = %s", (source_key,))
+            hit = cur.fetchone()
+            if hit:
+                sid = hit[0]
+                # WebAPI caches generations by definition hash and source, not by data: after a reload it would hand back
+                # the old rows (seen on 2.15: a reloaded CDM still generated the cohorts of the previous load).
+                cur.execute("DELETE FROM webapi.generation_cache WHERE source_id = %s", (sid,))
+                cur.execute("DELETE FROM webapi.cdm_cache WHERE source_id = %s", (sid,))
+                cur.execute("DELETE FROM webapi.achilles_cache WHERE source_id = %s", (sid,))
+            for t in ("cohort_cache", "cohort_inclusion_result_cache", "cohort_inclusion_stats_cache",
+                      "cohort_summary_stats_cache", "cohort_censor_stats_cache"):
+                cur.execute("SELECT to_regclass(%s) IS NOT NULL", (f"results.{t}",))
+                if cur.fetchone()[0]:
+                    cur.execute(f"DELETE FROM results.{t}")
+    finally:
+        conn.close()
+
+
 def setup_results_and_source(base: str, pg_url: str, source_key: str, source_name: str, jdbc: str) -> None:
     import psycopg2
 
@@ -107,16 +133,9 @@ def setup_results_and_source(base: str, pg_url: str, source_key: str, source_nam
             for daimon, schema in DAIMONS.items():
                 cur.execute("INSERT INTO webapi.source_daimon (source_id, daimon_type, table_qualifier, priority) VALUES (%s, %s, %s, 1)",
                             (sid, daimon, schema))
-            # WebAPI caches generations by definition hash and source, not by data: after a reload it would hand back the old
-            # rows (seen on 2.15: a reloaded CDM still generated the cohorts of the previous load). Drop that cache.
-            cur.execute("DELETE FROM webapi.generation_cache WHERE source_id = %s", (sid,))
-            cur.execute("DELETE FROM webapi.cdm_cache WHERE source_id = %s", (sid,))
-            cur.execute("DELETE FROM webapi.achilles_cache WHERE source_id = %s", (sid,))
-            for t in ("cohort_cache", "cohort_inclusion_result_cache", "cohort_inclusion_stats_cache", "cohort_summary_stats_cache",
-                      "cohort_censor_stats_cache"):
-                cur.execute(f"DELETE FROM results.{t}")
     finally:
         conn.close()
+    clear_webapi_caches(pg_url, source_key)
     call(base, "GET", "/source/refresh")
     keys = [s.get("sourceKey") for s in call(base, "GET", "/source/sources")]
     if source_key not in keys:
@@ -185,6 +204,8 @@ def main(argv: list[str] | None = None) -> int:
     if not a.skip_load:
         load_cdm(a.pg_url, Path(a.duckdb))
         setup_results_and_source(a.webapi, a.pg_url, a.source_key, a.source_name, a.jdbc)
+    else:
+        clear_webapi_caches(a.pg_url, a.source_key)
     tmp = Path(tempfile.mkdtemp(prefix="atlas_parity_"))
     copy = tmp / "cdm.duckdb"
     shutil.copyfile(a.duckdb, copy)
@@ -196,7 +217,10 @@ def main(argv: list[str] | None = None) -> int:
             expr = json.loads(f.read_text(encoding="utf-8"))
             stem = f.name.replace(".circe.json", "")
             cid, gen = generate_in_webapi(a.webapi, a.source_key, f"omop-duck-db {stem} {stamp}", expr, a.wait)
-            atlas = webapi_rows(a.pg_url, cid)
+            try:
+                atlas = webapi_rows(a.pg_url, cid)
+            finally:
+                call(a.webapi, "DELETE", f"/cohortdefinition/{cid}")
             try:
                 native = duckdb_rows(con, expr, n)
                 note = ""
