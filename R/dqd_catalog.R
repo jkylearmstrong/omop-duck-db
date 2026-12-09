@@ -430,24 +430,18 @@ dqd_concept_level_table <- function(path = NULL) {
 #'   `vocabulary_version`.
 #' @export
 dqd_provenance <- function(con) {
-  cols <- DBI::dbGetQuery(con, paste(
-    "SELECT lower(table_name) AS t, lower(column_name) AS c, upper(data_type) AS d FROM information_schema.columns",
-    "WHERE table_catalog = current_database() AND table_schema = current_schema() ORDER BY 1, ordinal_position"))
-  tabs <- sort(unique(cols$t), method = "radix")
-  lines <- vapply(tabs, function(t) {
-    n <- as.numeric(DBI::dbGetQuery(con, sprintf("SELECT count(*) FROM %s", .dqd_q(t)))[[1]][[1]])
-    sel <- cols$t == t
-    sprintf("%s|%s|%.0f\n", t, paste0(cols$c[sel], ":", cols$d[sel], collapse = ","), n)
-  }, character(1))
+  cdm_cols <- DBI::dbGetQuery(con, paste(
+    "SELECT lower(column_name) AS c FROM information_schema.columns WHERE table_catalog = current_database()",
+    "AND table_schema = current_schema() AND lower(table_name) = 'cdm_source'"))$c
   vocab <- NULL
-  if ("cdm_source" %in% tabs && "vocabulary_version" %in% cols$c[cols$t == "cdm_source"]) {
+  if ("vocabulary_version" %in% cdm_cols) {
     v <- DBI::dbGetQuery(con, "SELECT max(vocabulary_version) AS v FROM cdm_source")$v
     if (length(v) && !is.na(v)) vocab <- v
   }
+  fp <- database_fingerprint(con)
   list(package = "omop-duck-db", package_version = as.character(utils::packageVersion("omopduckdb")),
        duckdb_version = as.character(utils::packageVersion("duckdb")),
-       database_fingerprint = paste0("sha256:", digest::digest(paste(lines, collapse = ""), algo = "sha256", serialize = FALSE)),
-       database_tables = length(tabs), vocabulary_version = vocab)
+       database_fingerprint = fp$database_fingerprint, database_tables = fp$database_tables, vocabulary_version = vocab)
 }
 
 .dqd_package <- function(results, cdm_version, output_json, provenance = NULL) {

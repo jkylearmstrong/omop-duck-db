@@ -75,6 +75,7 @@ PhenotypeExpr
 PhenotypeIntersect
 PhenotypeNot
 PhenotypeUnion
+PoolingCompatibilityError
 PrivacyAuditResult
 PropensityResult
 REFERENCE_MEDIANS
@@ -155,6 +156,7 @@ check_custom_concepts
 check_disclosure
 check_key_collisions
 check_observation_period_ends
+check_pooling_compatibility
 check_source
 check_unit_sanity
 check_vocabulary_provenance
@@ -198,6 +200,7 @@ create_cohort
 create_federated_consortium
 custom_concept_registry
 custom_feature
+database_fingerprint
 decision_curve_analysis
 deep_oof_predictions
 deep_study_tables
@@ -404,6 +407,7 @@ run_cohort_sql
 run_dqd
 run_dqd_catalog
 run_dqd_full
+run_provenance
 run_study
 run_study_grid
 sanitize_measurements
