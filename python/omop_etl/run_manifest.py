@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import platform
 import shutil
 import subprocess
@@ -41,6 +42,7 @@ POOLING_CHECKS: dict[str, str] = {
     "package_version": "omop-duck-db version: cohort, feature and model defaults change between releases",
     "duckdb_version": "DuckDB major.minor: a 2.x database cannot be read by 1.x, and aggregate float sums can differ between lines",
     "vocabulary_version": "OMOP vocabulary release: concept hierarchies (concept_ancestor) decide which codes a feature counts",
+    "cdm_version": "OMOP CDM major.minor (cdm_source.cdm_version): tables and columns differ between 5.3 and 5.4",
     "options": "the run options the sites were asked to use (window, preset, decisions ...): pooled cells must mean the same thing",
 }
 
@@ -152,9 +154,10 @@ def _package_version() -> str | None:
 def run_provenance(con: Any = None) -> dict[str, Any]:
     """The stamp every output of a run carries: package, DuckDB and vocabulary versions and the database fingerprint.
 
-    ``{"package", "package_version", "language", "language_version", "duckdb_version", "vocabulary_version",
+    ``{"package", "package_version", "language", "language_version", "duckdb_version", "vocabulary_version", "cdm_version",
     "database_fingerprint", "database_tables"}``. Without ``con`` the database keys are ``None``. ``vocabulary_version`` is the
-    Athena release row of the ``vocabulary`` table (``vocabulary_id = 'None'``), else ``cdm_source.vocabulary_version``. Nothing
+    Athena release row of the ``vocabulary`` table (``vocabulary_id = 'None'``), else ``cdm_source.vocabulary_version``;
+    ``cdm_version`` is ``cdm_source.cdm_version`` (``None`` when the table or value is missing). Nothing
     in it names a site, a path or a count, so it can go into shareable files. R's ``run_provenance()`` returns the same keys
     (``language = "R"``), so manifests from either language can be compared by :func:`check_pooling_compatibility`.
     """
@@ -162,7 +165,8 @@ def run_provenance(con: Any = None) -> dict[str, Any]:
 
     out: dict[str, Any] = {"package": "omop-duck-db", "package_version": _package_version(), "language": "python",
                            "language_version": sys.version.split()[0], "duckdb_version": duckdb.__version__,
-                           "vocabulary_version": None, "database_fingerprint": None, "database_tables": None}
+                           "vocabulary_version": None, "cdm_version": None, "database_fingerprint": None,
+                           "database_tables": None}
     if con is None:
         return out
     try:
@@ -177,6 +181,11 @@ def run_provenance(con: Any = None) -> dict[str, Any]:
         except Exception:  # noqa: BLE001
             vocab = None
     out["vocabulary_version"] = vocab
+    try:
+        row = fetchone(con.execute("SELECT max(cdm_version) FROM cdm_source"))
+        out["cdm_version"] = None if not row or row[0] is None else str(row[0])
+    except Exception:  # noqa: BLE001 - no cdm_source table
+        out["cdm_version"] = None
     return out
 
 
@@ -187,14 +196,36 @@ def _major_minor(v: Any) -> str | None:
     return ".".join(parts[:2])
 
 
+def _cdm_major_minor(v: Any) -> str | None:
+    """``"v5.4"``, ``"5.4.0"`` and ``"CDM v5.4"`` all compare as ``"5.4"``."""
+    if v is None or str(v).strip() == "":
+        return None
+    txt = str(v).strip()
+    m = re.search(r"(\d+)(?:\.(\d+))?", txt)
+    if not m:
+        return txt
+    return m.group(1) + ("." + m.group(2) if m.group(2) is not None else "")
+
+
 def _stamp(man: Mapping[str, Any]) -> dict[str, Any]:
-    """The comparable values of one manifest (version 2 ``provenance``, falling back to version 1 keys)."""
+    """The comparable values of one manifest: version 2 ``provenance`` first, then version 1 keys (``packages``,
+    ``vocabulary``), then a top-level or ``extra`` ``package_version`` / ``vocabulary_version`` / ``cdm_version`` (hand-made or
+    federated manifests)."""
     prov = dict(man.get("provenance") or {})
     pk = dict(man.get("packages") or {})
     voc = dict(man.get("vocabulary") or {})
-    return {"package_version": prov.get("package_version") or pk.get("omop-duck-db") or pk.get("omopduckdb"),
-            "duckdb_version": _major_minor(prov.get("duckdb_version") or pk.get("duckdb")),
-            "vocabulary_version": prov.get("vocabulary_version") or voc.get("vocabulary_version"),
+    ext = dict(man.get("extra") or {})
+
+    def first(*vals: Any) -> Any:
+        return next((v for v in vals if v is not None and v != ""), None)
+
+    return {"package_version": first(prov.get("package_version"), pk.get("omop-duck-db"), pk.get("omopduckdb"),
+                                     man.get("package_version"), ext.get("package_version")),
+            "duckdb_version": _major_minor(first(prov.get("duckdb_version"), pk.get("duckdb"), man.get("duckdb_version"),
+                                                 ext.get("duckdb_version"))),
+            "vocabulary_version": first(prov.get("vocabulary_version"), voc.get("vocabulary_version"),
+                                        man.get("vocabulary_version"), ext.get("vocabulary_version")),
+            "cdm_version": _cdm_major_minor(first(prov.get("cdm_version"), man.get("cdm_version"), ext.get("cdm_version"))),
             "options": man.get("options")}
 
 
@@ -204,11 +235,13 @@ def check_pooling_compatibility(manifests: Mapping[str, Mapping[str, Any] | str 
 
     ``manifests`` maps an anonymous site label to its manifest (a dict, or the path of a ``manifest.json`` /
     ``run_manifest.json`` from Python or R). Compared (``checks``, see :data:`POOLING_CHECKS`): ``package_version`` exactly,
-    ``duckdb_version`` by major.minor, ``vocabulary_version`` exactly, and ``options`` (the manifest's ``options`` dict) key by
-    key. A value that is unknown at some sites but known at others is a difference too. Each difference not named in ``allow``
-    raises :class:`PoolingCompatibilityError`, whose message lists the labels and values; otherwise returns the report
-    ``{"sites", "values": {check: {value: [labels]}}, "differences": [...], "allowed": [...]}``. Labels must already be
-    anonymous: the report goes into shareable run records.
+    ``duckdb_version`` by major.minor, ``vocabulary_version`` exactly, ``cdm_version`` by major.minor, and ``options`` (the
+    manifest's ``options`` dict) key by key. A value that is unknown at some sites but known at others is a difference too; a
+    check unknown at every site cannot be compared and is listed under ``unrecorded`` (not an error). Each difference not named
+    in ``allow`` raises :class:`PoolingCompatibilityError`, whose message lists the labels and values; otherwise returns the
+    report ``{"sites", "values": {check: {value: [labels]}}, "differences": [...], "allowed": [...], "unrecorded": [...]}``.
+    Labels must already be anonymous: the report goes into shareable run records. This is the one pooling check of the package:
+    every entry point that pools site outputs should call it rather than compare versions itself.
     """
     checks = list(checks)
     bad = sorted(set(checks) - set(POOLING_CHECKS))
@@ -247,7 +280,11 @@ def check_pooling_compatibility(manifests: Mapping[str, Mapping[str, Any] | str 
             differences.append({"check": check, "values": by})
     allowed = [d for d in differences if "all" in allow_set or d["check"] in allow_set]
     failing = [d for d in differences if d not in allowed]
-    report = {"sites": sorted(stamps), "values": values, "differences": differences, "allowed": [d["check"] for d in allowed]}
+    unrecorded = [c for c in checks if c != "options" and set(values.get(c, {})) == {"unknown"}]
+    if "options" in checks and stamps and all(s["options"] is None for s in stamps.values()):
+        unrecorded.append("options")
+    report = {"sites": sorted(stamps), "values": values, "differences": differences, "allowed": [d["check"] for d in allowed],
+              "unrecorded": unrecorded}
     if failing:
         lines = []
         for d in failing:
@@ -256,7 +293,7 @@ def check_pooling_compatibility(manifests: Mapping[str, Mapping[str, Any] | str 
             lines.append(f"  {d['check']}{extra} differs across sites -> {vals}\n    why it matters: {POOLING_CHECKS[d['check']]}")
         raise PoolingCompatibilityError(
             "the site outputs cannot be pooled as they are:\n" + "\n".join(lines) +
-            "\nRe-run the sites on the same release, DuckDB line and vocabulary, or pass allow=[...] naming the check(s) to "
+            "\nRe-run the sites on the same release, DuckDB line, vocabulary and CDM version, or pass allow=[...] naming the check(s) to "
             "pool anyway (the difference is then recorded).", report)
     return report
 

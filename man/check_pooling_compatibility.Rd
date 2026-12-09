@@ -15,15 +15,18 @@ check_pooling_compatibility(
 
 \item{allow}{Checks whose differences are accepted (recorded in the report), or \code{"all"}.}
 
-\item{checks}{Which of \code{package_version}, \code{duckdb_version}, \code{vocabulary_version}, \code{options} to compare.}
+\item{checks}{Which of \code{package_version}, \code{duckdb_version}, \code{vocabulary_version}, \code{cdm_version}, \code{options} to compare.}
 }
 \value{
 The report, invisibly, when nothing fails: \code{sites}, \code{values} (per check: value -> labels), \code{differences},
-\code{allowed}. Otherwise an error of class \code{pooling_compatibility_error} whose \code{report} element holds the same.
+\code{allowed}, \code{unrecorded}. Otherwise an error of class \code{pooling_compatibility_error} whose \code{report} element holds the same.
 }
 \description{
 Compares the sites' manifests (from \code{\link[=write_run_manifest]{write_run_manifest()}}, or Python's \code{RunManifest} / site summary packages):
-\code{package_version} exactly, \code{duckdb_version} by major.minor, \code{vocabulary_version} exactly, and \code{options} key by key. A value
-known at some sites but unknown at others is a difference too. Version 1 manifests (before the provenance stamp) are read
-from their \code{packages} and \code{vocabulary} entries. Mirror of Python's \code{omop_etl.run_manifest.check_pooling_compatibility()}.
+\code{package_version} exactly, \code{duckdb_version} by major.minor, \code{vocabulary_version} exactly, \code{cdm_version} by major.minor, and
+\code{options} key by key. A value known at some sites but unknown at others is a difference too; a check unknown at every site
+cannot be compared and is listed under \code{unrecorded} (not an error). Version 1 manifests (before the provenance stamp) are
+read from their \code{packages} and \code{vocabulary} entries, then from top-level or \code{extra} values. This is the package's one pooling
+check: every entry point that pools site outputs calls it. Mirror of Python's
+\code{omop_etl.run_manifest.check_pooling_compatibility()}.
 }

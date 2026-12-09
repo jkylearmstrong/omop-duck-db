@@ -550,6 +550,7 @@ def _pooled_provenance(by_site: Mapping[str, Mapping[str, Any]]) -> dict[str, An
             "features_package_versions": sorted({str(p.get("package_version")) for p in by_site.values()}),
             "features_duckdb_versions": sorted({str(p.get("duckdb_version")) for p in by_site.values()}),
             "vocabulary_versions": sorted({str(p.get("vocabulary_version")) for p in by_site.values()}),
+            "cdm_versions": sorted({str(p.get("cdm_version")) for p in by_site.values()}),
             "n_databases": len(by_site), "n_fingerprinted": len(fps),
             "database_fingerprint": ("sha256:" + hashlib.sha256("\n".join(fps).encode("utf-8")).hexdigest()) if fps else None}
 
@@ -849,8 +850,8 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
     ``sensitivity_seeds`` and every eligible stay scored with patient-grouped folds. The results go to ``<prefix>_Sensitivity.csv``,
     to ``sensitivity`` in the run record and to the manuscript's sensitivity paragraphs. The primary analysis does not change.
     **Provenance and pooling (0.49.0).** Each site's features record :func:`omop_etl.run_manifest.run_provenance` of its database
-    (package, DuckDB and vocabulary versions, database fingerprint). Before pooling, the sites must agree on package version,
-    DuckDB major.minor and vocabulary release (check ``pooling_compatibility``, an error that ``allow_data_gaps`` can accept);
+    (package, DuckDB, vocabulary and CDM versions, database fingerprint). Before pooling, the sites must agree on package version,
+    DuckDB major.minor, vocabulary release and CDM major.minor (check ``pooling_compatibility``, an error that ``allow_data_gaps`` can accept);
     reused features whose database has changed since they were saved fail the same check. ``<prefix>_run.json`` carries the
     pooled stamp (``provenance``: versions, distinct vocabulary releases, one fingerprint over all sites, no site letter beside
     any value); the per-site stamps go to ``<prefix>_run_private.json``. Last, ``<prefix>_manifest.json`` hashes every shareable
@@ -1071,7 +1072,7 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
 
     try:
         pooling = check_pooling_compatibility({labels[s_]: {"provenance": p_} for s_, p_ in site_provenance.items()},
-                                              checks=("package_version", "duckdb_version", "vocabulary_version"))
+                                              checks=("package_version", "duckdb_version", "vocabulary_version", "cdm_version"))
     except PoolingCompatibilityError as exc:
         pooling = exc.report
         _gate([{"site": "-", "check": "pooling_compatibility", "severity": "error", "message": " ".join(str(exc).split())}])

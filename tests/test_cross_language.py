@@ -176,6 +176,7 @@ def test_python_and_r_agree(tmp_path):
     assert rr["provenance"]["language"] == "R"
     assert rr["provenance"]["database_fingerprint"] == py_prov["database_fingerprint"] == out["dqd_fingerprint"]
     assert rr["provenance"].get("vocabulary_version") == py_prov["vocabulary_version"]
+    assert rr["provenance"].get("cdm_version") == py_prov["cdm_version"]
     rep = check_pooling_compatibility({"Site A": py_man, "Site B": work / "r_run_manifest.json"},
-                                      checks=["package_version", "vocabulary_version", "options"])
+                                      checks=["package_version", "vocabulary_version", "cdm_version", "options"])
     assert rep["differences"] == []

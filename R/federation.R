@@ -304,6 +304,10 @@ check_cross_database_discrepancy <- function(con,
 #' @param model Model type: `"random"` (DerSimonian-Laird, default) or `"fixed"`.
 #' @param effect_type Effect metric: `"beta"`, `"log_or"`, `"log_hr"`, or `"mean_diff"`.
 #' @param alpha Significance level for confidence intervals (default `0.05`).
+#' @param manifests Optional named list (anonymous site label -> manifest list or JSON path) of the runs that made the
+#'   estimates. When given, the sites are checked with [check_pooling_compatibility()] before pooling (package, DuckDB,
+#'   vocabulary and CDM versions, run options); a difference is an error, and the report is kept as `$compatibility`.
+#' @param allow_mismatch Checks whose differences are accepted (recorded in the report), or `"all"`.
 #' @return An object of class `federated_meta_analysis` containing pooled estimates and statistics.
 #' @export
 federated_meta_analysis <- function(estimates = NULL,
@@ -315,7 +319,10 @@ federated_meta_analysis <- function(estimates = NULL,
                                     query = NULL,
                                     model = "random",
                                     effect_type = "beta",
-                                    alpha = 0.05) {
+                                    alpha = 0.05,
+                                    manifests = NULL,
+                                    allow_mismatch = character()) {
+  compatibility <- if (!is.null(manifests)) check_pooling_compatibility(manifests, allow = allow_mismatch) else NULL
   site_vec <- character(0)
   est_vec <- numeric(0)
   se_vec <- numeric(0)
@@ -417,6 +424,7 @@ federated_meta_analysis <- function(estimates = NULL,
     i_squared = i_sq,
     studies = study_rows
   )
+  if (!is.null(compatibility)) res$compatibility <- compatibility
   class(res) <- c("federated_meta_analysis", "list")
   res
 }

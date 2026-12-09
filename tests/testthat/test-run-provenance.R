@@ -17,7 +17,8 @@ test_that("run_provenance stamps versions, the vocabulary release and the DQD fi
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
   p <- run_provenance(con)
   expect_setequal(names(p), c("package", "package_version", "language", "language_version", "duckdb_version",
-                              "vocabulary_version", "database_fingerprint", "database_tables"))
+                              "vocabulary_version", "cdm_version", "database_fingerprint", "database_tables"))
+  expect_null(p$cdm_version)
   expect_identical(p$language, "R")
   expect_identical(p$vocabulary_version, "v5.0 01-JAN-26")
   expect_identical(p$database_fingerprint, dqd_provenance(con)$database_fingerprint)
@@ -74,4 +75,46 @@ test_that("options are compared key by key, and version 1 manifests and JSON pat
   rep <- check_pooling_compatibility(list(`Site A` = .man(), `Site B` = v1),
                                      checks = c("package_version", "duckdb_version", "vocabulary_version"))
   expect_length(rep$differences, 0L)
+})
+
+test_that("cdm_version is stamped and compared by major.minor", {
+  skip_if_not_installed("duckdb")
+  con <- .prov_cdm()
+  on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
+  DBI::dbExecute(con, "ALTER TABLE cdm_source ADD COLUMN cdm_version VARCHAR")
+  DBI::dbExecute(con, "UPDATE cdm_source SET cdm_version = 'v5.4'")
+  expect_identical(run_provenance(con)$cdm_version, "v5.4")
+})
+
+test_that("cdm_version, top-level and extra keys are compared, and unrecorded checks are listed", {
+  base <- list(package_version = "0.49.0", duckdb_version = "2.0.1", vocabulary_version = "v5.0 01-JAN-26")
+  pm <- function(...) list(provenance = utils::modifyList(base, list(...)))
+  rep <- check_pooling_compatibility(list(`Site A` = pm(cdm_version = "v5.4"), `Site B` = pm(cdm_version = "5.4.0")))
+  expect_length(rep$differences, 0L)
+  expect_identical(names(rep$values$cdm_version), "5.4")
+  expect_error(check_pooling_compatibility(list(`Site A` = pm(cdm_version = "v5.4"), `Site B` = pm(cdm_version = "v5.3.1"))),
+               class = "pooling_compatibility_error")
+  expect_error(check_pooling_compatibility(list(`Site A` = pm(cdm_version = "v5.4"), `Site B` = pm())),
+               class = "pooling_compatibility_error")
+  a <- list(package_version = "0.49.0", extra = list(vocabulary_version = "v5.0 01-JAN-26", cdm_version = "5.4"))
+  b <- list(package_version = "0.49.0", vocabulary_version = "v5.0 01-JAN-26", cdm_version = "v5.4")
+  rep <- check_pooling_compatibility(list(`Site A` = a, `Site B` = b))
+  expect_length(rep$differences, 0L)
+  expect_identical(rep$unrecorded, c("duckdb_version", "options"))
+  b$vocabulary_version <- "v5.0 30-AUG-25"
+  expect_error(check_pooling_compatibility(list(`Site A` = a, `Site B` = b)), "vocabulary_version")
+})
+
+test_that("federated_meta_analysis checks manifests before pooling", {
+  m <- list(provenance = list(package_version = "0.49.0", duckdb_version = "2.0.1", vocabulary_version = "v5.0 01-JAN-26"))
+  other <- m; other$provenance$vocabulary_version <- "v5.0 30-AUG-25"
+  res <- federated_meta_analysis(estimates = c(0.2, 0.3), std_errors = c(0.1, 0.1), sites = c("Site A", "Site B"),
+                                 manifests = list(`Site A` = m, `Site B` = m))
+  expect_length(res$compatibility$differences, 0L)
+  expect_null(federated_meta_analysis(estimates = c(0.2, 0.3), std_errors = c(0.1, 0.1))$compatibility)
+  expect_error(federated_meta_analysis(estimates = c(0.2, 0.3), std_errors = c(0.1, 0.1),
+                                       manifests = list(`Site A` = m, `Site B` = other)), class = "pooling_compatibility_error")
+  res <- federated_meta_analysis(estimates = c(0.2, 0.3), std_errors = c(0.1, 0.1),
+                                 manifests = list(`Site A` = m, `Site B` = other), allow_mismatch = "vocabulary_version")
+  expect_identical(res$compatibility$allowed, "vocabulary_version")
 })

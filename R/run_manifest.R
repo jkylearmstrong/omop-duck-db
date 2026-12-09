@@ -147,18 +147,19 @@ database_fingerprint <- function(con) {
 #'
 #' What every output of a run carries, so results from several sites can be checked before they are pooled
 #' ([check_pooling_compatibility()]). `vocabulary_version` is the Athena release row of the `vocabulary` table
-#' (`vocabulary_id = 'None'`), else `cdm_source.vocabulary_version`. Nothing in it names a site, a path or a count. Mirror of
+#' (`vocabulary_id = 'None'`), else `cdm_source.vocabulary_version`; `cdm_version` is `cdm_source.cdm_version`. Nothing in it
+#' names a site, a path or a count. Mirror of
 #' Python's `omop_etl.run_manifest.run_provenance()` (same keys; `language` is `"R"` here).
 #'
 #' @param con Optional DBI connection to an OMOP DuckDB. Without it the database keys are `NULL`.
 #' @return A named list: `package`, `package_version`, `language`, `language_version`, `duckdb_version`,
-#'   `vocabulary_version`, `database_fingerprint`, `database_tables`.
+#'   `vocabulary_version`, `cdm_version`, `database_fingerprint`, `database_tables`.
 #' @export
 run_provenance <- function(con = NULL) {
   ver <- function(p) tryCatch(as.character(utils::packageVersion(p)), error = function(e) NULL)
   out <- list(package = "omop-duck-db", package_version = ver("omopduckdb"), language = "R",
               language_version = paste(R.version$major, R.version$minor, sep = "."), duckdb_version = ver("duckdb"),
-              vocabulary_version = NULL, database_fingerprint = NULL, database_tables = NULL)
+              vocabulary_version = NULL, cdm_version = NULL, database_fingerprint = NULL, database_tables = NULL)
   if (is.null(con)) return(out)
   fp <- tryCatch(database_fingerprint(con), error = function(e) NULL)
   if (!is.null(fp)) out[names(fp)] <- fp
@@ -169,6 +170,7 @@ run_provenance <- function(con = NULL) {
   vocab <- one("SELECT vocabulary_version FROM vocabulary WHERE vocabulary_id = 'None' AND vocabulary_version IS NOT NULL LIMIT 1")
   if (is.null(vocab)) vocab <- one("SELECT max(vocabulary_version) FROM cdm_source")
   out["vocabulary_version"] <- list(vocab)
+  out["cdm_version"] <- list(one("SELECT max(cdm_version) FROM cdm_source"))
   out
 }
 
@@ -176,16 +178,31 @@ run_provenance <- function(con = NULL) {
   package_version = "omop-duck-db version: cohort, feature and model defaults change between releases",
   duckdb_version = "DuckDB major.minor: a 2.x database cannot be read by 1.x, and aggregate float sums can differ between lines",
   vocabulary_version = "OMOP vocabulary release: concept hierarchies (concept_ancestor) decide which codes a feature counts",
+  cdm_version = "OMOP CDM major.minor (cdm_source.cdm_version): tables and columns differ between 5.3 and 5.4",
   options = "the run options the sites were asked to use (window, preset, decisions ...): pooled cells must mean the same thing")
 
 .major_minor <- function(v) if (is.null(v)) NULL else paste(utils::head(strsplit(as.character(v), ".", fixed = TRUE)[[1]], 2), collapse = ".")
 
+.cdm_major_minor <- function(v) {
+  if (is.null(v) || !nzchar(trimws(as.character(v)))) return(NULL)
+  m <- regmatches(as.character(v), regexpr("[0-9]+(\\.[0-9]+)?", as.character(v)))
+  if (length(m)) m else trimws(as.character(v))
+}
+
+# Version 2 provenance first, then version 1 keys (packages, vocabulary), then a top-level or extra value (hand-made or
+# federated manifests). Same order as Python's run_manifest._stamp().
 .manifest_stamp <- function(man) {
-  prov <- man$provenance %||% list(); pk <- man$packages %||% list(); voc <- man$vocabulary %||% list()
-  list(package_version = prov$package_version %||% pk[["omop-duck-db"]] %||% pk[["omopduckdb"]],
-       duckdb_version = .major_minor(prov$duckdb_version %||% pk[["duckdb"]]),
-       vocabulary_version = prov$vocabulary_version %||% voc$vocabulary_version,
-       options = man$options)
+  # [[ ]] (exact names), not $: `man$vocabulary` would partially match a top-level `vocabulary_version`
+  g <- function(x, k) if (is.list(x)) x[[k, exact = TRUE]] else NULL
+  prov <- g(man, "provenance"); pk <- g(man, "packages"); voc <- g(man, "vocabulary"); ext <- g(man, "extra")
+  first <- function(...) { for (v in list(...)) if (!is.null(v) && length(v) && !identical(v, "")) return(v); NULL }
+  list(package_version = first(g(prov, "package_version"), g(pk, "omop-duck-db"), g(pk, "omopduckdb"), g(man, "package_version"),
+                               g(ext, "package_version")),
+       duckdb_version = .major_minor(first(g(prov, "duckdb_version"), g(pk, "duckdb"), g(man, "duckdb_version"), g(ext, "duckdb_version"))),
+       vocabulary_version = first(g(prov, "vocabulary_version"), g(voc, "vocabulary_version"), g(man, "vocabulary_version"),
+                                  g(ext, "vocabulary_version")),
+       cdm_version = .cdm_major_minor(first(g(prov, "cdm_version"), g(man, "cdm_version"), g(ext, "cdm_version"))),
+       options = g(man, "options"))
 }
 
 .canon_json <- function(x) {
@@ -196,15 +213,18 @@ run_provenance <- function(con = NULL) {
 #' Check that site outputs were made with the same versions and options before pooling them
 #'
 #' Compares the sites' manifests (from [write_run_manifest()], or Python's `RunManifest` / site summary packages):
-#' `package_version` exactly, `duckdb_version` by major.minor, `vocabulary_version` exactly, and `options` key by key. A value
-#' known at some sites but unknown at others is a difference too. Version 1 manifests (before the provenance stamp) are read
-#' from their `packages` and `vocabulary` entries. Mirror of Python's `omop_etl.run_manifest.check_pooling_compatibility()`.
+#' `package_version` exactly, `duckdb_version` by major.minor, `vocabulary_version` exactly, `cdm_version` by major.minor, and
+#' `options` key by key. A value known at some sites but unknown at others is a difference too; a check unknown at every site
+#' cannot be compared and is listed under `unrecorded` (not an error). Version 1 manifests (before the provenance stamp) are
+#' read from their `packages` and `vocabulary` entries, then from top-level or `extra` values. This is the package's one pooling
+#' check: every entry point that pools site outputs calls it. Mirror of Python's
+#' `omop_etl.run_manifest.check_pooling_compatibility()`.
 #'
 #' @param manifests Named list: anonymous site label -> a manifest (a list) or the path of its JSON file.
 #' @param allow Checks whose differences are accepted (recorded in the report), or `"all"`.
-#' @param checks Which of `package_version`, `duckdb_version`, `vocabulary_version`, `options` to compare.
+#' @param checks Which of `package_version`, `duckdb_version`, `vocabulary_version`, `cdm_version`, `options` to compare.
 #' @return The report, invisibly, when nothing fails: `sites`, `values` (per check: value -> labels), `differences`,
-#'   `allowed`. Otherwise an error of class `pooling_compatibility_error` whose `report` element holds the same.
+#'   `allowed`, `unrecorded`. Otherwise an error of class `pooling_compatibility_error` whose `report` element holds the same.
 #' @export
 check_pooling_compatibility <- function(manifests, allow = character(), checks = names(.pooling_checks)) {
   if (is.null(names(manifests)) || any(!nzchar(names(manifests)))) stop("manifests must be a named list (site label -> manifest).")
@@ -234,8 +254,12 @@ check_pooling_compatibility <- function(manifests, allow = character(), checks =
     if (length(by) > 1L) differences[[length(differences) + 1L]] <- list(check = ck, values = by)
   }
   is_allowed <- vapply(differences, function(d) "all" %in% allow || d$check %in% allow, logical(1))
+  unrecorded <- Filter(function(ck) ck != "options" && identical(names(values[[ck]]), "unknown"), checks)
+  if ("options" %in% checks && length(stamps) && all(vapply(stamps, function(s) is.null(s$options), logical(1))))
+    unrecorded <- c(unrecorded, "options")
   report <- list(sites = sort(labs), values = values, differences = differences,
-                 allowed = vapply(differences[is_allowed], function(d) d$check, character(1)))
+                 allowed = vapply(differences[is_allowed], function(d) d$check, character(1)),
+                 unrecorded = as.character(unrecorded))
   failing <- differences[!is_allowed]
   if (length(failing)) {
     lines <- vapply(failing, function(d) {
@@ -245,7 +269,7 @@ check_pooling_compatibility <- function(manifests, allow = character(), checks =
     }, character(1))
     stop(structure(class = c("pooling_compatibility_error", "error", "condition"),
                    list(message = paste0("the site outputs cannot be pooled as they are:\n", paste(lines, collapse = "\n"),
-                                         "\nRe-run the sites on the same release, DuckDB line and vocabulary, or pass allow = naming the ",
+                                         "\nRe-run the sites on the same release, DuckDB line, vocabulary and CDM version, or pass allow = naming the ",
                                          "check(s) to pool anyway (the difference is then recorded)."),
                         call = NULL, report = report)))
   }
