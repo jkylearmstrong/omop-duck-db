@@ -247,3 +247,21 @@ def test_missing_raw_provider_is_added_and_visit_relinked(tmp_path):
     again = backfill_encounter_fields(con, tmp_path / "ENCOUNTER.csv", provider=tmp_path / "PROVIDER.csv")
     assert (again["provider_added"], again["visit_provider"]) == (0, 0)
     con.close()
+
+
+def test_specialty_rolls_up_to_top_level_nucc_ancestor(site):
+    """E10 (real data): the classification-level code kept 3 categories with >= 1% of stays and sent the rest to missing (fill 10% vs
+    60% in E01); the specialty now rolls up through concept_ancestor to its top-level NUCC ancestor, as E01 did."""
+    con = duckdb.connect(str(site / "omop_a.duckdb"))
+    con.execute("INSERT INTO concept VALUES (4000, 'Allopathic & Osteopathic Physicians', 'X', 'NUCC', 'X', 'S', '20', "
+                "DATE '1970-01-01', DATE '2099-12-31', NULL)")
+    con.execute("INSERT INTO concept_ancestor VALUES (4000, 4000, 0, 0), (4001, 4001, 0, 0), (4002, 4002, 0, 0), (4003, 4003, 0, 0), "
+                "(4000, 4001, 1, 1), (4000, 4003, 1, 1), (4001, 4002, 1, 1), (4000, 4002, 2, 2)")
+    backfill_encounter_fields(con, site / "ENCOUNTER.csv", provider=site / "PROVIDER.csv")
+    r = extract_encounter_fields(con, pd.DataFrame({"visit_occurrence_id": [1, 2, 3]})).set_index("visit_occurrence_id")
+    assert (r.loc[1, "specialty"], r.loc[2, "specialty"]) == ("20", "20")  # cardiology (2 levels) and orthopaedics (1) -> one group
+    assert pd.isna(r.loc[3, "specialty"])
+    con.execute("DELETE FROM concept_ancestor WHERE ancestor_concept_id = 4000")  # a code at the top keeps itself
+    r = extract_encounter_fields(con, pd.DataFrame({"visit_occurrence_id": [1, 2]})).set_index("visit_occurrence_id")
+    assert (r.loc[1, "specialty"], r.loc[2, "specialty"]) == ("207R00000X", "207X00000X")
+    con.close()

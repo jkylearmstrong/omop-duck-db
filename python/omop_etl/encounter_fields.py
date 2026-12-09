@@ -291,8 +291,10 @@ def extract_encounter_fields(con, stays: pd.DataFrame) -> pd.DataFrame:
     ``concept_ancestor`` when the vocabulary has the SOP concepts, else the code's first digit, which is the same level),
     ``payer_secondary_any``, ``mdc`` (Major Diagnostic Category code of the stay's MS-DRG, via the vocabulary), ``drg_severity``
     (2 "W MCC", 1 "W CC" / "W CC/MCC", 0 otherwise, from the DRG concept name; NaN without a DRG), ``drg_missing``,
-    ``admit_source`` (PCORnet ADMITTING_SOURCE value; other values ``OTHER``) and ``specialty`` (NUCC classification code of the
-    visit provider's specialty: the code's first four characters + ``00000X``, NUCC's own classification level)."""
+    ``admit_source`` (PCORnet ADMITTING_SOURCE value; other values ``OTHER``) and ``specialty`` (the visit provider's specialty rolled up
+    to its top-level NUCC ancestor through ``concept_ancestor`` (a top-level code is its own); when ``concept_ancestor`` holds no row for it
+    the code's classification level, its first four characters + ``00000X``, is used).
+    A raw time of exactly 00:00 counts as no time of day: one site writes it for every untimed stay, and as hour 0 it would be a false signal."""
     have_t = _tables(con)
     vcols = _cols(con, "visit_occurrence")
     has_voc = {"concept", "concept_relationship", "concept_ancestor"} <= have_t
@@ -366,12 +368,20 @@ def extract_encounter_fields(con, stays: pd.DataFrame) -> pd.DataFrame:
         # provider specialty -> NUCC classification
         base["specialty"] = None
         if "provider" in have_t and has_voc and base["prov"].notna().any():
-            spec = con.execute("""SELECT x.ord, max(c.concept_code) AS code FROM _xs x JOIN visit_occurrence v ON v.visit_occurrence_id = x.vid
+            # top-level NUCC ancestor through concept_ancestor (E10: the classification-level code left 3 categories with >= 1% of stays
+            # and sent the rest to missing); the code's classification level only when the vocabulary holds no NUCC hierarchy
+            spec = con.execute("""SELECT x.ord, max(c.concept_code) AS code,
+                    (SELECT arg_max(coalesce(nullif(a.concept_code, ''), CAST(a.concept_id AS VARCHAR)), ca.max_levels_of_separation)
+                     FROM concept_ancestor ca JOIN concept a ON a.concept_id = ca.ancestor_concept_id AND a.vocabulary_id = 'NUCC'
+                     WHERE ca.descendant_concept_id = max(c.concept_id)) AS top
+                FROM _xs x JOIN visit_occurrence v ON v.visit_occurrence_id = x.vid
                 JOIN provider p ON p.provider_id = v.provider_id
                 JOIN concept c ON c.concept_id = coalesce(nullif(p.specialty_concept_id, 0), p.specialty_source_concept_id) AND c.vocabulary_id = 'NUCC'
                 GROUP BY 1""").df().set_index("ord")
             code = spec["code"].astype(str).str.upper()
-            base.loc[spec.index, "specialty"] = np.where(code.str.len() == 10, code.str[:4] + "00000X", code)
+            fallback = pd.Series(np.where(code.str.len() == 10, code.str[:4] + "00000X", code), index=spec.index)
+            top = spec["top"].astype(object).where(spec["top"].notna(), None)
+            base.loc[spec.index, "specialty"] = [str(t).upper() if t is not None else f for t, f in zip(top, fallback)]
     finally:
         con.unregister("_xs")
     keep = ["admit_hour", "discharge_hour", "los_hours", "admit_weekend", "discharge_weekend", "payer_group", "payer_secondary_any",
