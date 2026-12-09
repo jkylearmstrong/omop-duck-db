@@ -90,7 +90,35 @@ These tools are *not* covered by any check in this repository. Nothing here shou
 
 | Tool | Why it has not been checked |
 |---|---|
-| ATLAS 3 (OHDSI/Atlas3) | A Vue 3 front end for WebAPI. `scripts/atlas/` exercises the WebAPI import/render path that ATLAS 2 uses (verified on WebAPI 2.14), which ATLAS 3 shares; the ATLAS 3 UI itself was never run. WebAPI 2.14 / 2.15 cannot generate cohorts on a DuckDB source, so any ATLAS route is for definitions, not execution. |
+| ATLAS 3 (OHDSI/Atlas3) | A Vue 3 front end for WebAPI. `scripts/atlas/` exercises the WebAPI import, render and generation path that ATLAS 2 uses, which ATLAS 3 shares; the ATLAS 3 UI itself was never run. WebAPI 2.14 / 2.15 cannot generate cohorts on a DuckDB source, so ATLAS executes on a PostgreSQL copy of the CDM (see "ATLAS via PostgreSQL" below). |
 | Data2Evidence (OHDSI/Data2Evidence) | A multi-service platform (beta). Nothing in this repo was run inside it. |
 | Phenelope (OHDSI/Phenelope) | `createConceptSet()` needs an `ellmer` LLM client with API access plus an Athena vocabulary. A stubbed LLM would only test plumbing, so no row was added. |
 | OHDSI GIS / Gaia (gaiaDb, gaiaCore) | gaiaDb is PostgreSQL/PostGIS and gaiaCore talks to it through DatabaseConnector. The package's own RUCA / SDI geography features are independent of it; no Gaia exposure was loaded into a DuckDB CDM. |
+
+## ATLAS via PostgreSQL
+
+WebAPI (2.14, 2.15) rejects a DuckDB source ("Unsupported data source dialect: duckdb") before any SQL runs; the SQL itself
+translates fine (SqlRender has a `duckdb` dialect). So ATLAS runs cohorts on a **PostgreSQL copy** of the DuckDB CDM, and the
+package checks that the copy gives the same cohorts as DuckDB:
+
+```
+docker compose -f scripts/atlas/docker-compose.yml up -d postgres webapi      # add atlas for the UI on 127.0.0.1:18081
+python scripts/atlas/make_cdm.py scripts/atlas/data/cdm.duckdb                 # synthetic fixture, or use your own CDM file
+python scripts/atlas/atlas_parity.py --duckdb scripts/atlas/data/cdm.duckdb    # needs pip install "omop-duckdb[postgres]"
+```
+
+`atlas_parity.py` copies every table of the DuckDB file into schema `cdm` of the stack's PostgreSQL (`store_site()`, checked
+value by value), creates WebAPI's results tables, registers the source as `ODDB`, generates each `inst/cohorts/*.circe.json`
+in WebAPI and compares the rows with `execute_circe_cohort()` on DuckDB. After that the source and the generated cohorts are in
+ATLAS as usual. The CI job `atlas-parity.yml` runs it on the fixture, whose people reach every shipped definition (visit
+cohorts, diabetes phenotype, the three metformin-only variants), and fails on any difference.
+
+Notes:
+
+- The embedded PostgreSQL of `store_site()` / `backup_site()` listens on 127.0.0.1 only and is not reachable from the WebAPI
+  container; load into the stack's PostgreSQL (port 15432 on the host, `postgres:5432` inside the stack) or any PostgreSQL
+  WebAPI can reach (`--pg-url`, `--jdbc`).
+- WebAPI caches generations by definition and source, not by data. After reloading a CDM, its cache must be emptied or ATLAS
+  returns the previous load's cohorts; `atlas_parity.py` does this for its source.
+- The stack runs WebAPI with security off and throwaway credentials on 127.0.0.1 ports. It is for synthetic or local data on
+  one machine, not a shared server; the PostgreSQL copy holds the CDM in full.
