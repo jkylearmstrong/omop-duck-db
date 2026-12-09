@@ -12,6 +12,9 @@ In-stay procedure groups for the deep-model / champion track. No default, model,
   - Test E23: the package reproduces E20 on the real data. 285 groups are identical and 40 more have the same stays under another id, because the package's tie-break keeps the higher-level ancestor. Held-out AUROC is 0.724 for XGBoost and LightGBM, against 0.725 and 0.724 in E20, and both pass the gate. The near-duplicate check now runs as one sparse product, after taking about 3 minutes as a set loop.
 - **Several extra-feature tables.** `load_study_frame(extra_features=)` and the `--extra-features` option of `run_challenger.py` and `export_challenger.py` take several folders or parquets, for example the encounter fields and the procedure groups together. The new `challenger.load_extra_table()` reads a folder holding `encounter_fields.parquet` or `procedure_groups.parquet`.
 
+- **r-universe publishing set up.** `.github/r-universe/packages.json` is the registry entry for `jkylearmstrong.r-universe.dev` (tracks the latest GitHub release) and `.github/r-universe/README.md` the one-time steps. New workflow `github-release.yml` turns each pushed `v*` tag into a GitHub release after checking it matches `DESCRIPTION`. The R package is installable from r-universe once the registry repository exists and the r-universe app is installed.
+- Docs: the R/Python parity paragraph of `vignette("status_and_roadmap")` is brought up to 0.48.0 (export counts, the extra-feature tables, the ATLAS parity check); the sister-site guide names the 0.48.0 container; SECURITY.md names the 0.48.x line.
+
 # omopduckdb 0.48.0
 
 Encounter fields for the deep-model track, DQD concept-level checks, ATLAS via PostgreSQL, and fixes from the round-8 review of 0.47.0 (2026-12-08/09). No model, table or manuscript-text change: the shallow-models paper path is unchanged (the ETL's PCORnet date columns hold dates, which parse exactly as before).
