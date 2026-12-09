@@ -10,6 +10,16 @@ In-stay procedure groups for the deep-model / champion track. No default, model,
   - Test E20 (2026-12-09): on the frozen hold-out, the groups lifted early-stopped XGBoost from 0.720 to 0.725 AUROC on top of the encounter fields (paired 95% CI +0.003 to +0.007), and LightGBM by +0.004.
   - Test E22: most of the lift comes from the intervention groups (+0.004 on their own); lab-order groups add a little more (best AUPRC with both). No code list is written by hand.
   - Test E23: the package reproduces E20 on the real data. 285 groups are identical and 40 more have the same stays under another id, because the package's tie-break keeps the higher-level ancestor. Held-out AUROC is 0.724 for XGBoost and LightGBM, against 0.725 and 0.724 in E20, and both pass the gate. The near-duplicate check now runs as one sparse product, after taking about 3 minutes as a set loop.
+- **Champion-challenger gate: calibration, subgroup and drift checks** (`registry.check_promotion`). These are new defaults in `DEFAULT_CRITERIA`, and the thresholds stay the study team's to set.
+  - **Expected calibration error:** the challenger's ECE over 10 risk bins must be at most 0.02.
+  - **Observed / expected in the worst site and the worst subgroup:** the group whose O/E is furthest from 1 must lie within 0.8–1.25. This sits next to the existing worst-group AUROC drop and skips groups with too few events, as before.
+  - **Drift** compares a reference period with the judged stays:
+    - `reference_scores=` gives score PSI;
+    - `feature_frames=(reference, judged)` gives the worst feature PSI and the worst change in a feature's missing share, through the new `registry.feature_drift()`.
+
+    Drift describes the data rather than the challenger, so these rows are reported with `blocking` False unless `criteria={"drift_blocks": True}`.
+  - The checks table has a new `blocking` column. `run_challenger.py` and `export_challenger.py` now report feature drift, pre-cutoff against held-out stays, in every gate.
+  - A challenger that passed before can now fail on ECE or group O/E.
 - **Several extra-feature tables.** `load_study_frame(extra_features=)` and the `--extra-features` option of `run_challenger.py` and `export_challenger.py` take several folders or parquets, for example the encounter fields and the procedure groups together. The new `challenger.load_extra_table()` reads a folder holding `encounter_fields.parquet` or `procedure_groups.parquet`.
 
 # omopduckdb 0.48.0

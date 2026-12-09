@@ -125,3 +125,34 @@ def test_cli_round_trip(tmp_path, capsys):
     capsys.readouterr()
     assert cli(["registry", "list", "--registry", reg]) == 0
     assert "champion" in capsys.readouterr().out
+
+
+def test_gate_calibration_group_oe_and_drift_checks():
+    """0.49.0: expected calibration error, worst-group O/E, and drift (reported; blocking only on request)."""
+    y, weak, strong, sites, sex = _data()
+    ok = R.check_promotion(y, weak, strong, sites=sites, subgroups={"sex": sex}, criteria={"n_boot": 100})
+    names = list(ok["checks"]["check"])
+    assert any(n.startswith("Expected calibration error") for n in names)
+    assert any(n.startswith("Worst site: observed / expected") for n in names)
+    assert any(n.startswith("Worst sex group: observed / expected") for n in names)
+    assert ok["passed"] and "blocking" in ok["checks"].columns
+    # a challenger that is well ranked but 1.6x too high at one site fails the group O/E check (overall O/E may still pass)
+    shifted = strong.copy()
+    shifted[sites == "C"] = np.clip(shifted[sites == "C"] * 1.6, 0, 0.99)
+    bad = R.check_promotion(y, weak, shifted, sites=sites, criteria={"n_boot": 100})
+    row = bad["checks"][bad["checks"]["check"].str.startswith("Worst site: observed / expected")].iloc[0]
+    assert row["passed"] is False or row["passed"] == False  # noqa: E712
+    assert "(C)" in row["check"] and not bad["passed"]
+    # drift: scores and features of a reference period vs the judged stays
+    rng = np.random.default_rng(1)
+    ref = pd.DataFrame({"a": rng.normal(size=3000), "b": rng.normal(size=3000)})
+    cur = pd.DataFrame({"a": rng.normal(loc=1.0, size=len(y)), "b": np.where(rng.random(len(y)) < 0.3, np.nan, rng.normal(size=len(y)))})
+    fd = R.feature_drift(ref, cur)
+    assert list(fd["feature"]) == ["a", "b"] and fd.set_index("feature").loc["a", "psi"] > 0.25
+    assert fd.set_index("feature").loc["b", "missing_delta"] == pytest.approx(0.3, abs=0.03)
+    rep = R.check_promotion(y, weak, strong, criteria={"n_boot": 100}, reference_scores=strong[:3000] * 0.5, feature_frames=(ref, cur))
+    drift = rep["checks"][rep["checks"]["check"].str.contains("drift")]
+    assert len(drift) == 3 and not drift["blocking"].any() and (drift["passed"] == False).all()  # noqa: E712
+    assert "(a)" in drift.iloc[1]["check"] and rep["passed"]  # reported, not blocking
+    blocked = R.check_promotion(y, weak, strong, criteria={"n_boot": 100, "drift_blocks": True}, feature_frames=(ref, cur))
+    assert not blocked["passed"]
