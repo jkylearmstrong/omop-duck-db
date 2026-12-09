@@ -1,6 +1,6 @@
 # omopduckdb (development version)
 
-In-stay procedure groups for the deep-model / champion track. No default, model, table or manuscript-text change: the shallow-models paper path is unchanged.
+In-stay procedure groups and a stricter champion-challenger gate for the deep-model / champion track. No model, table or manuscript-text change: the shallow-models paper path is unchanged. The gate's defaults change, as described below.
 
 - **In-stay procedure groups** (opt-in). New module `omop_etl.procedure_groups` and `scripts/extract_procedure_groups.py`. They take every `procedure_occurrence` row of each index stay: the row carries the stay's visit, or the stay's person and a date inside the stay. Each standard concept is rolled up its own vocabulary's hierarchy: `concept_ancestor` ancestors 1 or 2 levels up that are standard or classification concepts, with `concept_relationship` 'Is a' where the vocabulary has no such rows. The output is:
   - one 0/1 `proc_grp_<concept_id>` flag per group;
@@ -10,6 +10,17 @@ In-stay procedure groups for the deep-model / champion track. No default, model,
   - Test E20 (2026-12-09): on the frozen hold-out, the groups lifted early-stopped XGBoost from 0.720 to 0.725 AUROC on top of the encounter fields (paired 95% CI +0.003 to +0.007), and LightGBM by +0.004.
   - Test E22: most of the lift comes from the intervention groups (+0.004 on their own); lab-order groups add a little more (best AUPRC with both). No code list is written by hand.
   - Test E23: the package reproduces E20 on the real data. 285 groups are identical and 40 more have the same stays under another id, because the package's tie-break keeps the higher-level ancestor. Held-out AUROC is 0.724 for XGBoost and LightGBM, against 0.725 and 0.724 in E20, and both pass the gate. The near-duplicate check now runs as one sparse product, after taking about 3 minutes as a set loop.
+- **Champion-challenger gate: calibration, subgroup and drift checks** (`registry.check_promotion`). These are new defaults in `DEFAULT_CRITERIA`, and the thresholds stay the study team's to set.
+  - **Expected calibration error:** the challenger's ECE over 10 risk bins must be at most 0.02.
+  - **Observed / expected in the worst site and the worst subgroup:** a group fails when the 95% interval of its O/E lies wholly outside 0.8–1.25, on the log scale with standard error 1/√(observed events). The row names the worst group, its interval and the champion's O/E in the same group. This sits next to the existing worst-group AUROC drop and skips groups with too few events, as before. A point-estimate band was tried first. On the real hold-out (E27) it blocked every candidate, the incumbent champion included, on one race group of about 100 events, where the O/E points were 0.77–0.80.
+  - **Drift** compares a reference period with the judged stays:
+    - `reference_scores=` gives score PSI;
+    - `feature_frames=(reference, judged)` gives the worst feature PSI and the worst change in a feature's missing share, through the new `registry.feature_drift()`.
+
+    Drift describes the data rather than the challenger, so these rows are labelled "Data drift (same for every model)" and reported with `blocking` False unless `criteria={"drift_blocks": True}`.
+  - The checks table has a new `blocking` column. `run_challenger.py` and `export_challenger.py` now report feature drift, pre-cutoff against held-out stays, in every gate.
+  - A challenger that passed before can now fail on ECE or group O/E.
+- **Scoring refuses a feature that arrives empty.** Exported bundles (`champion.export_study_bundle`) now record each feature's training `missing_share`, and mark extra-table columns with `source: "extra"`. `score_cohort()` raises when a feature that was at most half missing in training is missing in every scored row (20 rows or more): that pattern means a feature table was left out, and imputing the whole column would score silently wrong. Use `empty_check="warn"` or `"off"` to relax it. Bundles exported before this change carry no `missing_share` and are not checked.
 - **Several extra-feature tables.** `load_study_frame(extra_features=)` and the `--extra-features` option of `run_challenger.py` and `export_challenger.py` take several folders or parquets, for example the encounter fields and the procedure groups together. The new `challenger.load_extra_table()` reads a folder holding `encounter_fields.parquet` or `procedure_groups.parquet`.
 
 # omopduckdb 0.48.0
