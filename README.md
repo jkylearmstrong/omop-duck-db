@@ -193,3 +193,14 @@ official tool for anything you publish.
 
 See `NEWS.md` for changes and [`vignette("status_and_roadmap")`](https://jkylearmstrong.github.io/omop-duck-db/articles/status_and_roadmap.html) for
 architecture notes and the R/Python parity table.
+
+## License
+
+The R package is dual-licensed: you may use it under either the GPL-3 or
+the MIT licence (`License: GPL-3 | MIT + file LICENSE` in `DESCRIPTION`).
+The Python package `omop_etl` is MIT (`pyproject.toml`). The full MIT
+text is in [`LICENSE.md`](LICENSE.md); `LICENSE` is the two-line
+`YEAR` / `COPYRIGHT HOLDER` stub that R's `MIT + file LICENSE` form
+requires. GitHub cannot match that stub to a licence, so the repository
+page lists the licence as "Other" (`NOASSERTION`); the terms above are
+the ones that apply.
