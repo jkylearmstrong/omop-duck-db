@@ -8,7 +8,7 @@ import pytest
 
 from omop_etl.encounter_fields import (EncounterFieldsError, PRIMARY_PAYER_PLAN, backfill_encounter_fields, encode_encounter_fields,
                                        extract_encounter_fields, extract_site_encounter_fields, join_encounter_fields,
-                                       load_encounter_fields, save_encounter_fields)
+                                       load_encounter_fields, save_encounter_fields, stay_overlay)
 
 VOCAB = [  # concept_id, name, vocabulary, code, standard
     (1001, "Medicare", "SOP", "1", "S"), (1002, "Medicare FFS", "SOP", "11", "S"), (1005, "Private health insurance", "SOP", "5", "S"),
@@ -175,3 +175,45 @@ def test_overlay_never_writes_the_site_db_and_site_driver(site):
     assert len(cols) == back.shape[1] - 2 and joined["admit_hour"].tolist()[:2] == [14, 8]
     with pytest.raises(EncounterFieldsError):
         join_encounter_fields(frame.assign(visit_occurrence_id=[7, 8, 9, 10]), back)
+
+
+def test_overlay_widens_ids_for_64_bit_keys(tmp_path):
+    """E10 (real data): hashed 64-bit visit / person ids overflowed the INTEGER id columns of the overlay's cost table."""
+    con = duckdb.connect(str(tmp_path / "omop_a.duckdb"))
+    con.execute("CREATE TABLE visit_occurrence (visit_occurrence_id BIGINT, person_id BIGINT, visit_concept_id INTEGER, visit_start_date DATE, "
+                "visit_end_date DATE, visit_start_datetime TIMESTAMP, visit_end_datetime TIMESTAMP, provider_id BIGINT, visit_source_value VARCHAR)")
+    big_v, big_p = 7_000_000_000_000_000_001, 6_000_000_000_000_000_002
+    con.execute("INSERT INTO visit_occurrence VALUES (?, ?, 9201, DATE '2021-01-04', DATE '2021-01-07', NULL, NULL, NULL, 'E1')", [big_v, big_p])
+    con.execute("CREATE TABLE cost (cost_id INTEGER, cost_event_id INTEGER, cost_domain_id VARCHAR, cost_type_concept_id INTEGER, "
+                "drg_concept_id INTEGER, drg_source_value VARCHAR)")  # a site builder's narrow ids
+    con.close()
+    (tmp_path / "ENCOUNTER.csv").write_text(ENC)
+    ov = stay_overlay(tmp_path / "omop_a.duckdb", pd.DataFrame({"visit_occurrence_id": [big_v]}), vocabulary_db=None)
+    r = backfill_encounter_fields(ov, tmp_path / "ENCOUNTER.csv")
+    assert (r["matched"], r["drg"], r["payer_primary"]) == (1, 1, 1)
+    assert ov.execute("SELECT cost_event_id FROM cost").fetchone()[0] == big_v
+    assert ov.execute("SELECT person_id FROM payer_plan_period").fetchone()[0] == big_p
+    raw = extract_encounter_fields(ov, pd.DataFrame({"visit_occurrence_id": [big_v]}))
+    assert raw.loc[0, "payer_group"] == "medicare" and raw.loc[0, "drg_missing"] == 0.0
+    ov.close()
+
+
+def test_nulls_from_real_site_tables_do_not_break_extraction(tmp_path):
+    """E10 (real data): pd.NA from nullable integer columns (payer without concept, secondary-only payer, DRG without concept, untimed visits)."""
+    _site_db(tmp_path / "omop_a.duckdb", with_vocab=False)
+    con = duckdb.connect(str(tmp_path / "omop_a.duckdb"))
+    con.execute("INSERT INTO payer_plan_period (payer_plan_period_id, person_id, payer_plan_period_start_date, payer_plan_period_end_date, "
+                "payer_concept_id, payer_source_value, plan_source_value) VALUES "
+                "(1, 1, DATE '2021-01-04', DATE '2021-01-07', NULL, '21', 'PCORnet PAYER_TYPE_PRIMARY'), "
+                "(2, 2, DATE '2021-02-06', DATE '2021-02-08', NULL, '5', 'PCORnet PAYER_TYPE_SECONDARY'), "
+                "(3, 3, DATE '2021-03-01', DATE '2021-03-02', NULL, NULL, 'PCORnet PAYER_TYPE_PRIMARY')")
+    con.execute("INSERT INTO cost (cost_id, cost_event_id, cost_domain_id, cost_type_concept_id, drg_concept_id, drg_source_value) VALUES "
+                "(1, 1, 'Visit', 32817, NULL, '291'), (2, 2, 'Visit', 32817, 2003, '470')")
+    raw = extract_encounter_fields(con, pd.DataFrame({"visit_occurrence_id": [1, 2, 3, 4]}))
+    con.close()
+    assert raw["payer_group"].tolist()[:3] == ["medicaid", None, None]  # secondary only: no primary group; no code: missing
+    assert raw["payer_secondary_any"].tolist() == [0.0, 1.0, 0.0, 0.0]
+    assert raw["drg_missing"].tolist() == [0.0, 0.0, 1.0, 1.0] and raw["mdc"].isna().all()  # no vocabulary: no MDC
+    assert raw["admit_hour"].isna().sum() == 3 and raw.loc[2, "admit_hour"] == 9
+    enc, _ = encode_encounter_fields(raw, min_share=0.0)
+    assert enc.select_dtypes(exclude="number").empty
