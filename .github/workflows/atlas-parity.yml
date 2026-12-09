@@ -1,0 +1,56 @@
+name: ATLAS parity
+
+# Generates every shipped Circe cohort in ATLAS's WebAPI (2.15.2) on a PostgreSQL copy of the synthetic fixture CDM and fails
+# unless the rows equal the package's own DuckDB run (scripts/atlas/atlas_parity.py). WebAPI refuses DuckDB sources, so this is
+# how ATLAS works with the package. Synthetic data only. Expected runtime: 4-8 minutes (image pulls and WebAPI's first start);
+# the comparison itself takes seconds.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "scripts/atlas/**"
+      - "inst/cohorts/*.circe.json"
+      - "python/omop_etl/circe.py"
+      - "python/omop_etl/embedded_postgres.py"
+      - "python/omop_etl/load_sql.py"
+      - "tests/test_atlas_fixture.py"
+      - ".github/workflows/atlas-parity.yml"
+
+jobs:
+  webapi-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the package with the PostgreSQL extra
+        # scipy (the ml extra): `import omop_etl` loads omop_etl.negative_controls, which imports scipy at module level
+        run: python -m pip install -e ".[postgres,ml]"
+
+      - name: Start PostgreSQL and WebAPI
+        run: docker compose -f scripts/atlas/docker-compose.yml up -d postgres webapi
+
+      - name: Build the fixture CDM
+        run: python scripts/atlas/make_cdm.py scripts/atlas/data/cdm.duckdb
+
+      - name: Load into PostgreSQL, generate in WebAPI, compare with DuckDB
+        run: python scripts/atlas/atlas_parity.py --duckdb scripts/atlas/data/cdm.duckdb --wait 600 --strict --out atlas-parity.json
+
+      - name: WebAPI log on failure
+        if: failure()
+        run: docker compose -f scripts/atlas/docker-compose.yml logs --tail 200 webapi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: atlas-parity
+          path: atlas-parity.json
+          if-no-files-found: ignore
+
+      - name: Stop the stack
+        if: always()
+        run: docker compose -f scripts/atlas/docker-compose.yml down -v
