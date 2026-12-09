@@ -160,6 +160,7 @@ def _build_chronosite_module(n_in: int, d_clin: int, d_site: int, n_sites: int, 
             site_idx=None,
             *,
             use_site_residual: bool = True,
+            site_keep=None,
         ):
             gated_m = m_rel * self.miss_gate(m_rel)
             h = self.in_proj(torch.cat([x, gated_m], dim=-1))
@@ -168,7 +169,11 @@ def _build_chronosite_module(n_in: int, d_clin: int, d_site: int, n_sites: int, 
             z_bottleneck = 0.5 * z_clin + 0.5 * self.concept_reconstruct(axes)
 
             if use_site_residual and site_idx is not None:
-                z_site = self.site_to_res(self.site_emb(site_idx))
+                # Centred over the training sites, so dropping the residual (zero-shot) means "an average site" rather than
+                # shifting every logit by the mean residual.
+                z_site = self.site_to_res(self.site_emb(site_idx)) - self.site_to_res(self.site_emb.weight).mean(dim=0)
+                if site_keep is not None:
+                    z_site = z_site * site_keep
                 z = z_bottleneck + 0.25 * z_site
             else:
                 z = z_bottleneck
@@ -204,6 +209,9 @@ def fit_predict_chronosite(
     x_adapt: np.ndarray | None = None,
     y_adapt: np.ndarray | None = None,
     adapt_epochs: int = 15,
+    val_fraction: float = 0.1,
+    patience: int = 5,
+    site_dropout: float = 0.3,
 ) -> ChronoSiteResult:
     """Train ChronoSite-Net on multi-site data and predict on ``x_test``.
 
@@ -213,6 +221,14 @@ def fit_predict_chronosite(
     - When ``x_adapt`` and ``y_adapt`` are provided (**few-shot LOSO**), the
       clinical backbone is frozen and a lightweight site residual + calibration
       bias is adapted on the target site's labeled stays.
+
+    Calibration (fixed after E29, where the temporal hold-out gave slope 0.33 and O/E 1.88):
+
+    - ``val_fraction`` of the training rows is held out **by distinct row** (copies of an upsampled row never straddle it;
+      :func:`omop_etl.deep_models._validation_split`) and training stops after ``patience`` epochs without a better validation BCE;
+      the best weights are kept. Without it the net memorised the repeated minority rows of a 50/50 sample.
+    - The site residual is centred over the training sites and dropped for a random ``site_dropout`` share of rows each batch, so
+      the residual-free path used zero-shot is trained and has the right intercept.
     """
     torch = _torch()
     torch.manual_seed(int(random_state))
@@ -233,29 +249,37 @@ def fit_predict_chronosite(
     )
     opt = torch.optim.AdamW(net.parameters(), lr=lr, weight_decay=weight_decay)
 
-    x_t = torch.from_numpy(x_tr_s)
-    m_t = torch.from_numpy(m_rel_tr)
-    y_t = torch.from_numpy(y_tr)
-    g_t = torch.from_numpy(g_tr)
+    from omop_etl.deep_models import _validation_split
+
+    va, fit_rows = _validation_split(
+        np.hstack([np.nan_to_num(np.asarray(x_train, dtype=np.float32), nan=np.inf), g_tr[:, None]]),
+        float(val_fraction),
+        np.random.default_rng(int(random_state)),
+    )
+    x_all, m_all = torch.from_numpy(x_tr_s), torch.from_numpy(m_rel_tr)
+    y_all, g_all = torch.from_numpy(y_tr), torch.from_numpy(g_tr)
+    x_t, m_t, y_t, g_t = x_all[fit_rows], m_all[fit_rows], y_all[fit_rows], g_all[fit_rows]
     oh_t = torch.nn.functional.one_hot(g_t, num_classes=max(len(uniq_sites), 1)).float()
     h_tgt = (
-        torch.from_numpy(np.asarray(horizon_targets_train, dtype=np.int64))
+        torch.from_numpy(np.asarray(horizon_targets_train, dtype=np.int64)[fit_rows])
         if horizon_targets_train is not None
         else None
     )
+    best, bad, best_state = float("inf"), 0, None
 
     losses: list[float] = []
     n = len(x_t)
-    net.train()
     for _ in range(int(epochs)):
+        net.train()
         perm = torch.randperm(n)
         ep_loss = 0.0
         batches = 0
         for i in range(0, n, int(batch_size)):
             idx = perm[i : i + int(batch_size)]
             opt.zero_grad()
+            keep = (torch.rand(len(idx), 1) >= float(site_dropout)).float()
             p_30d, h_probs, _, z_clin = net(
-                x_t[idx], m_t[idx], g_t[idx], use_site_residual=True
+                x_t[idx], m_t[idx], g_t[idx], use_site_residual=True, site_keep=keep
             )
             p_clamped = p_30d.clamp(1e-6, 1.0 - 1e-6)
             bce_loss = -(
@@ -275,6 +299,21 @@ def fit_predict_chronosite(
             ep_loss += float(loss.item())
             batches += 1
         losses.append(ep_loss / max(batches, 1))
+        if len(va):
+            net.eval()
+            with torch.no_grad():
+                pv, _, _, _ = net(x_all[va], m_all[va], g_all[va], use_site_residual=True)
+                pv = pv.clamp(1e-6, 1.0 - 1e-6)
+                v = float(-(y_all[va] * torch.log(pv) + (1.0 - y_all[va]) * torch.log(1.0 - pv)).mean())
+            if v < best - 1e-5:
+                best, bad = v, 0
+                best_state = {k: t.detach().clone() for k, t in net.state_dict().items()}
+            else:
+                bad += 1
+                if bad >= int(patience):
+                    break
+    if best_state is not None:
+        net.load_state_dict(best_state)
 
     # Optional few-shot adaptation on target site
     adapt_site_vec = None

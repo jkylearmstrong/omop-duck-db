@@ -56,3 +56,31 @@ def test_loso_arena_end_to_end():
     }
     assert len(arena.per_site) == 5 * 5
     assert arena.summary["mean_auroc"].between(0.5, 1.0).all()
+
+
+def test_chronosite_is_calibrated_after_upsampled_training():
+    # E29 regression: trained on a 50/50 sample made by repeating minority rows, ChronoSite-Net memorised them
+    # (temporal hold-out slope 0.33). Early stopping on distinct rows keeps the slope near 1 after the prevalence shift.
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.metrics import roc_auc_score
+
+    rng = np.random.default_rng(1)
+    n, k = 6000, 10
+    x = rng.normal(size=(n, k)).astype(np.float32)
+    s = rng.choice(["a", "b", "c", "d"], size=n)
+    off = {"a": 0.0, "b": 0.6, "c": -0.4, "d": 0.3}
+    logit = -2.2 + 0.9 * x[:, 0] - 0.6 * x[:, 1] + 0.4 * x[:, 2] + np.array([off[v] for v in s])
+    x[rng.random((n, k)) < 0.15] = np.nan
+    y = (rng.random(n) < 1 / (1 + np.exp(-logit))).astype(np.float32)
+    tr, te = np.arange(4500), np.arange(4500, n)
+    pos, neg = tr[y[tr] == 1], tr[y[tr] == 0]
+    idx = np.concatenate([neg, rng.choice(pos, len(neg))])
+    p = fit_predict_chronosite(x[idx], y[idx], s[idx], x[te], sites_test=s[te], epochs=35).probabilities_30d
+    prev = y[tr].mean()
+    odds = p / (1 - p) * prev / (1 - prev)
+    q = odds / (1 + odds)
+    lp = np.log(q / (1 - q)).reshape(-1, 1)
+    slope = float(LogisticRegression(C=1e6).fit(lp, y[te]).coef_[0, 0])
+    assert roc_auc_score(y[te], q) > 0.70
+    assert 0.6 < slope < 1.5  # was ~0.2 before the fix
+    assert 0.8 < y[te].mean() / q.mean() < 1.25
