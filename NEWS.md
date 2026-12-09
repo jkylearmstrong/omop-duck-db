@@ -1,6 +1,6 @@
-# omopduckdb (development version)
+# omopduckdb 0.48.0
 
-Encounter fields for the deep-model track, and fixes from the round-8 review of 0.47.0 (2026-12-08). No model, table or manuscript-text change: the shallow-models paper path is unchanged (the ETL's PCORnet date columns hold dates, which parse exactly as before).
+Encounter fields for the deep-model track, DQD concept-level checks, ATLAS via PostgreSQL, and fixes from the round-8 review of 0.47.0 (2026-12-08/09). No model, table or manuscript-text change: the shallow-models paper path is unchanged (the ETL's PCORnet date columns hold dates, which parse exactly as before).
 
 - **Single-column 12-hour datetimes keep their time.** `vectorized_strptime()` (R and Python) had no `%I`/`%p` format, so `'2020-03-01 4:15 PM'` in one column gave NULL; `DEFAULT_DATETIME_FORMATS` now holds 12-hour ISO, US and `%d%b%Y` shapes (with and without seconds, and `4:15PM`). The `parse_omop_datetime` macro appended `' 00:00:00'` to a date that already carried a time, so `parse_omop_datetime('2020-03-01 4:15 PM', NULL)` fell back to midnight and `'01JAN2020 4:15 PM'` / `'01JAN2020 16:15'` gave NULL; it now parses `date_col` on its own (12- and 24-hour shapes) before the date-only fallback. A 12-hour string never matches a 24-hour format and the reverse, so no value that parsed before changes.
 - **DQD catalog provenance**: `run_dqd_catalog()` / `run_dqd_full()` `Metadata` now carries `package_version`, `duckdb_version`, `database_fingerprint` (SHA-256 over the current schema's tables, columns, types and row counts) and `vocabulary_version` (from `cdm_source`). No path, file name or count is written. New `dqd_provenance(con)`.
