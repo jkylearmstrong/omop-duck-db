@@ -40,6 +40,14 @@ e.g.
 
 ## Refreshing the vocabulary
 
+- **Unpacking and verifying an Athena download**: after downloading your bundle ZIP from [Athena](https://athena.ohdsi.org/) (requires a free Athena account), unpack and validate the required CSVs (`CONCEPT.csv`, `VOCABULARY.csv`, `CONCEPT_RELATIONSHIP.csv`, `CONCEPT_ANCESTOR.csv`, `DOMAIN.csv`, `CONCEPT_CLASS.csv`, `RELATIONSHIP.csv`) with:
+
+  ```bash
+  python scripts/download_athena_vocab.py --zip path/to/vocabulary_download_v5.zip --out path/to/vocabulary_download
+  ```
+
+  **Manual CPT4 step:** Athena omits CPT4 concept names under the AMA licence. If your site uses CPT4 procedure codes, run Athena's bundled `cpt4.jar` inside the unpacked folder (requires a UMLS API key/licence) *before* `load_vocabulary()`; otherwise CPT4 procedure codes remain unmapped (`concept_id = 0`).
+
 - From a new download:
   `load_vocabulary("path/to/new_download", "omop_cdm.duckdb")`. Each
   table is truncated and reloaded inside its own transaction with a

@@ -15,12 +15,14 @@ End-to-end guide for a sister site or consortium hub starting from a fresh clone
 
 ## 1. Check the runtime environment
 
+**Recommended runtime:** pull the release container (`docker pull ghcr.io/jkylearmstrong/omop-duck-db:0.47.0`), which pins Python 3.13.17, R 4.6.1, DuckDB 2.0.1, Quarto, and CPU PyTorch together. For source installs, base `omopduckdb` needs **R >= 4.1**, while only optional `PatientLevelPrediction` / `DeepPatientLevelPrediction` (`Suggests`) need **R >= 4.5**.
+
 Verify Python, DuckDB, pandas, PyArrow, scikit-learn, XGBoost, NumPy, R, and Quarto against the checked-in reference (`config/reference_env.json`):
 
 ```bash
 python scripts/check_env.py
 # Inside a release container:
-python scripts/check_env.py --image ghcr.io/jkylearmstrong/omop-duck-db:0.36.0 --policy pinned
+python scripts/check_env.py --image ghcr.io/jkylearmstrong/omop-duck-db:0.47.0 --policy pinned
 ```
 
 ## 2. Raw PCORnet tables read by `etl_pcornet()` vs. post-build backfills

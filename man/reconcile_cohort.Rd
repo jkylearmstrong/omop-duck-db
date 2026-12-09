@@ -44,7 +44,7 @@ reconcile_cohort(
 \item{include_person_rows}{Return one row per reference patient with its reason.}
 }
 \value{
-A list with \code{counts}, \code{gaps}, \code{dates}, and \code{persons}.
+A list with \code{counts}, \code{gaps}, \code{dates}, and \code{persons} (\code{dates} and \code{persons} may be \code{NULL}).
 }
 \description{
 Returns the patient-level overlap (\code{counts}) and reasons for missing patients (\code{gaps}).

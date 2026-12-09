@@ -170,7 +170,7 @@ explain_cohort_gaps <- function(con, reference, definition = NULL, cohort = NULL
 #'
 #' @inheritParams explain_cohort_gaps
 #' @param index_date_col Optional name of a date column in `reference`.
-#' @return A list with `counts`, `gaps`, `dates`, and `persons`.
+#' @return A list with `counts`, `gaps`, `dates`, and `persons` (`dates` and `persons` may be `NULL`).
 #' @examples
 #' \dontrun{
 #' # a legacy extraction's patient list (one identifier per row, optionally its index date)
