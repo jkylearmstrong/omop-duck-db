@@ -81,10 +81,12 @@ holds ETL output (it would duplicate every row); pass `overwrite = TRUE` to empt
 
 ## Docker image
 
-Every version tag publishes an image to GitHub Container Registry (not Docker Hub); the build runs both test suites. The badge above shows the latest build and links to the package page.
+Every version tag publishes a multi-arch (amd64, arm64) image to GitHub Container Registry and mirrors the same tags to Docker Hub (`jkylearmstrong/omop-duck-db`); the build runs both test suites. The badge above shows the latest build and links to the package page.
 
 ```bash
 docker pull ghcr.io/jkylearmstrong/omop-duck-db:latest
+# or, from Docker Hub
+docker pull jkylearmstrong/omop-duck-db:latest
 ```
 
 ## Guides
