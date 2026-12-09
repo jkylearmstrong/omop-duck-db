@@ -84,8 +84,10 @@ def backfill_encounter_fields(con, encounter, *, provider=None, dry_run: bool = 
     ``encounter`` / ``provider``: ``.csv``, ``.parquet`` or single-file ``.zip``. Encounters are matched to visits by
     ``visit_source_value`` = ``ENCOUNTERID`` (as the converter writes it); a field whose raw rows for one encounter disagree is left
     alone. Tables or columns the database does not have are skipped. Returns counts (``matched``, ``times_start``, ``times_end``,
-    ``admitted_from``, ``payer_primary``, ``payer_secondary``, ``drg``, ``drg_concept``, ``provider_specialty``,
-    ``visit_provider``); with ``dry_run`` they are what would be written."""
+    ``admitted_from``, ``payer_primary``, ``payer_secondary``, ``drg``, ``drg_concept``, ``provider_specialty``, ``provider_added``,
+    ``visit_provider``); with ``dry_run`` they are what would be written. With ``provider``, a provider named by an encounter but missing
+    from the database is added, and a visit whose provider is missing or has no specialty is linked to its encounter's provider when that
+    one has a specialty; a link to a provider with a specialty is never replaced."""
     from omop_etl.build_omop_cdm import _insert_mapped_cols
     from omop_etl.lab_text import _date_sql, _hhmm_sql, _open_raw_relation
 
@@ -96,7 +98,7 @@ def backfill_encounter_fields(con, encounter, *, provider=None, dry_run: bool = 
     if "visit_source_value" not in vcols:
         raise EncounterFieldsError("visit_occurrence has no visit_source_value (the ENCOUNTERID) to match encounters on.")
     out = dict.fromkeys(("matched", "times_start", "times_end", "admitted_from", "payer_primary", "payer_secondary", "drg", "drg_concept",
-                         "provider_specialty", "visit_provider"), 0)
+                         "provider_specialty", "provider_added", "visit_provider"), 0)
     has_concept = "concept" in have_t
     temps = ("_ef_raw", "_ef", "_ef_prov")
     try:
@@ -194,9 +196,24 @@ def backfill_encounter_fields(con, encounter, *, provider=None, dry_run: bool = 
                         if out["provider_specialty"] and not dry_run:
                             src_set = ", specialty_source_value = coalesce(p.specialty_source_value, s.code)" if "specialty_source_value" in pcols else ""
                             con.execute(f"UPDATE provider p SET specialty_concept_id = {nucc}{src_set} FROM _ef_prov s WHERE {cond}")
+                        # a provider the stays' encounters name that the database does not hold under its PROVIDERID (E10: site builders
+                        # keyed providers differently): add it, so the visit can be linked to the encounter's own provider below
+                        new_p = """FROM _ef_prov s WHERE s.code IS NOT NULL AND s.prov IN (SELECT prov FROM _ef WHERE prov IS NOT NULL)
+                            AND NOT EXISTS (SELECT 1 FROM provider p WHERE trim(CAST(p.provider_source_value AS VARCHAR)) = s.prov)"""
+                        out["provider_added"] = int(fetchone(con.execute(f"SELECT count(*) {new_p}"))[0])
+                        if out["provider_added"] and not dry_run:
+                            _insert_mapped_cols(con, "provider", {
+                                "provider_id": "(SELECT coalesce(max(provider_id), 0) FROM provider) + row_number() OVER (ORDER BY s.prov)",
+                                "provider_source_value": "s.prov", "specialty_concept_id": f"coalesce({nucc}, 0)", "specialty_source_value": "s.code",
+                                "gender_concept_id": "0", "specialty_source_concept_id": "0", "gender_source_concept_id": "0"}, new_p)
             if "provider_id" in vcols and "provider_source_value" in pcols:
-                cond = ("v.visit_occurrence_id = e.vid AND v.provider_id IS NULL AND e.prov IS NOT NULL AND p.provider_id = "
-                        "(SELECT min(p2.provider_id) FROM provider p2 WHERE trim(CAST(p2.provider_source_value AS VARCHAR)) = e.prov)")
+                # link the visit to its encounter's provider when it has none, or when the one it has carries no specialty and the
+                # encounter's own provider does (a link that holds a specialty is never replaced)
+                no_spec = ("(v.provider_id IS NULL OR NOT EXISTS (SELECT 1 FROM provider q WHERE q.provider_id = v.provider_id "
+                           "AND coalesce(q.specialty_concept_id, 0) <> 0))")
+                cond = (f"v.visit_occurrence_id = e.vid AND e.prov IS NOT NULL AND {no_spec} AND v.provider_id IS DISTINCT FROM p.provider_id "
+                        "AND p.provider_id = (SELECT min(p2.provider_id) FROM provider p2 WHERE trim(CAST(p2.provider_source_value AS VARCHAR)) = e.prov) "
+                        "AND (v.provider_id IS NULL OR coalesce(p.specialty_concept_id, 0) <> 0)")
                 n = f"SELECT count(*) FROM visit_occurrence v, _ef e, provider p WHERE {cond}"
                 out["visit_provider"] = int(fetchone(con.execute(n))[0])
                 if out["visit_provider"] and not dry_run:
@@ -413,29 +430,38 @@ def extract_site_encounter_fields(db_dir: str | os.PathLike, private_dir: str | 
         if need:
             raise EncounterFieldsError(f"{f.name} lacks {sorted(need)}.")
         db = Path(db_dir) / db_pattern.format(site=site)
-        best, best_share, files = None, -1.0, list((encounter or {}).get(site, []) or [])
-        for path in files:
-            con = stay_overlay(db, feat, vocabulary_db=vocabulary_db)
-            try:
-                share = backfill_encounter_fields(con, path, dry_run=True)["matched"] / max(len(feat), 1)
-            finally:
-                con.close()
-            if share > best_share:
-                best, best_share = path, share
+        best, best_i, best_share, files = None, None, -1.0, list((encounter or {}).get(site, []) or [])
         con = stay_overlay(db, feat, vocabulary_db=vocabulary_db)
         try:
+            for i, path in enumerate(files):  # the extract version that matches the most stays (reads the ENCOUNTERID column only)
+                share = _match_share(con, path, len(feat))
+                if share > best_share:
+                    best, best_i, best_share = path, i, share
             counts = backfill_encounter_fields(con, best, provider=(provider or {}).get(site)) if best is not None else {}
             r = extract_encounter_fields(con, feat)
         finally:
             con.close()
         r.insert(0, "site_source", feat["site_source"].astype(str).to_numpy())
         raws.append(r)
-        summary_sites.append({"match_share": round(best_share, 3) if best is not None else None, "n_candidates": len(files),
+        summary_sites.append({"match_share": round(best_share, 3) if best is not None else None, "n_candidates": len(files), "chosen_index": best_i,
                               **{f"{k}_share": round(v / max(len(feat), 1), 3) for k, v in counts.items() if k != "matched"}})
     raw = pd.concat(raws, ignore_index=True)
     table, cats = encode_encounter_fields(raw, min_share=min_share)
     fill = {c: round(float(raw[c].notna().mean()), 3) for c in ("admit_hour", "payer_group", "mdc", "drg_severity", "admit_source", "specialty")}
     return {"table": table, "categories": cats, "summary": {"n_sites": len(sites), "fill_share": fill, "sites": summary_sites}}
+
+
+def _match_share(con, path, n_stays: int) -> float:
+    """Share of the overlay's stays whose ``visit_source_value`` is an ``ENCOUNTERID`` of the raw file (0 when it has no such column)."""
+    from omop_etl.lab_text import _open_raw_relation
+
+    with _open_raw_relation(path) as (src, _):
+        have = {r[0].upper(): r[0] for r in con.execute(f"DESCRIBE SELECT * FROM {src} LIMIT 0").fetchall()}
+        if "ENCOUNTERID" not in have:
+            return 0.0
+        n = fetchone(con.execute(f"""SELECT count(*) FROM visit_occurrence v WHERE trim(CAST(v.visit_source_value AS VARCHAR)) IN
+            (SELECT DISTINCT trim(CAST(r.{have['ENCOUNTERID']} AS VARCHAR)) FROM (SELECT {have['ENCOUNTERID']} FROM {src}) r)"""))[0]
+    return int(n) / max(n_stays, 1)
 
 
 def save_encounter_fields(out_dir: str | os.PathLike, result: Mapping[str, Any]) -> Path:

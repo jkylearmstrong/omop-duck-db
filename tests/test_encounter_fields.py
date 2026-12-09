@@ -217,3 +217,33 @@ def test_nulls_from_real_site_tables_do_not_break_extraction(tmp_path):
     assert raw["admit_hour"].isna().sum() == 3 and raw.loc[2, "admit_hour"] == 9
     enc, _ = encode_encounter_fields(raw, min_share=0.0)
     assert enc.select_dtypes(exclude="number").empty
+
+
+def test_missing_raw_provider_is_added_and_visit_relinked(tmp_path):
+    """E10 (real data): the site DB keyed providers differently, so the encounter's PROVIDERID was absent and the visit's own provider
+    carried no specialty. The raw provider is added and the visit relinked; a link that already has a specialty is kept."""
+    _site_db(tmp_path / "omop_a.duckdb")
+    con = duckdb.connect(str(tmp_path / "omop_a.duckdb"))
+    con.execute("UPDATE visit_occurrence SET provider_id = 11 WHERE visit_occurrence_id = 3")  # E3 has no raw PROVIDERID: keep as is
+    con.execute("UPDATE visit_occurrence SET provider_id = 12 WHERE visit_occurrence_id = 1")
+    con.execute("INSERT INTO provider (provider_id, provider_source_value, specialty_concept_id) VALUES (12, 'OTHER_KEY', 0)")
+    con.execute("UPDATE provider SET provider_source_value = 'X10' WHERE provider_id = 10")  # PR10 no longer present by source value
+    con.execute("UPDATE provider SET specialty_concept_id = 4001 WHERE provider_id = 11")  # visit 3's link has a specialty
+    con.close()
+    enc = ENC.replace("E3,P3,IP,2021-03-01,07:00,2021-03-02,12:00,NI,NI,,92,01,", "E3,P3,IP,2021-03-01,07:00,2021-03-02,12:00,NI,NI,,92,01,PR10")
+    (tmp_path / "ENCOUNTER.csv").write_text(enc)
+    (tmp_path / "PROVIDER.csv").write_text(PROV)
+    con = duckdb.connect(str(tmp_path / "omop_a.duckdb"))
+    dry = backfill_encounter_fields(con, tmp_path / "ENCOUNTER.csv", provider=tmp_path / "PROVIDER.csv", dry_run=True)
+    assert dry["provider_added"] == 1
+    r = backfill_encounter_fields(con, tmp_path / "ENCOUNTER.csv", provider=tmp_path / "PROVIDER.csv")
+    assert r["provider_added"] == 1
+    new_id, spec = con.execute("SELECT provider_id, specialty_concept_id FROM provider WHERE provider_source_value = 'PR10'").fetchone()
+    assert spec == 4003
+    links = dict(con.execute("SELECT visit_occurrence_id, provider_id FROM visit_occurrence").fetchall())
+    assert links[2] == new_id  # visit 2 pointed at a provider without specialty: relinked to the encounter's own provider
+    assert links[1] == 11  # PR11 (now with specialty 4002) replaces OTHER_KEY, which has none
+    assert links[3] == 11  # a link that already holds a specialty is never replaced
+    again = backfill_encounter_fields(con, tmp_path / "ENCOUNTER.csv", provider=tmp_path / "PROVIDER.csv")
+    assert (again["provider_added"], again["visit_provider"]) == (0, 0)
+    con.close()
