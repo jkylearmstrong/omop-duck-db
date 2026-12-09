@@ -12,7 +12,7 @@ LightGBM +0.004). This module builds that table:
   the vocabulary has no such rows), kept when they cover ``min_share`` to ``max_share`` of the training stays, with near-duplicates
   (Jaccard of their stay sets >= ``max_jaccard``) dropped in favour of the more general one. Each group is labelled ``lab_order``
   when its own concept, or at least half of its member rows, are in the ``Measurement`` domain, else ``intervention``.
-* :func:`encode_procedure_groups` - ``proc_n``, ``proc_n_distinct``, ``proc_any``, ``proc_days_last_to_discharge`` and one 0/1
+* :func:`encode_procedure_groups` - ``proc_n`` (distinct concept-days), ``proc_rows`` (``procedure_occurrence`` rows), ``proc_n_distinct``, ``proc_any``, ``proc_days_last_to_discharge`` and one 0/1
   ``proc_grp_<concept_id>`` flag per group, for any stays, with the fitted groups (so a new site gets the same columns).
 * :func:`extract_site_procedure_groups` - all of the above for every site of a run's private folder (site databases opened
   read-only); ``save`` / ``load`` handle the row-level table (keep it private).
@@ -36,7 +36,7 @@ __all__ = ["stay_procedures", "fit_procedure_groups", "encode_procedure_groups",
 #: Group classes; ``classes=`` of :func:`encode_procedure_groups` / :func:`extract_site_procedure_groups` takes a subset.
 PROCEDURE_CLASSES = ("lab_order", "intervention")
 _KEYS = ["site_source", "visit_occurrence_id"]
-_COUNTS = ["proc_n", "proc_n_distinct", "proc_any", "proc_days_last_to_discharge"]
+_COUNTS = ["proc_n", "proc_rows", "proc_n_distinct", "proc_any", "proc_days_last_to_discharge"]
 
 
 class ProcedureGroupsError(RuntimeError):
@@ -48,9 +48,10 @@ def _tables(con) -> set[str]:
 
 
 def stay_procedures(con, stays: pd.DataFrame) -> pd.DataFrame:
-    """``[visit_occurrence_id, concept_id, procedure_date, visit_end_date]`` for the procedures of ``stays`` (``visit_occurrence_id``)
-    in ``con`` (a connection with ``visit_occurrence`` and ``procedure_occurrence``). Rows without a standard concept keep
-    ``concept_id`` 0 (they count in ``proc_n`` only). Duplicates (same stay, concept and date) are dropped."""
+    """``[visit_occurrence_id, concept_id, procedure_date, visit_end_date, n_rows]`` for the procedures of ``stays``
+    (``visit_occurrence_id``) in ``con`` (a connection with ``visit_occurrence`` and ``procedure_occurrence``): one row per stay,
+    concept and date, ``n_rows`` counting the distinct ``procedure_occurrence`` rows behind it. Rows without a standard concept keep
+    ``concept_id`` 0 (they count in ``proc_n`` / ``proc_rows`` only)."""
     if not {"visit_occurrence", "procedure_occurrence"} <= _tables(con):
         raise ProcedureGroupsError("the database needs visit_occurrence and procedure_occurrence.")
     con.register("_pg_stays", pd.DataFrame({"vid": stays["visit_occurrence_id"].astype("int64").to_numpy()}))
@@ -58,13 +59,16 @@ def stay_procedures(con, stays: pd.DataFrame) -> pd.DataFrame:
         return con.execute("""
             WITH v AS (SELECT v.visit_occurrence_id AS vid, v.person_id AS pid, v.visit_start_date AS vsd, v.visit_end_date AS ved
                        FROM visit_occurrence v JOIN _pg_stays s ON s.vid = v.visit_occurrence_id),
-                 p AS (SELECT v.vid, coalesce(p.procedure_concept_id, 0) AS concept_id, p.procedure_date, v.ved
+                 p AS (SELECT v.vid, coalesce(p.procedure_concept_id, 0) AS concept_id, p.procedure_date, v.ved,
+                              p.procedure_occurrence_id AS poid
                        FROM procedure_occurrence p JOIN v ON p.visit_occurrence_id = v.vid
                        UNION ALL
-                       SELECT v.vid, coalesce(p.procedure_concept_id, 0), p.procedure_date, v.ved
+                       SELECT v.vid, coalesce(p.procedure_concept_id, 0), p.procedure_date, v.ved, p.procedure_occurrence_id
                        FROM procedure_occurrence p JOIN v ON p.person_id = v.pid AND p.procedure_date BETWEEN v.vsd AND v.ved
                        WHERE p.visit_occurrence_id IS NULL OR p.visit_occurrence_id <> v.vid)
-            SELECT DISTINCT vid AS visit_occurrence_id, CAST(concept_id AS BIGINT) AS concept_id, procedure_date, ved AS visit_end_date FROM p
+            SELECT vid AS visit_occurrence_id, CAST(concept_id AS BIGINT) AS concept_id, procedure_date, ved AS visit_end_date,
+                   count(DISTINCT poid) AS n_rows
+            FROM p GROUP BY 1, 2, 3, 4
             """).df()
     finally:
         con.unregister("_pg_stays")
@@ -136,16 +140,25 @@ def fit_procedure_groups(con, procedures: pd.DataFrame, train_stays: Sequence[in
     lvl = anc.groupby("group_id")["lvl"].max()
     cand = (pd.DataFrame({"share": cand, "lvl": lvl.reindex(cand.index).fillna(0)}).rename_axis("group_id").reset_index()
             .sort_values(["share", "lvl", "group_id"], ascending=[False, False, True], kind="mergesort").set_index("group_id")["share"])
-    pos = {v: i for i, v in enumerate(train)}
-    kept, sets = [], []
-    by_group = stay_grp[stay_grp["group_id"].isin(cand.index)].groupby("group_id")["visit_occurrence_id"]
-    members_of = {g: {pos[v] for v in s} for g, s in by_group}
-    for g in cand.index:
-        s = members_of[g]
-        if any(len(s & t) / len(s | t) >= max_jaccard for t in sets):
-            continue
-        kept.append(int(g))
-        sets.append(s)
+    # pairwise overlaps of the candidates' stay sets in one sparse product (E23: a set loop took about 3 minutes for 500 groups)
+    from scipy import sparse
+
+    sg = stay_grp[stay_grp["group_id"].isin(cand.index)]
+    col = pd.Series(np.arange(len(cand)), index=cand.index)
+    row = pd.Series(np.arange(len(train)), index=train)
+    m = sparse.csc_matrix((np.ones(len(sg), dtype=np.float32), (row.reindex(sg["visit_occurrence_id"]).to_numpy(),
+                                                                col.reindex(sg["group_id"]).to_numpy())), shape=(len(train), len(cand)))
+    inter = (m.T @ m).toarray()
+    size = np.diag(inter).copy()
+    kept_idx: list[int] = []
+    for j in range(len(cand)):
+        if kept_idx:
+            k_ = np.asarray(kept_idx)
+            jac = inter[j, k_] / (size[j] + size[k_] - inter[j, k_])
+            if (jac >= max_jaccard).any():
+                continue
+        kept_idx.append(j)
+    kept = [int(cand.index[j]) for j in kept_idx]
     info = con.execute(f"SELECT concept_id, concept_name, vocabulary_id, domain_id FROM concept WHERE concept_id IN ({', '.join(map(str, kept)) or 'NULL'})"
                        ).df().set_index("concept_id") if kept else pd.DataFrame(columns=["concept_name", "vocabulary_id", "domain_id"])
     # class from the vocabulary's own domain: the group concept's domain, else the domain of most of its member rows
@@ -192,6 +205,8 @@ def encode_procedure_groups(procedures: pd.DataFrame, stays: pd.DataFrame, spec:
     last = g["procedure_date"].max()
     end = g["visit_end_date"].max()
     out["proc_n"] = out["visit_occurrence_id"].map(n).fillna(0).astype(float)
+    rows = g["n_rows"].sum() if "n_rows" in prc.columns else n
+    out["proc_rows"] = out["visit_occurrence_id"].map(rows).fillna(0).astype(float)
     out["proc_n_distinct"] = out["visit_occurrence_id"].map(nd).fillna(0).astype(float)
     out["proc_any"] = (out["proc_n"] > 0).astype(float)
     days = (pd.to_datetime(end) - pd.to_datetime(last)).dt.days

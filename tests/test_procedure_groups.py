@@ -83,8 +83,8 @@ def test_fit_and_encode_groups(tmp_path):
     assert groups[200]["class"] == "intervention" and groups[300]["class"] == "intervention"
     assert groups[200]["train_share"] == 0.5 and groups[300]["train_share"] == 0.25
     enc = encode_procedure_groups(lng, stays, spec)
-    assert list(enc.columns[:5]) == ["visit_occurrence_id", "proc_n", "proc_n_distinct", "proc_any", "proc_days_last_to_discharge"]
-    assert enc.loc[0, ["proc_n", "proc_grp_200", "proc_grp_300"]].tolist() == [3.0, 1.0, 1.0]
+    assert list(enc.columns[:6]) == ["visit_occurrence_id", "proc_n", "proc_rows", "proc_n_distinct", "proc_any", "proc_days_last_to_discharge"]
+    assert enc.loc[0, ["proc_n", "proc_rows", "proc_grp_200", "proc_grp_300"]].tolist() == [3.0, 4.0, 1.0, 1.0]  # the duplicate panel row counts in proc_rows
     assert enc.loc[1, ["proc_n", "proc_grp_200", "proc_grp_300", "proc_days_last_to_discharge"]].tolist() == [1.0, 0.0, 0.0, 3.0]
     only = encode_procedure_groups(lng, stays, spec, classes=["lab_order"])
     assert [c for c in only.columns if c.startswith("proc_grp_")] == [] and only["proc_n"].sum() == 0
