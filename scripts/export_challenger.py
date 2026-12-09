@@ -58,7 +58,7 @@ def main(argv=None) -> int:
     p.add_argument("--name", default="readmission-30d"); p.add_argument("--version", default="2")
     p.add_argument("--subgroup-col", action="append", default=[]); p.add_argument("--criteria"); p.add_argument("--n-boot", type=int, default=1000)
     p.add_argument("--skip-full", action="store_true", help="do not also fit the all-stays bundle")
-    p.add_argument("--extra-features", help="folder written by extract_encounter_fields.py: its columns are added to the study features "
+    p.add_argument("--extra-features", nargs="+", help="one or more folders (or parquets) written by extract_encounter_fields.py / extract_procedure_groups.py: their columns are added to the study features "
                    "(0.47.0; deep-model / champion track, never the paper); the champion comparator keeps its own features")
     a = p.parse_args(argv)
     t0 = time.time()

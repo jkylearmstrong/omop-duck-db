@@ -1,3 +1,17 @@
+# omopduckdb (development version)
+
+In-stay procedure groups for the deep-model / champion track. No default, model, table or manuscript-text change: the shallow-models paper path is unchanged.
+
+- **In-stay procedure groups** (opt-in). New module `omop_etl.procedure_groups` and `scripts/extract_procedure_groups.py`. They take every `procedure_occurrence` row of each index stay: the row carries the stay's visit, or the stay's person and a date inside the stay. Each standard concept is rolled up its own vocabulary's hierarchy: `concept_ancestor` ancestors 1 or 2 levels up that are standard or classification concepts, with `concept_relationship` 'Is a' where the vocabulary has no such rows. The output is:
+  - one 0/1 `proc_grp_<concept_id>` flag per group;
+  - `proc_n` (distinct concept-days), `proc_rows` (`procedure_occurrence` rows, as E20 counted them), `proc_n_distinct`, `proc_any` and `proc_days_last_to_discharge`.
+
+  Groups are chosen only on stays admitted before the temporal cut-off, and kept when they cover 1% to 60% of those stays. Near-duplicates (Jaccard ≥ 0.95) are dropped in favour of the more general group. Each group is labelled `lab_order` or `intervention` from the vocabulary's own domain, and `classes=` / `--classes` can keep one class. Site databases are attached read-only.
+  - Test E20 (2026-12-09): on the frozen hold-out, the groups lifted early-stopped XGBoost from 0.720 to 0.725 AUROC on top of the encounter fields (paired 95% CI +0.003 to +0.007), and LightGBM by +0.004.
+  - Test E22: most of the lift comes from the intervention groups (+0.004 on their own); lab-order groups add a little more (best AUPRC with both). No code list is written by hand.
+  - Test E23: the package reproduces E20 on the real data. 285 groups are identical and 40 more have the same stays under another id, because the package's tie-break keeps the higher-level ancestor. Held-out AUROC is 0.724 for XGBoost and LightGBM, against 0.725 and 0.724 in E20, and both pass the gate. The near-duplicate check now runs as one sparse product, after taking about 3 minutes as a set loop.
+- **Several extra-feature tables.** `load_study_frame(extra_features=)` and the `--extra-features` option of `run_challenger.py` and `export_challenger.py` take several folders or parquets, for example the encounter fields and the procedure groups together. The new `challenger.load_extra_table()` reads a folder holding `encounter_fields.parquet` or `procedure_groups.parquet`.
+
 # omopduckdb 0.48.0
 
 Encounter fields for the deep-model track, DQD concept-level checks, ATLAS via PostgreSQL, and fixes from the round-8 review of 0.47.0 (2026-12-08/09). No model, table or manuscript-text change: the shallow-models paper path is unchanged (the ETL's PCORnet date columns hold dates, which parse exactly as before).

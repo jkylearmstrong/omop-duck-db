@@ -134,7 +134,7 @@ def main(argv=None) -> int:
     p.add_argument("--external", action="append", default=[], metavar="NAME=PATH",
                    help="parquet of held-out probabilities made elsewhere (columns site_anon, visit_occurrence_id or person_id, and p): judged "
                         "against the champion like a network (repeatable)")
-    p.add_argument("--extra-features", help="folder written by extract_encounter_fields.py (encounter_fields.parquet): columns joined to "
+    p.add_argument("--extra-features", nargs="+", help="one or more folders (or parquets) written by extract_encounter_fields.py / extract_procedure_groups.py: columns joined to "
                    "the study features by site and visit, for every arch (0.47.0; the champion comparator keeps its own features)")
     p.add_argument("--blend", action="store_true",
                    help="also judge the equal-weight mean of the champion's probabilities and each network's (and, with several --archs, of all "
@@ -156,7 +156,7 @@ def main(argv=None) -> int:
     df = load_study_frame(a.private_dir, a.run_json, extra_features=a.extra_features)
     extra_cols = list(df.attrs.get("extra_columns", []))
     if extra_cols:
-        print(f"extra features joined (deep-model / champion track, not the paper): {len(extra_cols)} columns from {Path(a.extra_features).name}")
+        print(f"extra features joined (deep-model / champion track, not the paper): {len(extra_cols)} columns from {len(a.extra_features)} table(s)")
     _, te = temporal_split_rows(df, a.cutoff)
     crit = {**(json.loads(Path(a.criteria).read_text(encoding="utf-8")) if a.criteria else {}), "n_boot": a.n_boot}
     dev = device_report()
