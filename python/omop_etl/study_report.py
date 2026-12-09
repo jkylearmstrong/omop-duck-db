@@ -280,7 +280,7 @@ def default_model_grid(random_state: int = 42, n_jobs: int = -1) -> dict[str, tu
     from sklearn.linear_model import LogisticRegression
 
     def lr(C):
-        return lambda: LogisticRegression(C=C, max_iter=500, random_state=random_state)  # L2 is the default; the penalty argument was removed in scikit-learn 1.10
+        return lambda: LogisticRegression(C=C, max_iter=500, random_state=random_state)
 
     def rf(depth, leaf=1):
         return lambda: RandomForestClassifier(n_estimators=100, max_depth=depth, min_samples_split=10, min_samples_leaf=leaf,
