@@ -7,8 +7,10 @@ A registry is a private directory::
 
 * :func:`register` copies a bundle in (it must load and verify), as a ``challenger``, with an optional evaluation record.
 * :func:`check_promotion` compares a challenger's predictions with the champion's on the same stays (for example the temporal
-  hold-out) against :data:`DEFAULT_CRITERIA`: paired-bootstrap AUROC gain, Brier, calibration slope and O/E, sensitivity when the
-  top 10% are flagged, the worst site and the worst subgroup. It returns aggregate rows only (check, value, threshold, pass).
+  hold-out) against :data:`DEFAULT_CRITERIA`: paired-bootstrap AUROC gain, Brier, calibration slope, O/E and expected calibration
+  error, sensitivity when the top 10% are flagged, AUROC and O/E in the worst site and the worst subgroup, and (0.49.0) drift of the
+  challenger's scores and of the features between a reference period and the judged stays. It returns aggregate rows only (check,
+  value, threshold, pass, blocking).
 * :func:`promote` makes a challenger the champion. It refuses unless a passing :func:`check_promotion` result is given (or
   ``force=True`` with a reason); the old champion becomes ``retired`` and stays in the registry.
 * :func:`rollback` restores the previous champion; :func:`verify` re-checks every bundle's hashes.
@@ -30,7 +32,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 import pandas as pd
 
-__all__ = ["DEFAULT_CRITERIA", "RegistryError", "register", "list_models", "champion", "check_promotion", "promote", "rollback",
+__all__ = ["DEFAULT_CRITERIA", "RegistryError", "register", "list_models", "champion", "check_promotion", "feature_drift", "promote", "rollback",
            "verify", "load_registry"]
 
 #: Proposed promotion thresholds (plan of 2026-12-02); the study team sets the final numbers.
@@ -44,6 +46,12 @@ DEFAULT_CRITERIA: dict[str, Any] = {
     "site_auroc_drop_max": 0.02,    # worst site: champion AUROC - challenger AUROC at most this
     "subgroup_auroc_drop_max": 0.02,  # worst subgroup, same rule
     "min_group_events": 30,         # sites / subgroups with fewer events (or non-events) are not judged
+    "ece_max": 0.02,                # 0.49.0: challenger expected calibration error (10 risk bins)
+    "group_oe_range": (0.8, 1.25),  # 0.49.0: challenger observed / expected in the worst site and the worst subgroup
+    "score_psi_max": 0.2,           # 0.49.0 drift: challenger scores, reference period vs judged stays (with reference_scores=)
+    "feature_psi_max": 0.25,        # 0.49.0 drift: worst feature, reference vs judged stays (with feature_frames=)
+    "feature_missing_delta_max": 0.10,  # 0.49.0 drift: worst change in a feature's missing share
+    "drift_blocks": False,          # drift describes the data, not the challenger: reported, blocking only when True
     "n_boot": 1000,
     "seed": 42,
 }
@@ -129,10 +137,15 @@ def _enough(y: np.ndarray, k: int) -> bool:
 
 
 def check_promotion(y: Any, p_champion: Any, p_challenger: Any, *, sites: Any = None, subgroups: Mapping[str, Any] | None = None,
-                    criteria: Mapping[str, Any] | None = None) -> dict[str, Any]:
+                    criteria: Mapping[str, Any] | None = None, reference_scores: Any = None,
+                    feature_frames: tuple[pd.DataFrame, pd.DataFrame] | None = None) -> dict[str, Any]:
     """Judge a challenger against the champion on the same stays (rows aligned). ``sites``: a label per row for the worst-site check;
     ``subgroups``: ``{name: labels per row}`` (sex, race/ethnicity, age band). Returns ``{"passed", "checks": DataFrame, "criteria"}``;
-    a check that cannot be judged (too few events) is reported with ``passed = None`` and does not block."""
+    a check that cannot be judged (too few events) is reported with ``passed = None`` and does not block.
+
+    Drift (0.49.0): ``reference_scores`` are the challenger's scores on a reference period it was not fitted on (for example a
+    validation slice); ``feature_frames`` is ``(reference, judged)`` with the model's features (the judged frame row-aligned or not).
+    Drift rows block only with ``criteria={"drift_blocks": True}``; otherwise they are reported (``blocking`` False)."""
     from omop_etl.model_ablation import compare_model_runs
     from omop_etl.monitoring import calibration_summary
     from omop_etl.transport import evaluate_at_capacity
@@ -149,8 +162,8 @@ def check_promotion(y: Any, p_champion: Any, p_challenger: Any, *, sites: Any = 
     d = cmp_["difference"].set_index("metric")
     rows: list[dict[str, Any]] = []
 
-    def add(check: str, value: Any, threshold: str, ok: bool | None) -> None:
-        rows.append({"check": check, "value": value, "threshold": threshold, "passed": ok})
+    def add(check: str, value: Any, threshold: str, ok: bool | None, blocking: bool = True) -> None:
+        rows.append({"check": check, "value": value, "threshold": threshold, "passed": ok, "blocking": blocking})
 
     add("AUROC gain, lower 95% bound", float(d.loc["auroc", "delta_lo"]), f"> {c['auroc_delta_lo_min']}",
         bool(d.loc["auroc", "delta_lo"] > c["auroc_delta_lo_min"]))
@@ -160,6 +173,7 @@ def check_promotion(y: Any, p_champion: Any, p_challenger: Any, *, sites: Any = 
     add("Calibration slope", cal["slope"], f"{lo} to {hi}", None if cal["slope"] is None else bool(lo <= cal["slope"] <= hi))
     lo, hi = c["oe_range"]
     add("Observed / expected", cal["oe_ratio"], f"{lo} to {hi}", None if cal["oe_ratio"] is None else bool(lo <= cal["oe_ratio"] <= hi))
+    add("Expected calibration error", cal["ece"], f"<= {c['ece_max']}", None if cal["ece"] is None else bool(cal["ece"] <= c["ece_max"]))
     tf = float(c["top_fraction"])
     sa, sb = evaluate_at_capacity(yv, pa, tf)["sensitivity"], evaluate_at_capacity(yv, pb, tf)["sensitivity"]
     add(f"Sensitivity change, top {tf:.0%} flagged", float(sb - sa), f">= {c['sensitivity_delta_min']}", bool(sb - sa >= c["sensitivity_delta_min"]))
@@ -173,20 +187,75 @@ def check_promotion(y: Any, p_champion: Any, p_challenger: Any, *, sites: Any = 
             m = lab == g
             if _enough(yv[m], int(c["min_group_events"])):
                 drops[str(g)] = _auroc(yv[m], pa[m]) - _auroc(yv[m], pb[m])
+        glo, ghi = c["group_oe_range"]
         if not drops:
             add(f"Worst {name}: AUROC drop", None, f"<= {limit}", None)
+            add(f"Worst {name}: observed / expected", None, f"{glo} to {ghi}", None)
             return
         g = max(drops, key=drops.get)
         add(f"Worst {name}: AUROC drop ({g})", float(drops[g]), f"<= {limit}", bool(drops[g] <= limit))
+        # calibration per group. A group fails only when the 95% interval of its O/E lies wholly outside the band (log scale, standard
+        # error 1/sqrt(observed events)): small groups have noisy O/E, and on real data the incumbent champion's point O/E fell outside
+        # the band in a group of ~100 events (E27). The row names the group whose challenger O/E is furthest from 1 (or the worst failing
+        # one) and gives the champion's O/E in that group beside it.
+        oes, cis, champ = {}, {}, {}
+        for gg in drops:
+            m = lab.astype(str) == gg
+            obs, exp_b, exp_a = float(yv[m].sum()), float(pb[m].sum()), float(pa[m].sum())
+            oes[gg] = obs / exp_b if exp_b > 0 else float("inf")
+            champ[gg] = obs / exp_a if exp_a > 0 else float("inf")
+            half = 1.96 / np.sqrt(obs) if obs > 0 else np.inf
+            cis[gg] = (oes[gg] * np.exp(-half), oes[gg] * np.exp(half)) if np.isfinite(oes[gg]) else (np.inf, np.inf)
+
+        def dist(k: str) -> float:
+            return abs(np.log(oes[k])) if np.isfinite(oes[k]) and oes[k] > 0 else np.inf
+
+        failing = [k for k in oes if cis[k][1] < glo or cis[k][0] > ghi]
+        w = max(failing or list(oes), key=dist)
+        add(f"Worst {name}: observed / expected ({w}; 95% CI {cis[w][0]:.3f}-{cis[w][1]:.3f}; champion {champ[w]:.3f})", oes[w],
+            f"95% CI overlaps {glo} to {ghi}", not failing)
 
     if sites is not None:
         worst(sites, "site", float(c["site_auroc_drop_max"]))
     for name, labels in (subgroups or {}).items():
         worst(labels, f"{name} group", float(c["subgroup_auroc_drop_max"]))
+    drift_blocks = bool(c["drift_blocks"])
+    if reference_scores is not None:
+        from omop_etl.monitoring import population_stability_index
+
+        psi = population_stability_index(np.asarray(reference_scores, dtype=float), pb)
+        add("Score drift (PSI, reference vs judged)", psi, f"<= {c['score_psi_max']}", bool(psi <= c["score_psi_max"]), drift_blocks)
+    if feature_frames is not None:
+        fd = feature_drift(*feature_frames)
+        if len(fd):
+            top = fd.sort_values("psi", ascending=False).iloc[0]
+            add(f"Data drift (same for every model), worst feature PSI ({top['feature']})", float(top["psi"]), f"<= {c['feature_psi_max']}",
+                bool(top["psi"] <= c["feature_psi_max"]), drift_blocks)
+            top = fd.assign(a=fd["missing_delta"].abs()).sort_values("a", ascending=False).iloc[0]
+            add(f"Data drift (same for every model), worst missing-share change ({top['feature']})", float(top["missing_delta"]),
+                f"|x| <= {c['feature_missing_delta_max']}", bool(abs(top["missing_delta"]) <= c["feature_missing_delta_max"]), drift_blocks)
     checks = pd.DataFrame(rows)
-    judged = checks["passed"].dropna()
+    judged = checks.loc[checks["blocking"], "passed"].dropna()
     return {"passed": bool(len(judged) and judged.all()), "checks": checks, "criteria": {k: v for k, v in c.items()},
             "n": cmp_["n"]}
+
+
+def feature_drift(reference: pd.DataFrame, current: pd.DataFrame, *, bins: int = 10) -> pd.DataFrame:
+    """Per shared numeric column: PSI of the non-missing values (reference-quantile bins) and the change in missing share
+    (current - reference). Aggregate only: ``feature``, ``psi``, ``missing_ref``, ``missing_cur``, ``missing_delta``."""
+    from omop_etl.monitoring import population_stability_index
+
+    out = []
+    for col in [c_ for c_ in reference.columns if c_ in current.columns]:
+        a = pd.to_numeric(reference[col], errors="coerce")
+        b = pd.to_numeric(current[col], errors="coerce")
+        if a.isna().all() and b.isna().all():
+            continue
+        ma, mb = float(a.isna().mean()), float(b.isna().mean())
+        av, bv = a.dropna().to_numpy(float), b.dropna().to_numpy(float)
+        psi = population_stability_index(av, bv, bins=bins) if len(av) and len(bv) else float("nan")
+        out.append({"feature": str(col), "psi": psi, "missing_ref": ma, "missing_cur": mb, "missing_delta": mb - ma})
+    return pd.DataFrame(out, columns=["feature", "psi", "missing_ref", "missing_cur", "missing_delta"])
 
 
 def promote(root: str | Path, model_id: str, *, by: str, reason: str, evidence: Mapping[str, Any] | None = None,

@@ -58,7 +58,7 @@ def main(argv=None) -> int:
     p.add_argument("--name", default="readmission-30d"); p.add_argument("--version", default="2")
     p.add_argument("--subgroup-col", action="append", default=[]); p.add_argument("--criteria"); p.add_argument("--n-boot", type=int, default=1000)
     p.add_argument("--skip-full", action="store_true", help="do not also fit the all-stays bundle")
-    p.add_argument("--extra-features", help="folder written by extract_encounter_fields.py: its columns are added to the study features "
+    p.add_argument("--extra-features", nargs="+", help="one or more folders (or parquets) written by extract_encounter_fields.py / extract_procedure_groups.py: their columns are added to the study features "
                    "(0.47.0; deep-model / champion track, never the paper); the champion comparator keeps its own features")
     a = p.parse_args(argv)
     t0 = time.time()
@@ -67,7 +67,7 @@ def main(argv=None) -> int:
     df = load_study_frame(a.private_dir, a.run_json, extra_features=a.extra_features)
     extra_cols = list(df.attrs.get("extra_columns", []))
     X, y = prepare_model_matrix(df)
-    _, te = temporal_split_rows(df, a.cutoff)
+    tr, te = temporal_split_rows(df, a.cutoff)
     kw = dict(config=a.config, benchmark_manifest=a.benchmark, name=a.name, version=a.version, extra_columns=extra_cols)
     pre = export_study_bundle(df, out / f"pre_{a.cutoff}", holdout_cutoff=a.cutoff, **kw)
     print(f"omop-duck-db {__version__}; pre-cutoff bundle: {pre['n_train']:,} stays, config {pre['config']}, best iteration {pre.get('best_iteration')}, "
@@ -78,7 +78,9 @@ def main(argv=None) -> int:
     crit = {**(json.loads(Path(a.criteria).read_text(encoding="utf-8")) if a.criteria else {}), "n_boot": a.n_boot}
     sub = _subgroups(df, te, a.subgroup_col)
     sites = df.iloc[te]["site_anon"].to_numpy() if "site_anon" in df.columns else None
-    gate = R.check_promotion(yte, p_ch, p_new, sites=sites, subgroups=sub or None, criteria=crit)
+    feats = [f["name"] for f in load_model_bundle(out / f"pre_{a.cutoff}").feature_spec["features"]]
+    gate = R.check_promotion(yte, p_ch, p_new, sites=sites, subgroups=sub or None, criteria=crit,
+                             feature_frames=(X.iloc[tr][feats], X.iloc[te][feats]))  # drift: pre-cutoff vs held-out (reported)
     rep = {"challenger": heldout_report(yte, p_new), "champion": heldout_report(yte, p_ch)}
     evidence = {"package_version": __version__, "challenger_config": a.config, "cutoff": a.cutoff, "heldout": rep, "passed": gate["passed"],
                 "gate": gate["checks"].to_dict(orient="records"), "criteria": gate["criteria"], "n_heldout": int(len(te)),

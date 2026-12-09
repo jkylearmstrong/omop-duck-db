@@ -35,13 +35,14 @@ class ChallengerError(RuntimeError):
     """The rebuilt frame is not the benchmark's (rows, order, features) or the cutoff leaves no training or held-out stays."""
 
 
-def load_study_frame(private_dir: str | Path, decisions: Mapping[str, Any] | str | Path, *, extra_features: str | Path | None = None
-                     ) -> pd.DataFrame:
+def load_study_frame(private_dir: str | Path, decisions: Mapping[str, Any] | str | Path, *,
+                     extra_features: str | Path | Sequence[str | Path] | None = None) -> pd.DataFrame:
     """The pooled analysed frame of a run: every ``features_<site>.parquet`` of ``private_dir`` (not ``features_all_*``), pooled in the
     canonical order and with the run's lab and duplicate-predictor decisions applied, as :func:`omop_etl.study_run.run_study` does before
     it fits the models. ``decisions`` is the ``"decisions"`` object of the run's ``Study_run.json`` (or the path of that file).
-    ``extra_features`` (0.47.0): the folder or parquet of :func:`omop_etl.encounter_fields.save_encounter_fields`, joined by site and
-    visit; the added names are in ``frame.attrs["extra_columns"]``."""
+    ``extra_features`` (0.47.0): the folder or parquet of :func:`omop_etl.encounter_fields.save_encounter_fields` or
+    :func:`omop_etl.procedure_groups.save_procedure_groups` (or a list of them, 0.49.0), each joined by site and visit; the added names
+    are in ``frame.attrs["extra_columns"]``."""
     from omop_etl.study_run import _canonical_order, apply_lab_decisions, drop_duplicate_predictors
 
     if isinstance(decisions, (str, Path)):
@@ -51,12 +52,27 @@ def load_study_frame(private_dir: str | Path, decisions: Mapping[str, Any] | str
         raise ChallengerError(f"no features_<site>.parquet in {private_dir}.")
     pooled = _canonical_order([pd.read_parquet(p) for p in files])
     out = apply_lab_decisions(drop_duplicate_predictors(pooled), dict(decisions))
-    if extra_features is not None:  # 0.47.0: an encounter-fields table (deep-model / champion track; the paper's frame never has it)
-        from omop_etl.encounter_fields import join_encounter_fields, load_encounter_fields
+    if extra_features is not None:  # 0.47.0: extra-feature tables (deep-model / champion track; the paper's frame never has them)
+        from omop_etl.encounter_fields import join_encounter_fields
 
-        out, cols = join_encounter_fields(out, load_encounter_fields(extra_features))
+        paths = [extra_features] if isinstance(extra_features, (str, Path)) else list(extra_features)
+        cols: list[str] = []
+        for path in paths:
+            out, added = join_encounter_fields(out, load_extra_table(path))
+            cols += added
         out.attrs["extra_columns"] = cols
     return out
+
+
+def load_extra_table(path: str | Path) -> pd.DataFrame:
+    """An extra-feature table: a parquet file, or a folder holding ``encounter_fields.parquet`` or ``procedure_groups.parquet``."""
+    p = Path(path)
+    if p.is_dir():
+        found = [p / n for n in ("encounter_fields.parquet", "procedure_groups.parquet") if (p / n).is_file()]
+        if len(found) != 1:
+            raise ChallengerError(f"{p.name}: expected exactly one of encounter_fields.parquet / procedure_groups.parquet.")
+        p = found[0]
+    return pd.read_parquet(p)
 
 
 def _feature_sha(X: pd.DataFrame) -> str:
