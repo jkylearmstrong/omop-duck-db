@@ -7,7 +7,8 @@
                           "standardConceptRecordCompleteness", "plausibleStartBeforeEnd", "plausibleAfterBirth",
                           "plausibleBeforeDeath", "fkDomain", "isStandardValidConcept", "fkClass", "plausibleValueLow",
                           "plausibleValueHigh", "sourceConceptRecordCompleteness", "measurePersonCompleteness",
-                          "measureConditionEraCompleteness", "measureObservationPeriodOverlap")
+                          "measureConditionEraCompleteness", "measureObservationPeriodOverlap",
+                          "plausibleGender", "plausibleGenderUseDescendants", "plausibleUnitConceptIds")
 .DQD_KAHN <- list(
   cdmTable = c("Conformance", "Verification"), cdmField = c("Conformance", "Verification"),
   isRequired = c("Conformance", "Verification"), isPrimaryKey = c("Conformance", "Verification"),
@@ -20,7 +21,9 @@
   measureObservationPeriodOverlap = c("Plausibility", "Validation"),
   plausibleValueLow = c("Plausibility", "Verification"), plausibleValueHigh = c("Plausibility", "Verification"),
   plausibleStartBeforeEnd = c("Plausibility", "Validation"), plausibleAfterBirth = c("Plausibility", "Validation"),
-  plausibleBeforeDeath = c("Plausibility", "Validation"), plausibleFutureDate = c("Plausibility", "Validation"))
+  plausibleBeforeDeath = c("Plausibility", "Validation"), plausibleFutureDate = c("Plausibility", "Validation"),
+  plausibleGender = c("Plausibility", "Validation"), plausibleGenderUseDescendants = c("Plausibility", "Validation"),
+  plausibleUnitConceptIds = c("Plausibility", "Verification"))
 .DQD_FK <- c(person_id = "person", visit_occurrence_id = "visit_occurrence", preceding_visit_occurrence_id = "visit_occurrence",
              visit_detail_id = "visit_detail", provider_id = "provider", care_site_id = "care_site", location_id = "location")
 # the domain the concept of a clinical field must belong to (the official fkDomain check); the measurement and observation
@@ -62,14 +65,23 @@
 #'
 #' `plausibleValueLow` / `plausibleValueHigh` check fixed bounds (birth year, days supply, quantity) and the bundled physiologic
 #' limits of `measurement.value_as_number`; the latter apply only to rows whose `unit_concept_id` matches a limit, so an ETL that
-#' leaves it 0 gets `NOT_APPLICABLE` (use [sanitize_measurements()] there). Not run: the per-concept checks of the official list
-#' (`plausibleGender`, `plausibleUnitConceptIds`, ...); report the subset when you cite the result.
+#' leaves it 0 gets `NOT_APPLICABLE` (use [sanitize_measurements()] there).
 #'
-#' Checked against the official DataQualityDashboard (2.9.1) on a planted fixture: the violated-row counts agree for every check both tools
-#' run on the same table and field. Differences by design: an empty clinical table is `NOT_APPLICABLE` for `measurePersonCompleteness` here
-#' (the official run counts all persons as missing, with a per-table threshold); the NULL-with-a-source-value cases the official
-#' concept-record check adds for a few fields are not counted; the official plausible-value checks have per-concept thresholds that this
-#' catalog does not.
+#' Concept-level checks (`concept_level = TRUE`, the default) come from DQD 2.9.1's curated table, bundled unchanged (Apache-2.0) in
+#' `inst/extdata/dqd` (see [dqd_concept_level_table()]): one result per row, `check_level` `"CONCEPT"`, with `concept_id` and
+#' `concept_name` added and the same SQL semantics as DQD. `plausibleGender` counts rows of a gender-specific condition or procedure
+#' concept whose person has another `gender_concept_id` (an unknown gender counts as implausible, as in DQD; rows without a person row
+#' count only in the denominator); `plausibleGenderUseDescendants` does the same for every descendant of a list of ancestors through
+#' `concept_ancestor` (a row under two listed ancestors counts twice, as in DQD); `plausibleUnitConceptIds` counts measurement rows of a
+#' concept whose `unit_concept_id` is not one of its plausible units (unit 0 and `NULL` are left to `standardConceptRecordCompleteness`).
+#' A check fails above DQD's per-concept threshold, or `concept_threshold_pct` when given; a concept with no rows is `NOT_APPLICABLE`.
+#' Official checks not run: `cdmDatatype`, `sourceValueCompleteness`, `withinVisitDates`, `plausibleTemporalAfter`,
+#' `plausibleDuringLife`; report the subset when you cite the result.
+#'
+#' Checked against the official DataQualityDashboard (2.9.1) on planted fixtures: the violated-row counts agree for every check both tools
+#' run on the same table and field (the concept-level fixture is checked in CI). Differences by design: an empty clinical table is
+#' `NOT_APPLICABLE` for `measurePersonCompleteness` here (the official run counts all persons as missing, with a per-table threshold); the
+#' NULL-with-a-source-value cases the official concept-record check adds for a few fields are not counted.
 #'
 #' @param con A DBI connection to an OMOP DuckDB.
 #' @param output_json Optional path to write the result as JSON.
@@ -83,12 +95,16 @@
 #' @param strict_domains If `TRUE`, measurement and observation fields do not accept each other's domain.
 #' @param source_concept_threshold_pct `sourceConceptRecordCompleteness` fails a `*_source_concept_id` that is 0 in at least this share (default 100).
 #' @param person_completeness_threshold_pct `measurePersonCompleteness` fails a clinical table with no row for at least this share of persons (default 100).
+#' @param concept_level Run the concept-level checks from the bundled DQD table (default `TRUE`).
+#' @param concept_threshold_pct Threshold (percent) for every concept-level check; `NULL` (default) uses DQD's per-concept threshold.
+#' @param concept_level_file Another copy of the DQD concept-level table to read (same columns); `NULL` uses the bundled one.
 #' @return A list with `Metadata`, `Overview` and `CheckResults`.
 #' @export
 run_dqd_catalog <- function(con, output_json = NULL, cdm_version = "5.4", tables = NULL, threshold_pct = 0,
                             value_completeness_threshold_pct = 100, zero_concept_threshold_pct = 10, death_grace_days = 60L,
                             today = Sys.Date(), strict_domains = FALSE, source_concept_threshold_pct = 100,
-                            person_completeness_threshold_pct = 100) {
+                            person_completeness_threshold_pct = 100, concept_level = TRUE, concept_threshold_pct = NULL,
+                            concept_level_file = NULL) {
   schema <- load_cdm_schema()
   want <- if (length(tables)) tolower(tables) else NULL
   today <- as.Date(today)
@@ -263,7 +279,142 @@ run_dqd_catalog <- function(con, output_json = NULL, cdm_version = "5.4", tables
       add("plausibleFutureDate", tbl, d, sprintf("%s.%s is not after %s.", tbl, d, format(today)), v, nn, threshold_pct)
     }
   }
+  if (isTRUE(concept_level)) {
+    rows <- dqd_concept_level_table(concept_level_file)
+    for (hit in .dqd_concept_level_counts(con, present, want, rows)) {
+      r <- rows[[hit$i]]
+      thr <- if (is.null(concept_threshold_pct)) r$threshold else concept_threshold_pct
+      desc <- if (r$check_name == "plausibleUnitConceptIds") {
+        sprintf("Rows of concept %s (%s) whose unit_concept_id is not one of %s.", r$concept_id, r$concept_name,
+                if (length(r$units)) paste(r$units, collapse = ", ") else "no unit")
+      } else {
+        what <- if (r$check_name == "plausibleGenderUseDescendants") "descendants of concept" else "concept"
+        sprintf("Rows of %s %s (%s) in persons whose gender is not %s.", what, r$concept_id, r$concept_name,
+                if (r$gender == 8507) "Male" else "Female")
+      }
+      add(r$check_name, r$table, r$field, desc, hit$viol, hit$den, thr, level = "CONCEPT")
+      k <- length(results)
+      results[[k]]$check_id <- toupper(sprintf("CAT_%s_%s_%s_%s", r$check_name, r$table, r$field, paste(r$concept_ids, collapse = "_")))
+      results[[k]]$concept_id <- r$concept_id
+      results[[k]]$concept_name <- r$concept_name
+    }
+  }
   .dqd_package(results, cdm_version, output_json)
+}
+
+.DQD_CONCEPT_LEVEL <- list(
+  plausibleGender = c("plausibleGender", "plausibleGender", "plausibleGenderThreshold"),
+  plausibleGenderUseDescendants = c("plausibleGenderUseDescendants", "plausibleGenderUseDescendants", "plausibleGenderUseDescendantsThreshold"),
+  plausibleUnitConceptIds = c("plausibleUnitConceptIdsThreshold", "plausibleUnitConceptIds", "plausibleUnitConceptIdsThreshold"))
+
+.dqd_ids <- function(text, where) {
+  parts <- trimws(strsplit(if (is.na(text)) "" else text, ",", fixed = TRUE)[[1]])
+  parts <- parts[nzchar(parts)]
+  v <- suppressWarnings(as.numeric(parts))
+  if (anyNA(v) || any(v != round(v))) stop(sprintf("%s: '%s' is not a comma-separated list of concept ids", where, text), call. = FALSE)
+  unique(v)
+}
+
+#' The concept-level checks of the bundled DataQualityDashboard table
+#'
+#' Reads `inst/extdata/dqd/OMOP_CDMv5.4_Concept_Level.csv`, copied unchanged from DataQualityDashboard 2.9.1 (Apache-2.0; provenance and
+#' licence next to the file), and returns one entry per (row, check) for `plausibleGender`, `plausibleGenderUseDescendants` and
+#' `plausibleUnitConceptIds`, the rows DQD itself selects. This is the same table as `omop_etl.dqd_catalog.dqd_concept_level_table` in
+#' Python.
+#'
+#' @param path Another copy of the table (same columns); `NULL` (default) reads the bundled one.
+#' @return A list of lists with `check_name`, `table` and `field` (lower case), `concept_ids` (numeric; the ancestors for the descendant
+#'   form), `concept_id` and `concept_name` as written in the table, `threshold` (percent; DQD's blank means 0), and `gender`
+#'   (8507 / 8532) or `units` (plausible unit concept ids; empty when the only plausible unit is none, DQD's `-1`).
+#' @export
+dqd_concept_level_table <- function(path = NULL) {
+  if (is.null(path)) {
+    path <- system.file("extdata", "dqd", "OMOP_CDMv5.4_Concept_Level.csv", package = "omopduckdb")
+    if (!nzchar(path) || !file.exists(path)) path <- file.path(getwd(), "inst", "extdata", "dqd", "OMOP_CDMv5.4_Concept_Level.csv")
+  }
+  if (!file.exists(path)) stop("DQD concept-level table not found: expected inst/extdata/dqd/OMOP_CDMv5.4_Concept_Level.csv in the ",
+                               "omopduckdb package (or in the working directory's inst/ when running from a source checkout).", call. = FALSE)
+  df <- utils::read.csv(path, colClasses = "character", na.strings = character(), check.names = FALSE, encoding = "UTF-8")
+  need <- unique(c("cdmTableName", "cdmFieldName", "conceptId", "conceptName", unlist(.DQD_CONCEPT_LEVEL)))
+  absent <- setdiff(need, names(df))
+  if (length(absent)) stop(sprintf("%s is missing column(s) %s", path, paste(sort(absent), collapse = ", ")), call. = FALSE)
+  out <- list()
+  for (i in seq_len(nrow(df))) {
+    where <- sprintf("%s line %d", path, i + 1L)
+    for (check in names(.DQD_CONCEPT_LEVEL)) {
+      cols <- .DQD_CONCEPT_LEVEL[[check]]
+      if (!nzchar(trimws(df[[cols[[1]]]][[i]]))) next
+      thr_txt <- trimws(df[[cols[[3]]]][[i]])
+      item <- list(check_name = check, table = tolower(trimws(df$cdmTableName[[i]])), field = tolower(trimws(df$cdmFieldName[[i]])),
+                   concept_ids = .dqd_ids(df$conceptId[[i]], where), concept_id = trimws(df$conceptId[[i]]),
+                   concept_name = trimws(df$conceptName[[i]]), threshold = if (nzchar(thr_txt)) as.numeric(thr_txt) else 0)
+      if (!length(item$concept_ids)) stop(sprintf("%s: no conceptId for %s", where, check), call. = FALSE)
+      par <- df[[cols[[2]]]][[i]]
+      if (check == "plausibleUnitConceptIds") {
+        units <- .dqd_ids(par, where)
+        if (!length(units)) stop(sprintf("%s: %s has a threshold but no plausible units", where, check), call. = FALSE)
+        item$units <- if (identical(units, -1)) numeric() else units
+      } else {
+        g <- c(male = 8507, female = 8532)[tolower(trimws(par))]
+        if (is.na(g)) stop(sprintf("%s: %s must be Male or Female, not '%s'", where, check, par), call. = FALSE)
+        item$gender <- unname(g)
+      }
+      out[[length(out) + 1L]] <- item
+    }
+  }
+  out
+}
+
+# an inline (VALUES ...) alias(names) of integers (never user text)
+.dqd_values <- function(m, alias, names) {
+  rows <- apply(m, 1, function(r) paste0("(", paste(sprintf("%.0f", r), collapse = ", "), ")"))
+  sprintf("(VALUES %s) %s(%s)", paste(rows, collapse = ", "), alias, names)
+}
+
+# violated / denominator counts of every applicable concept-level check: list(list(i, viol, den), ...) in table order
+.dqd_concept_level_counts <- function(con, present, want, rows) {
+  has <- function(t, ...) t %in% names(present) && all(c(...) %in% names(present[[t]]))
+  keys <- vapply(rows, function(r) paste(r$check_name, r$table, r$field, sep = "\r"), "")
+  out <- list()
+  grab <- function(sql) {
+    d <- DBI::dbGetQuery(con, sql)
+    stats::setNames(as.numeric(d[[2]]), as.character(d[[1]]))
+  }
+  for (key in unique(keys)) {
+    idx <- which(keys == key)
+    r1 <- rows[[idx[[1]]]]
+    check <- r1$check_name; tbl <- r1$table; fld <- r1$field
+    if ((!is.null(want) && !(tbl %in% want)) || !has(tbl, fld)) next
+    t <- .dqd_q(tbl); f <- .dqd_q(fld)
+    if (check == "plausibleUnitConceptIds") {
+      if (tbl != "measurement" || !has(tbl, "unit_concept_id")) next
+      cm <- do.call(rbind, lapply(idx, function(i) cbind(i, rows[[i]]$concept_ids)))
+      um <- do.call(rbind, lapply(idx, function(i) if (length(rows[[i]]$units)) cbind(i, rows[[i]]$units)))
+      if (is.null(um)) um <- matrix(c(-1, -1), nrow = 1)
+      cv <- .dqd_values(cm, "c", "rid, cid"); uv <- .dqd_values(um, "u", "rid, unit")
+      den <- grab(sprintf("SELECT c.rid, count(*) FROM %s m JOIN %s ON m.%s = c.cid WHERE m.unit_concept_id <> 0 OR m.unit_concept_id IS NULL GROUP BY 1", t, cv, f))
+      viol <- grab(sprintf(paste0("SELECT c.rid, count(*) FROM %s m JOIN %s ON m.%s = c.cid LEFT JOIN %s ON u.rid = c.rid AND u.unit = m.unit_concept_id ",
+                                  "WHERE m.unit_concept_id IS NOT NULL AND m.unit_concept_id <> 0 AND u.rid IS NULL GROUP BY 1"), t, cv, f, uv))
+    } else {
+      if (!(has(tbl, "person_id") && has("person", "person_id", "gender_concept_id"))) next
+      km <- do.call(rbind, lapply(idx, function(i) cbind(i, rows[[i]]$concept_ids, rows[[i]]$gender)))
+      kv <- .dqd_values(km, "k", "rid, cid, g")
+      if (check == "plausibleGender") {
+        src <- sprintf("%s x JOIN %s ON x.%s = k.cid", t, kv, f)
+      } else {
+        if (!has("concept_ancestor", "ancestor_concept_id", "descendant_concept_id")) next
+        src <- sprintf("%s x JOIN concept_ancestor ca ON ca.descendant_concept_id = x.%s JOIN %s ON k.cid = ca.ancestor_concept_id", t, f, kv)
+      }
+      den <- grab(sprintf("SELECT k.rid, count(*) FROM %s GROUP BY 1", src))
+      viol <- grab(sprintf("SELECT k.rid, count(*) FROM %s JOIN person p ON p.person_id = x.person_id WHERE p.gender_concept_id <> k.g GROUP BY 1", src))
+    }
+    for (i in idx) {
+      key_i <- as.character(i)
+      out[[length(out) + 1L]] <- list(i = i, viol = if (key_i %in% names(viol)) viol[[key_i]] else 0,
+                                      den = if (key_i %in% names(den)) den[[key_i]] else 0)
+    }
+  }
+  out
 }
 
 .dqd_package <- function(results, cdm_version, output_json) {

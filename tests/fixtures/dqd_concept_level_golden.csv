@@ -1,0 +1,9 @@
+check_name,cdm_table_name,concept_id,num_violated_rows,num_denominator_rows
+plausibleGender,condition_occurrence,26662,2,4
+plausibleGender,condition_occurrence,192367,0,2
+plausibleGender,procedure_occurrence,2003947,0,1
+plausibleGenderUseDescendants,condition_occurrence,"4090861,4025213",2,3
+plausibleGenderUseDescendants,procedure_occurrence,4041261,1,2
+plausibleUnitConceptIds,measurement,3004249,1,4
+plausibleUnitConceptIds,measurement,43055141,1,2
+plausibleUnitConceptIds,measurement,3004410,0,1

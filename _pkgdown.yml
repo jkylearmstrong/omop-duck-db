@@ -338,6 +338,7 @@ reference:
   contents:
   - run_dqd
   - run_dqd_catalog
+  - dqd_concept_level_table
   - run_dqd_full
   - explain_cohort_gaps
   - reconcile_cohort

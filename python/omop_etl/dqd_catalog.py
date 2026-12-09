@@ -16,25 +16,31 @@ DDL (``load_cdm_schema``) so every table and field of the CDM is covered, one ba
 those as a known artefact of the build date, not a regression.
 
 Results use the OHDSI DQD JSON shape (Metadata / Overview / CheckResults) with ``category`` and ``context`` (Kahn
-framework) added. This is a generated structural/temporal catalog, not the full ~4000-check OHDSI list: concept-level
-checks that need per-concept reference data (``plausibleGender``, ``plausibleUnitConceptIds``, ``plausibleValueLow/High`` by concept;
-``sanitize_measurements`` covers physiologic limits) are out of scope here.
+framework) added.
+
+Concept-level checks (``plausibleGender``, ``plausibleGenderUseDescendants``, ``plausibleUnitConceptIds``) read their parameters
+from DQD's own curated table, bundled unchanged from DataQualityDashboard 2.9.1 (Apache-2.0) in ``inst/extdata/dqd`` (see
+``PROVENANCE.md`` there): one check per row of that table, with DQD's per-concept threshold. DQD 2.9.1 runs no per-concept
+``plausibleValueLow/High`` for CDM 5.4 (``sanitize_measurements`` covers physiologic limits). Official field-level checks not run
+here: ``cdmDatatype``, ``sourceValueCompleteness``, ``withinVisitDates``, ``plausibleTemporalAfter``, ``plausibleDuringLife``.
 """
 
 from __future__ import annotations
 
+import csv
 import datetime
 from pathlib import Path
 from typing import Any, Sequence
 
 import duckdb
 
+from omop_etl.build_omop_cdm import _resource_path
 from omop_etl.dqd import _sanitize_bundled_limits, _sanitize_limits_cte, run_dqd
 from omop_etl.export_targets import load_cdm_schema
 from omop_etl.jsonio import strict_dumps
 from omop_etl._duckdb_compat import fetchone
 
-__all__ = ["run_dqd_catalog", "run_dqd_full", "DQD_CATALOG_CHECKS"]
+__all__ = ["run_dqd_catalog", "run_dqd_full", "DQD_CATALOG_CHECKS", "dqd_concept_level_table"]
 
 # check names that exist in the official DataQualityDashboard (checked against v2.x for CDM 5.4); the other catalog checks
 # (plausibleFutureDate, visitPersonMatch) are extensions of this package and are labelled so in ``check_origin``
@@ -42,12 +48,14 @@ _OFFICIAL_DQD_CHECKS = frozenset({"cdmTable", "cdmField", "isRequired", "isPrima
                                   "standardConceptRecordCompleteness", "plausibleStartBeforeEnd", "plausibleAfterBirth",
                                   "plausibleBeforeDeath", "fkDomain", "isStandardValidConcept", "fkClass", "plausibleValueLow",
                                   "plausibleValueHigh", "sourceConceptRecordCompleteness", "measurePersonCompleteness",
-                                  "measureConditionEraCompleteness", "measureObservationPeriodOverlap"})
+                                  "measureConditionEraCompleteness", "measureObservationPeriodOverlap",
+                                  "plausibleGender", "plausibleGenderUseDescendants", "plausibleUnitConceptIds"})
 DQD_CATALOG_CHECKS = ("cdmTable", "cdmField", "isRequired", "isPrimaryKey", "isForeignKey", "visitPersonMatch", "measureValueCompleteness",
                       "standardConceptRecordCompleteness", "sourceConceptRecordCompleteness", "fkDomain", "fkClass",
                       "isStandardValidConcept", "measurePersonCompleteness", "measureConditionEraCompleteness",
                       "measureObservationPeriodOverlap", "plausibleValueLow", "plausibleValueHigh", "plausibleStartBeforeEnd",
-                      "plausibleAfterBirth", "plausibleBeforeDeath", "plausibleFutureDate")
+                      "plausibleAfterBirth", "plausibleBeforeDeath", "plausibleFutureDate", "plausibleGender",
+                      "plausibleGenderUseDescendants", "plausibleUnitConceptIds")
 _KAHN = {"cdmTable": ("Conformance", "Verification"), "cdmField": ("Conformance", "Verification"),
          "isRequired": ("Conformance", "Verification"), "isPrimaryKey": ("Conformance", "Verification"),
          "isForeignKey": ("Conformance", "Verification"), "visitPersonMatch": ("Conformance", "Verification"),
@@ -59,7 +67,9 @@ _KAHN = {"cdmTable": ("Conformance", "Verification"), "cdmField": ("Conformance"
          "measureObservationPeriodOverlap": ("Plausibility", "Validation"),
          "plausibleValueLow": ("Plausibility", "Verification"), "plausibleValueHigh": ("Plausibility", "Verification"),
          "plausibleStartBeforeEnd": ("Plausibility", "Validation"), "plausibleAfterBirth": ("Plausibility", "Validation"),
-         "plausibleBeforeDeath": ("Plausibility", "Validation"), "plausibleFutureDate": ("Plausibility", "Validation")}
+         "plausibleBeforeDeath": ("Plausibility", "Validation"), "plausibleFutureDate": ("Plausibility", "Validation"),
+         "plausibleGender": ("Plausibility", "Validation"), "plausibleGenderUseDescendants": ("Plausibility", "Validation"),
+         "plausibleUnitConceptIds": ("Plausibility", "Verification")}
 _FK = {"person_id": "person", "visit_occurrence_id": "visit_occurrence", "preceding_visit_occurrence_id": "visit_occurrence",
        "visit_detail_id": "visit_detail", "provider_id": "provider", "care_site_id": "care_site", "location_id": "location"}
 # the domain the concept of a clinical field must belong to (the official fkDomain check); a field is checked only when the
@@ -96,7 +106,9 @@ def run_dqd_catalog(con: duckdb.DuckDBPyConnection, output_json: str | Path | No
                     value_completeness_threshold_pct: float = 100.0, zero_concept_threshold_pct: float = 10.0,
                     death_grace_days: int = 60, today: datetime.date | None = None,
                     strict_domains: bool = False, source_concept_threshold_pct: float = 100.0,
-                    person_completeness_threshold_pct: float = 100.0) -> dict[str, Any]:
+                    person_completeness_threshold_pct: float = 100.0, concept_level: bool = True,
+                    concept_threshold_pct: float | None = None,
+                    concept_level_file: str | Path | None = None) -> dict[str, Any]:
     """Generates and runs the catalog checks. A check fails when its violating share exceeds its threshold
     (``threshold_pct`` for conformance and plausibility; ``value_completeness_threshold_pct`` fails a field at or above
     that NULL share, so the default flags fully-empty fields; ``zero_concept_threshold_pct`` for unmapped concepts).
@@ -116,9 +128,20 @@ def run_dqd_catalog(con: duckdb.DuckDBPyConnection, output_json: str | Path | No
     flags persons with conditions but no ``condition_era``. ``measureObservationPeriodOverlap`` flags overlapping observation periods
     of one person. ``plausibleValueLow`` / ``plausibleValueHigh`` check fixed bounds (birth year, days supply, quantity) and the
     bundled physiologic limits of ``measurement.value_as_number``; the latter apply only to rows whose ``unit_concept_id`` matches a
-    limit, so an ETL that leaves it 0 gets ``NOT_APPLICABLE`` (use ``sanitize_measurements`` there). Not run: the per-concept
-    plausibility checks of the official list (``plausibleGender``, ``plausibleUnitConceptIds`` ...); report the subset when you
-    cite the result."""
+    limit, so an ETL that leaves it 0 gets ``NOT_APPLICABLE`` (use ``sanitize_measurements`` there).
+
+    Concept-level checks (``concept_level=True``, the default) come from DQD 2.9.1's curated table (``dqd_concept_level_table``),
+    one result per row, ``check_level`` ``CONCEPT`` with ``concept_id`` / ``concept_name`` added, the same SQL semantics as DQD:
+    ``plausibleGender`` counts rows of a gender-specific condition or procedure concept whose person has another
+    ``gender_concept_id`` (an unknown gender counts as implausible, as in DQD; rows without a person row count only in the
+    denominator); ``plausibleGenderUseDescendants`` does the same for every descendant of a list of ancestors through
+    ``concept_ancestor`` (a row under two listed ancestors counts twice, as in DQD); ``plausibleUnitConceptIds`` counts
+    measurement rows of a concept whose ``unit_concept_id`` is not one of its plausible units (unit 0 and NULL are left to
+    ``standardConceptRecordCompleteness``; ``-1`` means the only plausible unit is none). A check fails when its violated share
+    exceeds DQD's per-concept threshold, or ``concept_threshold_pct`` when given. A concept with no rows is ``NOT_APPLICABLE``.
+    The gender checks need ``person.gender_concept_id`` (and ``concept_ancestor`` for the descendant form); without them they
+    are not generated. ``concept_level_file`` reads another copy of the table (same columns), e.g. from a newer DQD release.
+    The rest of the official list is not run (see the module docstring); report the subset when you cite the result."""
     schema = load_cdm_schema()
     want = {t.lower() for t in tables} if tables else None
     today = today or datetime.date.today()
@@ -142,6 +165,7 @@ def run_dqd_catalog(con: duckdb.DuckDBPyConnection, output_json: str | Path | No
                         "check_origin": "DQD" if name in _OFFICIAL_DQD_CHECKS else "omop-duck-db",
                         "check_description": desc, "num_violated_rows": int(viol), "pct_violated_rows": round(pct, 4),
                         "num_denominator_rows": int(denom), "threshold_value": thr, "execution_status": status, "failed": failed})
+        return results[-1]
 
     concept_rows = fetchone(con.execute("SELECT count(*) FROM concept"))[0] if "concept" in present else 0
     death_ok = "death" in present and {"person_id", "death_date"} <= set(present["death"])
@@ -276,7 +300,130 @@ def run_dqd_catalog(con: duckdb.DuckDBPyConnection, output_json: str | Path | No
             v = fetchone(con.execute(f"SELECT count(*) FROM {_q(tbl)} WHERE CAST({_q(d)} AS DATE) > DATE '{today.isoformat()}'"))[0]
             add("plausibleFutureDate", tbl, d, f"{tbl}.{d} is not after {today.isoformat()}.", v, nn, threshold_pct)
 
+    if concept_level:
+        _concept_level_checks(con, present, want, add, dqd_concept_level_table(concept_level_file), concept_threshold_pct)
     return _package(results, cdm_version, output_json)
+
+
+_CONCEPT_LEVEL_FILE = "OMOP_CDMv5.4_Concept_Level.csv"
+_GENDER = {"male": 8507, "female": 8532}
+# check -> (column that selects the rows, as DQD's evaluationFilter; parameter column; threshold column)
+_CONCEPT_LEVEL = {"plausibleGender": ("plausibleGender", "plausibleGender", "plausibleGenderThreshold"),
+                  "plausibleGenderUseDescendants": ("plausibleGenderUseDescendants", "plausibleGenderUseDescendants",
+                                                    "plausibleGenderUseDescendantsThreshold"),
+                  "plausibleUnitConceptIds": ("plausibleUnitConceptIdsThreshold", "plausibleUnitConceptIds",
+                                              "plausibleUnitConceptIdsThreshold")}
+
+
+def _ids(text: str, where: str) -> list[int]:
+    out: list[int] = []
+    for part in text.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            v = int(part)
+        except ValueError as e:
+            raise ValueError(f"{where}: {text!r} is not a comma-separated list of concept ids") from e
+        if v not in out:
+            out.append(v)
+    return out
+
+
+def dqd_concept_level_table(path: str | Path | None = None) -> list[dict[str, Any]]:
+    """The concept-level checks of the bundled DQD table (``inst/extdata/dqd/OMOP_CDMv5.4_Concept_Level.csv``, DQD 2.9.1).
+
+    One dict per (row, check) for ``plausibleGender``, ``plausibleGenderUseDescendants`` and ``plausibleUnitConceptIds``:
+    ``check_name``, ``table`` / ``field`` (lower case), ``concept_ids`` (list; the ancestors for the descendant form),
+    ``concept_id`` / ``concept_name`` as written in the table, ``threshold`` (percent; DQD's blank means 0), and ``gender``
+    (8507 / 8532) or ``units`` (plausible unit concept ids; empty when the only plausible unit is none, DQD's ``-1``)."""
+    path = Path(path) if path is not None else Path(_resource_path("extdata", "dqd", _CONCEPT_LEVEL_FILE))
+    if not path.exists():
+        raise FileNotFoundError(f"DQD concept-level table not found at {path}. A source checkout needs inst/extdata/dqd/"
+                                f"{_CONCEPT_LEVEL_FILE}; an installed wheel ships it as omop_etl/resources/extdata/dqd/{_CONCEPT_LEVEL_FILE}.")
+    out: list[dict[str, Any]] = []
+    with open(path, newline="", encoding="utf-8") as fh:
+        reader = csv.DictReader(fh)
+        need = {"cdmTableName", "cdmFieldName", "conceptId", "conceptName"} | {c for v in _CONCEPT_LEVEL.values() for c in v}
+        absent = sorted(need - set(reader.fieldnames or []))
+        if absent:
+            raise ValueError(f"{path} is missing column(s) {absent}")
+        for rec in reader:
+            where = f"{path} line {reader.line_num}"
+            for check, (sel, par, thr) in _CONCEPT_LEVEL.items():
+                if not (rec[sel] or "").strip():
+                    continue
+                item = {"check_name": check, "table": rec["cdmTableName"].strip().lower(), "field": rec["cdmFieldName"].strip().lower(),
+                        "concept_ids": _ids(rec["conceptId"], where), "concept_id": rec["conceptId"].strip(),
+                        "concept_name": rec["conceptName"].strip(), "threshold": float(rec[thr]) if (rec[thr] or "").strip() else 0.0}
+                if not item["concept_ids"]:
+                    raise ValueError(f"{where}: no conceptId for {check}")
+                if check == "plausibleUnitConceptIds":
+                    units = _ids(rec[par] or "", where)
+                    if not units:
+                        raise ValueError(f"{where}: {check} has a threshold but no plausible units")
+                    item["units"] = [] if units == [-1] else units
+                else:
+                    g = _GENDER.get((rec[par] or "").strip().lower())
+                    if g is None:
+                        raise ValueError(f"{where}: {check} must be Male or Female, not {rec[par]!r}")
+                    item["gender"] = g
+                out.append(item)
+    return out
+
+
+def _values(rows: list[tuple[int, ...]], alias: str, names: str) -> str:
+    """An inline ``(VALUES ...) alias(names)`` of integers (never user text)."""
+    return "(VALUES " + ", ".join("(" + ", ".join(str(int(x)) for x in r) + ")" for r in rows) + f") {alias}({names})"
+
+
+def _concept_level_checks(con, present, want, add, rows: list[dict[str, Any]], threshold_override: float | None) -> None:
+    def has(t: str, *cols: str) -> bool:
+        return t in present and all(c in present[t] for c in cols)
+
+    groups: dict[tuple[str, str, str], list[int]] = {}
+    for i, r in enumerate(rows):
+        groups.setdefault((r["check_name"], r["table"], r["field"]), []).append(i)
+    for (check, tbl, fld), idx in groups.items():
+        if (want and tbl not in want) or not has(tbl, fld):
+            continue
+        t, f = _q(tbl), _q(fld)
+        if check == "plausibleUnitConceptIds":
+            if tbl != "measurement" or not has(tbl, "unit_concept_id"):
+                continue
+            c = _values([(i, cid) for i in idx for cid in rows[i]["concept_ids"]], "c", "rid, cid")
+            u = _values([(i, x) for i in idx for x in rows[i]["units"]] or [(-1, -1)], "u", "rid, unit")
+            den = dict(con.execute(f"SELECT c.rid, count(*) FROM {t} m JOIN {c} ON m.{f} = c.cid "  # noqa: S608 - ints and quoted names
+                                   "WHERE m.unit_concept_id <> 0 OR m.unit_concept_id IS NULL GROUP BY 1").fetchall())
+            viol = dict(con.execute(f"SELECT c.rid, count(*) FROM {t} m JOIN {c} ON m.{f} = c.cid "
+                                    f"LEFT JOIN {u} ON u.rid = c.rid AND u.unit = m.unit_concept_id "
+                                    "WHERE m.unit_concept_id IS NOT NULL AND m.unit_concept_id <> 0 AND u.rid IS NULL GROUP BY 1").fetchall())
+        else:
+            if not (has(tbl, "person_id") and has("person", "person_id", "gender_concept_id")):
+                continue
+            k = _values([(i, cid, rows[i]["gender"]) for i in idx for cid in rows[i]["concept_ids"]], "k", "rid, cid, g")
+            if check == "plausibleGender":
+                src = f"{t} x JOIN {k} ON x.{f} = k.cid"
+            else:
+                if not has("concept_ancestor", "ancestor_concept_id", "descendant_concept_id"):
+                    continue
+                src = f"{t} x JOIN concept_ancestor ca ON ca.descendant_concept_id = x.{f} JOIN {k} ON k.cid = ca.ancestor_concept_id"
+            den = dict(con.execute(f"SELECT k.rid, count(*) FROM {src} GROUP BY 1").fetchall())
+            viol = dict(con.execute(f"SELECT k.rid, count(*) FROM {src} JOIN person p ON p.person_id = x.person_id "
+                                    "WHERE p.gender_concept_id <> k.g GROUP BY 1").fetchall())
+        for i in idx:
+            r = rows[i]
+            thr = r["threshold"] if threshold_override is None else threshold_override
+            if check == "plausibleUnitConceptIds":
+                desc = (f"Rows of concept {r['concept_id']} ({r['concept_name']}) whose unit_concept_id is not one of "
+                        f"{', '.join(map(str, r['units'])) or 'no unit'}.")
+            else:
+                sex = "Male" if r["gender"] == 8507 else "Female"
+                what = f"descendants of concept {r['concept_id']}" if check.endswith("UseDescendants") else f"concept {r['concept_id']}"
+                desc = f"Rows of {what} ({r['concept_name']}) in persons whose gender is not {sex}."
+            row = add(check, tbl, fld, desc, viol.get(i, 0), den.get(i, 0), thr, level="CONCEPT")
+            row["check_id"] = f"CAT_{check}_{tbl}_{fld}_{'_'.join(map(str, r['concept_ids']))}".upper()
+            row["concept_id"], row["concept_name"] = r["concept_id"], r["concept_name"]
 
 
 def _package(results: list[dict[str, Any]], cdm_version: str, output_json: str | Path | None) -> dict[str, Any]:
