@@ -1,6 +1,6 @@
-# omopduckdb (development version)
+# omopduckdb 0.49.0
 
-In-stay procedure groups, a stricter champion-challenger gate and a champion v3 bundle for the deep-model / champion track. No model, table or manuscript-text change: the shallow-models paper path is unchanged. The gate's defaults change, as described below.
+In-stay procedure groups, a stricter champion-challenger gate, a champion v3 bundle for the deep-model / champion track, OHDSI CohortDiagnostics/CodelistGenerator wrappers, OMCP synthetic demo, updated Circe v3.37.0 counts, and `pyarrow >= 23.0.1, < 24.0`. No model, table or manuscript-text change: the shallow-models paper path is unchanged. The gate's defaults change, as described below.
 
 - **Champion v3 bundle: XGBoost seeds + TabM + sequence network** (deep-model / champion track; not the paper). New `scripts/export_full_blend.py` fits the three families on the study features plus the extra-feature tables. Each family gets a third of the weight, fixed in advance, and the trees' third is split over their seeds. The script writes a pre-cutoff bundle, checks that the CPU-scored bundle reproduces the in-memory blend, judges it with the promotion gate, then refits on every stay with capacity risk tiers. It registers nothing.
   - Test E27 (2026-12-09): on the frozen hold-out this blend reached AUROC 0.728, against 0.713 for champion v1, and passed the gate.
