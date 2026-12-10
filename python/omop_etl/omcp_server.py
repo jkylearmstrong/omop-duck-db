@@ -20,6 +20,8 @@ from typing import Any
 
 import duckdb
 
+from ._duckdb_compat import fetchone
+
 
 _FORBIDDEN_SQL_KEYWORDS = re.compile(
     r"\b(CREATE|DROP|ALTER|INSERT|UPDATE|DELETE|TRUNCATE|REPLACE|MERGE|"
@@ -129,9 +131,9 @@ class OmcpToolkit:
         if _FORBIDDEN_PHI_COLUMNS.search(column):
             raise OmcpSecurityError(f"Column {column!r} is blocked by PHI policy.")
         with self._connect() as con:
-            n_total, n_null = con.execute(
+            n_total, n_null = fetchone(con.execute(
                 f"SELECT COUNT(*), SUM(CASE WHEN {column} IS NULL THEN 1 ELSE 0 END) FROM {table}"
-            ).fetchone()
+            ))
         n_total = int(n_total or 0)
         n_null = int(n_null or 0)
         rate = float(n_null / n_total) if n_total > 0 else 0.0

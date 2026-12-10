@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from omop_etl.causal_audit import discover_error_slices, estimate_ate_aipw
 from omop_etl.concept_graph import (
@@ -25,6 +26,7 @@ from omop_etl.tabular_pretrain import (
 
 
 def test_synthetic_benchmark_and_domain_adaptation():
+    pytest.importorskip("torch")
     bench = generate_multisite_synthetic_benchmark(n_per_site=120, seed=7)
     df = bench.data
     assert set(df["site"].unique()) == {"site_a", "site_b", "site_c", "site_d", "site_e"}
@@ -97,6 +99,7 @@ def test_mondrian_conformal_and_concept_graph():
 
 
 def test_realmlp_pretrain_and_causal_audit():
+    pytest.importorskip("torch")
     rng = np.random.default_rng(21)
     n = 180
     x_tr = rng.normal(size=(n, 5)).astype(np.float32)
@@ -141,6 +144,7 @@ def _logit_slope(y: np.ndarray, p: np.ndarray) -> float:
 
 
 def test_realmlp_does_not_memorise_upsampled_rows_or_saturate_on_heavy_tails():
+    pytest.importorskip("torch")
     # E29 regression: a 50/50 sample made by repeating minority rows, plus one heavy-tailed column,
     # gave held-out calibration slope 0.10. Early stopping on distinct rows + smooth clipping keep it sane.
     from sklearn.metrics import roc_auc_score
