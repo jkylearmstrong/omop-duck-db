@@ -1,6 +1,7 @@
-"""ChronoSite-Net: Disentangled Trajectory, Care-Transition, and Multi-Horizon EHR Architecture.
+"""ChronoSite-Net: Disentangled Care-Transition and Multi-Horizon Tabular EHR Architecture.
 
-Designed specifically for multi-site OMOP readmission prediction under site shift:
+Operates on flat one-row-per-stay tabular feature matrices ``(N, F)`` (not longitudinal
+visit/token sequences), designed for multi-site OMOP readmission prediction under site shift:
 1. **Missingness-Decomposed Input Encoder**: separates patient-level
    informative missingness from site-level structural missingness baselines.
 2. **Care-Transition Delta Module**: models explicit pre-admission vs.
@@ -220,7 +221,10 @@ def fit_predict_chronosite(
       the site-decorrelated clinical core.
     - When ``x_adapt`` and ``y_adapt`` are provided (**few-shot LOSO**), the
       clinical backbone is frozen and a lightweight site residual + calibration
-      bias is adapted on the target site's labeled stays.
+      bias is adapted on the target site's labeled stays. Callers slicing a
+      target-site DataFrame directly should shuffle or sample randomly before
+      taking ``x_adapt`` if rows are chronologically ordered (:func:`omop_etl.loso_arena.run_loso_arena`
+      shuffles held-out site rows by default via ``shuffle_eval=True``).
 
     Calibration (fixed after E29, where the temporal hold-out gave slope 0.33 and O/E 1.88):
 

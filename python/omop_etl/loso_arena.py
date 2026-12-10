@@ -133,14 +133,24 @@ def run_loso_arena(
     fewshot_n: int = 50,
     conformal_alpha: float = 0.10,
     random_state: int = 42,
+    shuffle_eval: bool = True,
 ) -> ArenaResult:
-    """Run Leave-One-Site-Out evaluation across all requested models."""
+    """Run Leave-One-Site-Out evaluation across all requested models.
+
+    When ``shuffle_eval=True`` (default), each held-out site's rows are shuffled
+    deterministically via ``random_state`` before slicing ``fewshot_n`` adaptation
+    rows and the internal conformal calibration split, preventing chronological
+    DataFrame ordering from biasing few-shot or conformal calibration.
+    """
     sites = sorted(df[site_col].astype(str).unique().tolist())
     rows: list[dict[str, Any]] = []
 
-    for held_out in sites:
+    for site_idx, held_out in enumerate(sites):
         tr_df = df[df[site_col].astype(str) != held_out].reset_index(drop=True)
         te_df = df[df[site_col].astype(str) == held_out].reset_index(drop=True)
+        if shuffle_eval and len(te_df) > 1:
+            perm = np.random.default_rng(int(random_state) + site_idx).permutation(len(te_df))
+            te_df = te_df.iloc[perm].reset_index(drop=True)
 
         x_tr = tr_df[list(feature_cols)].to_numpy(dtype=np.float32)
         y_tr = tr_df[target_col].to_numpy(dtype=int)

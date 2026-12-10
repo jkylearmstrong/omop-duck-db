@@ -91,8 +91,12 @@ class MondrianConformalClassifier:
         n = len(scores)
         if n == 0:
             return 1.0
-        q_level = min(np.ceil((n + 1) * (1.0 - alpha)) / n, 1.0)
-        return float(np.quantile(scores, q_level, method="higher"))
+        k = int(np.ceil((n + 1) * (1.0 - alpha)))
+        if k > n:
+            return 1.0
+        if k <= 1:
+            return float(np.min(scores))
+        return float(np.partition(np.asarray(scores, dtype=float), k - 1)[k - 1])
 
     def fit(
         self,

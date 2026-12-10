@@ -37,6 +37,31 @@ def _flwr():
     return flwr
 
 
+def _has_flwr_simulation() -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec("flwr") is not None and importlib.util.find_spec("ray") is not None
+
+
+def _weighted_metrics(pairs: Sequence[tuple[int, Mapping[str, Any]]]) -> dict[str, float]:
+    """Weighted-average client fit/evaluate metrics dictionary for Flower strategies."""
+    tot = sum(int(n) for n, _ in pairs)
+    if tot <= 0:
+        return {}
+    keys = {k for _, m in pairs if isinstance(m, Mapping) for k in m.keys()}
+    out: dict[str, float] = {}
+    for k in keys:
+        vals = [
+            (int(n), float(m[k]))
+            for n, m in pairs
+            if isinstance(m, Mapping) and k in m and m[k] is not None and np.isfinite(float(m[k]))
+        ]
+        denom = sum(n for n, _ in vals)
+        if denom > 0:
+            out[k] = float(sum(n * v for n, v in vals) / denom)
+    return out
+
+
 @dataclass
 class FederatedRoundMetric:
     """Per-round federated training/evaluation summary."""
@@ -234,15 +259,21 @@ def run_flower_simulation(
     torch.manual_seed(int(random_state))
 
     flwr = _flwr() if backend in ("auto", "flower") else None
-    if backend == "flower" and flwr is None:
-        raise ImportError("backend='flower' requested, but `flwr` is not installed.")
+    if backend == "flower" and (flwr is None or not _has_flwr_simulation()):
+        raise ImportError(
+            "backend='flower' requested, but Flower simulation dependencies (`flwr[simulation]>=1.8` / `ray`) "
+            "are not installed. Install with `pip install 'omop-duck-db[flower]'` or use backend='local'."
+        )
 
     site_names = list(site_datasets.keys())
     global_model = model_factory()
     global_weights = get_model_parameters(global_model)
     history: list[FederatedRoundMetric] = []
 
-    if flwr is not None and backend == "flower":
+    use_flower = flwr is not None and (
+        backend == "flower" or (backend == "auto" and _has_flwr_simulation())
+    )
+    if use_flower:
         def _client_fn(cid: str) -> Any:
             name = site_names[int(cid)]
             x_tr, y_tr, x_va, y_va = site_datasets[name]
@@ -259,23 +290,45 @@ def run_flower_simulation(
             ).to_client()
 
         captured_weights: list[np.ndarray] = list(global_weights)
+        fit_round_stats: dict[int, tuple[float, int]] = {}
 
         class _CaptureFedAvg(flwr.server.strategy.FedAvg):
             def aggregate_fit(self, server_round, results, failures):
                 agg_params, metrics = super().aggregate_fit(server_round, results, failures)
                 if agg_params is not None:
                     captured_weights[:] = flwr.common.parameters_to_ndarrays(agg_params)
+                tr_loss = (
+                    float(metrics.get("train_loss", float("nan")))
+                    if isinstance(metrics, Mapping)
+                    else float("nan")
+                )
+                fit_n = int(sum(int(getattr(fit_res, "num_examples", 0)) for _, fit_res in results))
+                fit_round_stats[int(server_round)] = (tr_loss, fit_n)
                 return agg_params, metrics
 
             def aggregate_evaluate(self, server_round, results, failures):
                 agg_loss, metrics = super().aggregate_evaluate(server_round, results, failures)
                 if agg_loss is not None:
+                    tr_loss, fit_n = fit_round_stats.get(int(server_round), (float("nan"), 0))
+                    eval_n = int(sum(int(getattr(eval_res, "num_examples", 0)) for _, eval_res in results))
+                    total_n = fit_n if fit_n > 0 else eval_n
+                    raw_auc = (
+                        metrics.get("val_auroc", metrics.get("auroc"))
+                        if isinstance(metrics, Mapping)
+                        else None
+                    )
+                    val_auc = (
+                        float(raw_auc)
+                        if raw_auc is not None and np.isfinite(float(raw_auc))
+                        else None
+                    )
                     history.append(
                         FederatedRoundMetric(
                             round_num=int(server_round),
-                            train_loss=float("nan"),
+                            train_loss=tr_loss,
                             val_loss=float(agg_loss),
-                            val_auroc=float(metrics.get("auroc", float("nan"))) if isinstance(metrics, dict) else float("nan"),
+                            val_auroc=val_auc,
+                            total_examples=total_n,
                         )
                     )
                 return agg_loss, metrics
@@ -286,6 +339,8 @@ def run_flower_simulation(
             min_fit_clients=len(site_names),
             min_evaluate_clients=len(site_names),
             min_available_clients=len(site_names),
+            fit_metrics_aggregation_fn=_weighted_metrics,
+            evaluate_metrics_aggregation_fn=_weighted_metrics,
         )
         flwr.simulation.start_simulation(
             client_fn=_client_fn,
