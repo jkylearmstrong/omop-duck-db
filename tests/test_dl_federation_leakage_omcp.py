@@ -118,6 +118,7 @@ def test_patient_generator_meds_femr_and_omcp(tmp_path: Path):
 
 
 def test_grud_deep_survival_and_flower_simulation():
+    pytest.importorskip("torch")
     assert "grud" in ARCHS
     rng = np.random.default_rng(11)
     n, steps, chans = 60, 5, 3
@@ -174,6 +175,7 @@ def test_grud_deep_survival_and_flower_simulation():
 
 def test_deephit_is_not_constant_when_most_stays_are_censored_at_the_horizon():
     """Regression: with ~90% censored at day 30, quantile bins over all times collapsed and the CIF at the horizon was ~1 for everyone."""
+    pytest.importorskip("torch")
     from sklearn.metrics import roc_auc_score
 
     rng = np.random.default_rng(0)
