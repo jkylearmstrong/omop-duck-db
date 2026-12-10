@@ -77,18 +77,20 @@ cg <- DatabaseConnector::querySql(conn, "SELECT cohort_definition_id AS id, coun
 DatabaseConnector::disconnect(conn)
 names(cg) <- tolower(names(cg))
 
-export <- tempfile("cd_")
+export_root <- tempfile("cd_")
 diag_ok <- tryCatch({
-  suppressMessages(CohortDiagnostics::executeDiagnostics(
-    cohortDefinitionSet = defs[, c("cohortId", "cohortName", "json", "sql")], exportFolder = export, databaseId = "synthetic",
-    connectionDetails = cd, cdmDatabaseSchema = "main", cohortDatabaseSchema = "main", cohortTableNames = tables,
-    vocabularyDatabaseSchema = "main", minCellCount = 0, runInclusionStatistics = TRUE, runIncludedSourceConcepts = FALSE,
-    runOrphanConcepts = FALSE, runTimeSeries = FALSE, runVisitContext = FALSE, runBreakdownIndexEvents = FALSE,
-    runIncidenceRate = FALSE, runCohortRelationship = FALSE, runTemporalCohortCharacterization = FALSE, incremental = FALSE))
+  run_cohort_diagnostics(
+    cdm_path = db_path,
+    out_dir = export_root,
+    cohorts = defs[, c("cohortId", "cohortName", "json", "sql")],
+    min_cell_count = 0L,
+    database_id = "synthetic",
+    run_inclusion_statistics = TRUE
+  )
   TRUE
-}, error = function(e) { cat("CohortDiagnostics::executeDiagnostics failed:", conditionMessage(e), "\n"); FALSE })
+}, error = function(e) { cat("run_cohort_diagnostics failed:", conditionMessage(e), "\n"); FALSE })
 if (diag_ok) {
-  cc <- read.csv(file.path(export, "cohort_count.csv"))
+  cc <- read.csv(file.path(export_root, "cohort_diagnostics_synthetic", "cohort_count.csv"))
   names(cc) <- tolower(names(cc))
   cat("\nCohortDiagnostics cohort_count.csv:\n"); print(cc[, intersect(c("cohort_id", "cohort_entries", "cohort_subjects"), names(cc))], row.names = FALSE)
 }

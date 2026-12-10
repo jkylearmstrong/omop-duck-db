@@ -393,6 +393,8 @@ route_drug_domains
 ruca_category
 ruca_feature
 run_bigquery_demo
+run_codelist_diagnostics
+run_cohort_diagnostics
 run_cohort_sql
 run_dqd
 run_dqd_catalog
@@ -414,6 +416,7 @@ score_fhir_bundle
 scoring_pipeline_out_of_range
 sdi_feature
 sha256_file
+shipped_cohort_definition_set
 site_baseline_risk
 site_telemetry
 small_cell_mask

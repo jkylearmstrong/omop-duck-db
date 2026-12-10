@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "omop-synthetic-demo": {
+      "command": "bash",
+      "args": [
+        "/path/to/omop-duck-db/scripts/omcp/run_omcp.sh"
+      ],
+      "env": {
+        "CDM_SCHEMA": "main",
+        "VOCAB_SCHEMA": "main",
+        "DB_READ_ONLY": "true",
+        "ENABLE_LANGFUSE": "false",
+        "MCP_TRANSPORT": "stdio"
+      }
+    }
+  }
+}
