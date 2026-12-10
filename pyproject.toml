@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "omop-duck-db"
-version = "0.48.0"
+version = "0.49.0"
 description = "Tools for building an OMOP CDM v5.4 DuckDB database and mapping PCORnet-format source data into it."
 readme = "README.md"
 license = "MIT"
@@ -13,7 +13,7 @@ requires-python = ">=3.10"
 dependencies = [
     "duckdb>=1.0,<3.0",
     "pandas>=2.0,<3.0",
-    "pyarrow>=15.0,<19.0",
+    "pyarrow>=23.0.1,<24.0",
     "pypdf>=4.0",  # the study run scans its PDF manuscript for real site names
     "grateful_py>=0.2.1",  # cites omop-duck-db (its installed version), Python and the study's libraries in the manuscript
     "jinja2>=3.0",  # the manuscript text is a versioned template filled from the run's results
@@ -40,7 +40,7 @@ mssql = ["sqlalchemy>=1.4", "pyodbc"]
 oracle = ["sqlalchemy>=2.0", "oracledb"]  # the oracle+oracledb dialect needs SQLAlchemy 2.x
 snowflake = ["sqlalchemy>=1.4", "snowflake-sqlalchemy"]
 # Zero-copy Athena vocabulary from BigQuery (Arrow Storage Read API into DuckDB).
-bigquery = ["google-cloud-bigquery-storage>=2.20", "google-cloud-bigquery>=3.0", "pyarrow>=14", "db-dtypes>=1.0", "sqlglot>=25", "pyyaml"]
+bigquery = ["google-cloud-bigquery-storage>=2.20", "google-cloud-bigquery>=3.0", "pyarrow>=23.0.1,<24.0", "db-dtypes>=1.0", "sqlglot>=25", "pyyaml"]
 # Model bundles (FR-A1): native XGBoost JSON and ONNX runtimes.
 bundle = ["xgboost>=2.0", "onnxruntime>=1.16"]
 onnx-export = ["onnx>=1.14", "onnxruntime>=1.16", "zarr>=2.16", "scikit-learn>=1.3"]
@@ -48,8 +48,8 @@ plot = ["matplotlib>=3.5"]
 # Zarr output of extract_multimodal_deep_dataset (v2 or v3 of zarr).
 zarr = ["zarr>=2.16"]
 # PyTorch for output_format="torch_dict" (the Docker image installs the CPU wheel).
-deep = ["torch>=2.0", "pyarrow>=14"]
-flower = ["flwr>=1.8"]
+deep = ["torch>=2.0", "pyarrow>=23.0.1,<24.0"]
+flower = ["flwr[simulation]>=1.8"]
 omcp = ["mcp>=1.0"]
 meds = ["meds>=0.3"]
 gbm = ["lightgbm>=4.0", "catboost>=1.2"]

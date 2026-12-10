@@ -32,7 +32,7 @@ store or process protected or identifiable data; real use happens against your o
 **Recommended (container):** the published GHCR image ships matched Python 3.13.17, R 4.6.1, DuckDB 2.0.1, Quarto, and CPU PyTorch with both test suites passing:
 
 ``` bash
-docker pull ghcr.io/jkylearmstrong/omop-duck-db:0.48.0
+docker pull ghcr.io/jkylearmstrong/omop-duck-db:0.49.0
 ```
 
 **Source install (advanced):** base `omopduckdb` requires **R >= 4.1**; only the optional OHDSI `PatientLevelPrediction` / `DeepPatientLevelPrediction` stack (`Suggests`) requires **R >= 4.5** (use the container or `docker build --build-arg WITH_DEEPPLP=true`, which adds 20–40 min, for the deep/PLP stack):
