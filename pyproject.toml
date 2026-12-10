@@ -49,6 +49,9 @@ plot = ["matplotlib>=3.5"]
 zarr = ["zarr>=2.16"]
 # PyTorch for output_format="torch_dict" (the Docker image installs the CPU wheel).
 deep = ["torch>=2.0", "pyarrow>=14"]
+flower = ["flwr>=1.8"]
+omcp = ["mcp>=1.0"]
+meds = ["meds>=0.3"]
 gbm = ["lightgbm>=4.0", "catboost>=1.2"]
 # scikit-learn for downstream modelling on the extracted tables (not imported by the library itself).
 sklearn = ["scikit-learn>=1.3"]

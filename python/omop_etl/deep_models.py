@@ -73,7 +73,7 @@ def _validation_split(x: np.ndarray, val_fraction: float, rng: np.random.Generat
     return np.flatnonzero(is_val), np.flatnonzero(~is_val)
 
 
-ARCHS = ("mlp", "resnet", "seq", "sard", "ft", "tabm", "fused")
+ARCHS = ("mlp", "resnet", "seq", "sard", "ft", "tabm", "fused", "grud")
 
 
 def _teacher_probs(dense: np.ndarray, rows: np.ndarray | None, arrays: Sequence[np.ndarray], y: np.ndarray, fit_rows: np.ndarray, c: float,
@@ -109,7 +109,8 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
                          d_model: int = 64, visit_days: np.ndarray | None = None, n_layers: int = 2, n_heads: int = 2,
                          npools: int = 4, k: int = 8, history: np.ndarray | None = None, history_days: np.ndarray | None = None,
                          distill: float = 0.0, distill_epochs: int = 0, teacher_c: float = 0.1, pretrain_epochs: int = 0,
-                         mask_rate: float = 0.15, capture: list | None = None) -> Callable[[np.ndarray, np.ndarray, np.ndarray], np.ndarray]:
+                         mask_rate: float = 0.15, obs: np.ndarray | None = None, obs_mask: np.ndarray | None = None,
+                         obs_deltas: np.ndarray | None = None, capture: list | None = None) -> Callable[[np.ndarray, np.ndarray, np.ndarray], np.ndarray]:
     """A ``fit_predict(x_train, y_train, x_test)`` for a multilayer perceptron (``hidden`` widths, ReLU, dropout, Adam, binary cross entropy).
 
     Inside each call: columns that are NaN throughout the training rows are dropped, remaining NaN are filled with training medians, features
@@ -174,13 +175,20 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
         if history is not None and (np.asarray(history).ndim != 3 or history_days is None
                                     or np.asarray(history_days).shape != np.asarray(history).shape[:2]):
             raise ValueError("arch='fused' needs history as a 3-d integer array and history_days with shape (N, visits).")
+    if arch == "grud":
+        if obs is None or np.asarray(obs).ndim != 3:
+            raise ValueError("arch='grud' needs obs, a 3-d float array (N, steps, channels).")
+        if obs_mask is None or np.asarray(obs_mask).shape != np.asarray(obs).shape:
+            raise ValueError("arch='grud' needs obs_mask with the same shape as obs.")
+        if obs_deltas is not None and np.asarray(obs_deltas).shape != np.asarray(obs).shape:
+            raise ValueError("arch='grud' obs_deltas must have the same shape as obs.")
     if pretrain_epochs and not (arch == "seq" or (arch == "fused" and tokens is not None)):
         raise ValueError("pretrain_epochs needs arch='seq' or arch='fused' with tokens.")
     if not 0.0 <= float(distill) < 1.0:
         raise ValueError("distill must be in [0, 1).")
     if arch == "tabm" and int(k) < 1:
         raise ValueError("k must be at least 1.")
-    row_arch = arch in ("seq", "sard", "fused")
+    row_arch = arch in ("seq", "sard", "fused", "grud")
     seq_arr = tokens if arch in ("seq", "fused") else None
     hist_arr, hist_days = (tokens, visit_days) if arch == "sard" else ((history, history_days) if arch == "fused" else (None, None))
     torch = _torch()
@@ -247,8 +255,51 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
             w = self.pool(z).masked_fill(~valid.unsqueeze(-1), -1e4).softmax(dim=1)   # (B, visits, npools)
             return torch.einsum("bvp,bvd->bpd", w, z).flatten(1) * valid.any(1, keepdim=True).to(z.dtype)
 
+    class _GRUDEnc(nn.Module):
+        """GRU-D (Che et al. 2018): exponential input & hidden-state decay for irregular measurements."""
+
+        def __init__(self, x_arr: np.ndarray, m_arr: np.ndarray, dt_arr: np.ndarray | None):
+            super().__init__()
+            x_np = np.nan_to_num(np.ascontiguousarray(x_arr, dtype="float32"), nan=0.0)
+            m_np = np.ascontiguousarray(m_arr, dtype="float32")
+            n_rows, steps, n_chan = x_np.shape
+            if dt_arr is None:
+                dt_np = np.zeros_like(x_np, dtype="float32")
+                for t in range(1, steps):
+                    dt_np[:, t, :] = (dt_np[:, t - 1, :] + 1.0) * (1.0 - m_np[:, t - 1, :]) + m_np[:, t - 1, :]
+            else:
+                dt_np = np.ascontiguousarray(dt_arr, dtype="float32")
+            obs_count = m_np.sum(axis=(0, 1)).clip(min=1.0)
+            emp_mean = (x_np * m_np).sum(axis=(0, 1)) / obs_count
+            self.register_buffer("x_obs", torch.from_numpy(x_np))
+            self.register_buffer("m_obs", torch.from_numpy(m_np))
+            self.register_buffer("dt", torch.from_numpy(dt_np))
+            self.register_buffer("x_mean", torch.from_numpy(emp_mean.astype("float32")))
+            self.decay_x = nn.Linear(n_chan, n_chan)
+            self.decay_h = nn.Linear(n_chan, int(d_model))
+            self.cell = nn.GRUCell(2 * n_chan, int(d_model))
+            self.out_dim = int(d_model)
+
+        def forward(self, rows):
+            x = self.x_obs[rows]
+            m = self.m_obs[rows]
+            dt = self.dt[rows]
+            bsz, steps, n_chan = x.shape
+            h = x.new_zeros(bsz, self.out_dim)
+            x_last = self.x_mean.unsqueeze(0).expand(bsz, n_chan)
+            for t in range(steps):
+                m_t = m[:, t, :]
+                x_t = x[:, t, :]
+                dt_t = dt[:, t, :]
+                x_last = torch.where(m_t > 0.5, x_t, x_last)
+                gamma_x = torch.exp(-torch.clamp(self.decay_x(dt_t), min=0.0))
+                gamma_h = torch.exp(-torch.clamp(self.decay_h(dt_t), min=0.0))
+                x_hat = m_t * x_t + (1.0 - m_t) * (gamma_x * x_last + (1.0 - gamma_x) * self.x_mean)
+                h = self.cell(torch.cat([x_hat, m_t], dim=-1), h * gamma_h)
+            return h
+
     class _RowNet(nn.Module):
-        """Dense MLP joined with sequence encoders that look up the stay by the last input column (``seq``, ``sard``, ``fused``)."""
+        """Dense MLP joined with sequence encoders that look up the stay by the last input column (``seq``, ``sard``, ``fused``, ``grud``)."""
 
         def __init__(self, n_dense: int):
             super().__init__()
@@ -256,6 +307,8 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
                 self.seq = _SeqEnc(seq_arr, with_mask=bool(pretrain_epochs))
             if hist_arr is not None:
                 self.hist = _HistEnc(hist_arr, hist_days)
+            if arch == "grud":
+                self.grud = _GRUDEnc(obs, obs_mask, obs_deltas)
             enc_dim = sum(e.out_dim for e in self._encoders())
             h = int(hidden[0]) if len(hidden) else 128
             self.dense = nn.Sequential(nn.Linear(n_dense, h), nn.ReLU(), nn.Dropout(dropout))
@@ -263,7 +316,7 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
             self.n_dense = n_dense
 
         def _encoders(self):
-            return [e for e in (getattr(self, "seq", None), getattr(self, "hist", None)) if e is not None]
+            return [e for e in (getattr(self, "seq", None), getattr(self, "hist", None), getattr(self, "grud", None)) if e is not None]
 
         def forward(self, x):
             dense, rows = x[:, :self.n_dense], x[:, self.n_dense].long()
