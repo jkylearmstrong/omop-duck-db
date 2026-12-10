@@ -141,6 +141,13 @@ def fit_predict_deephit(
     ``event_train`` uses ``0`` for censoring and ``1..K`` for competing event
     causes (e.g., ``1 = readmission``, ``2 = out-of-hospital death``).
     Returns cumulative incidence ``cif`` of shape ``(N_test, K, n_bins)``.
+
+    Time bins are quantiles of the **event** times (censored times would
+    collapse them when most stays are censored at the horizon), with the last
+    edge at the largest training time; duplicate edges are dropped, so the
+    returned ``time_bins`` may hold fewer than ``n_bins`` bins. The network has
+    one extra output for "no event by the last bin", so a stay's cumulative
+    incidence at the horizon is a probability below 1, not a constant.
     """
     torch = _torch()
     nn = torch.nn
@@ -151,8 +158,11 @@ def fit_predict_deephit(
     e_tr = np.asarray(event_train, dtype=np.int64)
     n_causes = max(int(e_tr.max()), 1)
 
-    edges = np.quantile(t_tr, np.linspace(0.0, 1.0, int(n_bins) + 1))
-    edges[-1] = edges[-1] + 1e-4
+    t_ev = t_tr[e_tr > 0] if bool((e_tr > 0).any()) else t_tr
+    edges = np.unique(np.quantile(t_ev, np.linspace(0.0, 1.0, int(n_bins) + 1)))
+    edges[0] = min(float(edges[0]), float(t_tr.min()))
+    edges = np.unique(np.append(edges[:-1], float(t_tr.max()) + 1e-4)) if len(edges) > 1 else np.array([edges[0], float(t_tr.max()) + 1e-4])
+    n_bins = len(edges) - 1
     bin_idx = np.clip(np.digitize(t_tr, edges[1:-1], right=False), 0, int(n_bins) - 1)
 
     in_dim = x_tr_s.shape[1]
@@ -160,7 +170,7 @@ def fit_predict_deephit(
     for h in hidden:
         layers.extend([nn.Linear(in_dim, int(h)), nn.ReLU(), nn.Dropout(dropout)])
         in_dim = int(h)
-    layers.append(nn.Linear(in_dim, n_causes * int(n_bins)))
+    layers.append(nn.Linear(in_dim, n_causes * int(n_bins) + 1))  # + "no event by the last bin"
     net = nn.Sequential(*layers)
 
     opt = torch.optim.Adam(net.parameters(), lr=lr, weight_decay=weight_decay)
@@ -177,8 +187,8 @@ def fit_predict_deephit(
         n_batches = 0
         for i in range(0, n, int(batch_size)):
             idx = perm[i : i + int(batch_size)]
-            logits = net(x_tensor[idx])  # (B, K * T)
-            probs = torch.softmax(logits, dim=-1).view(-1, n_causes, int(n_bins))
+            logits = net(x_tensor[idx])  # (B, K * T + 1)
+            probs = torch.softmax(logits, dim=-1)[:, :-1].reshape(-1, n_causes, int(n_bins))
 
             ev = e_tensor[idx]
             tb = b_tensor[idx]
@@ -187,7 +197,7 @@ def fit_predict_deephit(
             uncens = ev > 0
             if bool(uncens.any()):
                 p_ev = probs[uncens, ev[uncens] - 1, tb[uncens]].clamp(min=1e-7)
-                loss_terms.append(-torch.log(p_ev).mean())
+                loss_terms.append(-torch.log(p_ev).sum())
 
             cens = ev == 0
             if bool(cens.any()):
@@ -196,9 +206,9 @@ def fit_predict_deephit(
                 t_mask = torch.arange(int(n_bins)).unsqueeze(0) <= tb[cens].unsqueeze(1)
                 cif_at_t = (p_c.sum(dim=1) * t_mask.float()).sum(dim=1)
                 surv = (1.0 - cif_at_t).clamp(min=1e-7)
-                loss_terms.append(-torch.log(surv).mean())
+                loss_terms.append(-torch.log(surv).sum())
 
-            loss = sum(loss_terms)
+            loss = sum(loss_terms) / len(idx)  # per-stay mean: summing the two group means over-weighted the (rarer) events
             opt.zero_grad()
             loss.backward()
             opt.step()
@@ -208,7 +218,7 @@ def fit_predict_deephit(
 
     net.eval()
     with torch.no_grad():
-        te_probs = torch.softmax(net(torch.from_numpy(x_te_s)), dim=-1).view(
+        te_probs = torch.softmax(net(torch.from_numpy(x_te_s)), dim=-1)[:, :-1].reshape(
             len(x_te_s), n_causes, int(n_bins)
         )
         cif = torch.cumsum(te_probs, dim=-1).cpu().numpy()

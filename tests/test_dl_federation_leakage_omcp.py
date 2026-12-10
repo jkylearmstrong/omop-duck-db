@@ -118,6 +118,7 @@ def test_patient_generator_meds_femr_and_omcp(tmp_path: Path):
 
 
 def test_grud_deep_survival_and_flower_simulation():
+    pytest.importorskip("torch")
     assert "grud" in ARCHS
     rng = np.random.default_rng(11)
     n, steps, chans = 60, 5, 3
@@ -170,3 +171,21 @@ def test_grud_deep_survival_and_flower_simulation():
     assert fed.backend == "local_fedavg"
     assert len(fed.history) == 2
     assert fed.history[-1].total_examples == 40
+
+
+def test_deephit_is_not_constant_when_most_stays_are_censored_at_the_horizon():
+    """Regression: with ~90% censored at day 30, quantile bins over all times collapsed and the CIF at the horizon was ~1 for everyone."""
+    pytest.importorskip("torch")
+    from sklearn.metrics import roc_auc_score
+
+    rng = np.random.default_rng(0)
+    n = 3000
+    x = rng.normal(size=(n, 4)).astype(np.float32)
+    risk = 1 / (1 + np.exp(-(x[:, 0] * 1.5 - 2.4)))
+    event = (rng.random(n) < risk).astype(int)
+    time = np.where(event == 1, rng.integers(1, 31, n), 30).astype(np.float32)
+    res = fit_predict_deephit(x[:2000], time[:2000], event[:2000], x[2000:], n_bins=5, epochs=40, hidden=(16,))
+    p30 = res.cif[:, 0, -1]
+    assert p30.std() > 0.01 and 0.05 < p30.mean() < 0.35          # event rate ~0.15; it was ~1.0 for every stay
+    assert roc_auc_score(event[2000:], p30) > 0.65
+    assert res.time_bins[-1] > 30 and np.all(np.diff(res.time_bins) > 0)
