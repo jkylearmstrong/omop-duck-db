@@ -1,8 +1,9 @@
-"""Unit tests for ChronoSite-Net and the Unified LOSO Arena."""
+"""Unit tests for ChronoSite-Net and the Unified LOSO Arena (all need PyTorch)."""
 
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from omop_etl.chronosite_net import (
     CLINICAL_AXES,
@@ -11,6 +12,8 @@ from omop_etl.chronosite_net import (
 )
 from omop_etl.loso_arena import run_loso_arena
 from omop_etl.synthetic_benchmark import generate_multisite_synthetic_benchmark
+
+pytest.importorskip("torch")
 
 
 def test_chronosite_net_zeroshot_and_fewshot():
