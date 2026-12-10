@@ -67,9 +67,17 @@ def estimate_ate_aipw(
         if (a[tr] == 0).sum() >= 5:
             m0.fit(x[tr][a[tr] == 0], y[tr][a[tr] == 0])
             mu0[va] = m0.predict(x[va])
+        else:
+            import warnings
+            warnings.warn("Fewer than 5 untreated rows in training fold; using arm mean outcome.", UserWarning, stacklevel=2)
+            mu0[va] = float(y[tr][a[tr] == 0].mean()) if (a[tr] == 0).any() else float(y[tr].mean())
         if (a[tr] == 1).sum() >= 5:
             m1.fit(x[tr][a[tr] == 1], y[tr][a[tr] == 1])
             mu1[va] = m1.predict(x[va])
+        else:
+            import warnings
+            warnings.warn("Fewer than 5 treated rows in training fold; using arm mean outcome.", UserWarning, stacklevel=2)
+            mu1[va] = float(y[tr][a[tr] == 1].mean()) if (a[tr] == 1).any() else float(y[tr].mean())
 
     psi = (
         (mu1 - mu0)
@@ -98,6 +106,7 @@ def discover_error_slices(
     max_auroc_drop: float = 0.05,
 ) -> pd.DataFrame:
     """Scan categorical/binned clinical slices for degraded AUROC or O/E calibration."""
+    df = df.reset_index(drop=True)
     y = np.asarray(y_true, dtype=int)
     p = np.clip(np.asarray(y_prob, dtype=float), 1e-6, 1.0 - 1e-6)
     global_auc = float(roc_auc_score(y, p)) if len(np.unique(y)) == 2 else float("nan")

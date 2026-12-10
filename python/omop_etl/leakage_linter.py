@@ -15,8 +15,9 @@ from typing import Any, Iterable, Mapping, Sequence
 
 
 DEFAULT_LEAKY_NAME_PATTERNS: tuple[tuple[str, str], ...] = (
-    (r"(^|_)readmit(ted|sion)?(_|$)", "Feature name references readmission outcome"),
+    (r"(^|_)(readmit(ted|sion)?|readmission)(_|$)", "Feature name references readmission outcome"),
     (r"(^|_)(30d|30_day)_?(readmit|mort|death)(_|$)", "Feature name references 30-day outcome"),
+    (r"(^|_)(death_flag|mortality)(_|$)", "Feature name references mortality outcome"),
     (r"(^|_)(outcome|target|label|y_true)(_|$)", "Feature name references target/outcome"),
     (r"(^|_)post_?(discharge|index|admit)(_|$)", "Feature name references post-index event"),
     (r"(^|_)future_?", "Feature name references future window"),
@@ -28,12 +29,16 @@ _POST_INDEX_SQL_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         "SQL adds a positive offset to index/discharge date",
     ),
     (
-        re.compile(r"\bDATE_ADD\s*\(\s*['\"]?day['\"]?\s*,\s*\d+\s*,\s*(index_date|discharge_date|cohort_start_date)\b", re.I),
+        re.compile(r"\bDATE_ADD\s*\(\s*(?:['\"]?day['\"]?\s*,\s*\d+\s*,\s*)?(index_date|discharge_date|cohort_start_date)\b", re.I),
         "SQL DATE_ADD shifts index/discharge date forward",
     ),
     (
-        re.compile(r">\s*(?:t\d*\.)?(index_date|discharge_date|cohort_start_date)\b", re.I),
-        "SQL compares event date strictly after index/discharge date",
+        re.compile(r">=?\s*(?:t\d*\.)?(index_date|discharge_date|cohort_start_date)\b", re.I),
+        "SQL compares event date on or after index/discharge date",
+    ),
+    (
+        re.compile(r"\b(?:t\d*\.)?(index_date|discharge_date|cohort_start_date)\s*<=?(?!=)\s*", re.I),
+        "SQL compares index/discharge date before or equal to event date",
     ),
     (
         re.compile(r"\b(readmission_date|next_admit_date|death_date|outcome_date)\b", re.I),

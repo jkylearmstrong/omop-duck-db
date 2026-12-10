@@ -152,12 +152,18 @@ def extract_meds_events(
             ).fetchall()
         }
         parts: list[str] = []
+        missing_tables: list[str] = []
         for tbl in tables:
             key = tbl.lower()
             if key not in _TABLE_SQL:
                 raise ValueError(f"Unsupported OMOP table for MEDS export: {tbl!r}")
             if key in existing:
                 parts.append(_TABLE_SQL[key])
+            else:
+                missing_tables.append(tbl)
+
+        if missing_tables:
+            raise ValueError(f"Requested OMOP table(s) not found in database: {', '.join(missing_tables)}")
 
         if not parts:
             return pd.DataFrame(

@@ -52,3 +52,32 @@ def test_parity_doc_counts_come_from_the_snapshots():
 
 def test_snapshot_script_check_mode_passes_on_a_clean_tree():
     assert snap.main(["--check"]) == 0
+
+
+def test_pkgdown_reference_covers_all_rd_topics():
+    """Every non-internal man/*.Rd topic must appear in _pkgdown.yml reference contents."""
+    import re
+    import yaml
+
+    pkgdown = yaml.safe_load((ROOT / "_pkgdown.yml").read_text(encoding="utf-8"))
+    listed: set[str] = set()
+    for section in pkgdown.get("reference") or []:
+        for item in section.get("contents") or []:
+            if isinstance(item, str):
+                listed.add(item)
+
+    missing: list[str] = []
+    for rd_path in sorted((ROOT / "man").glob("*.Rd")):
+        text = rd_path.read_text(encoding="utf-8")
+        if re.search(r"\\keyword\{internal\}", text):
+            continue
+        aliases = set(re.findall(r"\\alias\{([^}]+)\}", text))
+        name_m = re.search(r"\\name\{([^}]+)\}", text)
+        if name_m:
+            aliases.add(name_m.group(1))
+        if not (aliases & listed):
+            missing.append(rd_path.stem)
+
+    assert not missing, (
+        f"Topics missing from _pkgdown.yml reference index (causes pkgdown::build_site failure): {missing}"
+    )

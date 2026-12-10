@@ -17,6 +17,7 @@ import math
 import re
 from pathlib import Path
 from typing import Any, Mapping
+from urllib.parse import urlparse
 
 import duckdb
 import pandas as pd
@@ -24,6 +25,17 @@ import pandas as pd
 from omop_etl.velocity import VELOCITY_CONCEPTS
 
 __all__ = ["score_fhir_bundle", "LOINC_TO_FEATURE", "resolve_codes", "resolve_fhir_codes", "VOCABULARY_BY_SYSTEM"]
+
+
+def _is_loinc_system(system: Any) -> bool:
+    """Return True when `system` is a URL whose hostname is loinc.org or a subdomain."""
+    if not isinstance(system, str) or not system:
+        return False
+    host = urlparse(system).hostname
+    if not host:
+        return False
+    host = host.lower()
+    return host == "loinc.org" or host.endswith(".loinc.org")
 
 LOINC_TO_FEATURE = {
     "8867-4": "heart_rate", "8480-6": "systolic_bp", "8462-4": "diastolic_bp", "3094-0": "lab_bun", "2160-0": "lab_creatinine",
@@ -226,7 +238,7 @@ def score_fhir_bundle(fhir_json: Any, model_bundle: Any, *, encounter_id: str | 
             # A panel (e.g. blood pressure 85354-9 / 55284-4) has no valueQuantity; its values sit in component[].
             parts = [o] if o.get("valueQuantity") else [c for c in (o.get("component") or []) if isinstance(c, Mapping)] or [o]
             for part in parts:
-                feat = next((LOINC_TO_FEATURE[c] for s, c in _codings(part) if s.endswith("loinc.org") and c in LOINC_TO_FEATURE), None)
+                feat = next((LOINC_TO_FEATURE[c] for s, c in _codings(part) if _is_loinc_system(s) and c in LOINC_TO_FEATURE), None)
                 q = part.get("valueQuantity") or {}
                 if feat is None or q.get("value") is None or when is None:
                     skipped_obs += 1

@@ -14,6 +14,9 @@ on:
       - "tests/testthat/test-ohdsi-diagnostics.R"
       - ".github/workflows/hades-integration.yml"
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
