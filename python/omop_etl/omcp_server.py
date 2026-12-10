@@ -41,6 +41,10 @@ _FORBIDDEN_PHI_COLUMNS = re.compile(
     re.I,
 )
 
+_FORBIDDEN_FILE_FROM = re.compile(r"\b(?:FROM|JOIN)\s*['\"]", re.I)
+_FORBIDDEN_SELECT_STAR = re.compile(r"\bSELECT\s+(?:DISTINCT\s+)?\*|\.\s*\*", re.I)
+_COUNT_COL_RE = re.compile(r"(?:^|_)(?:count|n|total|patients)(?:_|$)", re.I)
+
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -59,8 +63,10 @@ def validate_omcp_sql(sql: str) -> str:
         raise OmcpSecurityError("Only SELECT or WITH queries are permitted.")
     if _FORBIDDEN_SQL_KEYWORDS.search(cleaned):
         raise OmcpSecurityError("DDL/DML/configuration keywords are forbidden in OMCP.")
-    if _FORBIDDEN_FILE_FUNCTIONS.search(cleaned):
+    if _FORBIDDEN_FILE_FUNCTIONS.search(cleaned) or _FORBIDDEN_FILE_FROM.search(cleaned):
         raise OmcpSecurityError("DuckDB file-reading and secret functions are forbidden in OMCP.")
+    if _FORBIDDEN_SELECT_STAR.search(cleaned):
+        raise OmcpSecurityError("SELECT * is forbidden in OMCP; name explicit non-PHI columns.")
     if _FORBIDDEN_PHI_COLUMNS.search(cleaned):
         raise OmcpSecurityError("Query references forbidden *_source_value or PHI columns.")
     return cleaned
@@ -113,7 +119,7 @@ class OmcpToolkit:
             suppressed: dict[str, Any] = {}
             for k, v in row.items():
                 if (
-                    any(tok in k.lower() for tok in ("count", "n_", "total", "patients"))
+                    _COUNT_COL_RE.search(k)
                     and isinstance(v, (int, float))
                     and not isinstance(v, bool)
                     and 0 < v < self.min_cell_count

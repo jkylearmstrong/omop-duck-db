@@ -291,6 +291,9 @@ reference:
   - cm_database_details
   - cohort_definition_set
   - cohort_definitions_dir
+  - shipped_cohort_definition_set
+  - run_cohort_diagnostics
+  - run_codelist_diagnostics
   - as_plp_data
   - export_plp_study_package
   - duckdb_to_andromeda

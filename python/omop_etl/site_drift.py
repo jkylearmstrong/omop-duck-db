@@ -114,7 +114,7 @@ def audit_site_missingness_and_prevalence(
 
     summary = pd.DataFrame(rows)
     flags: list[SiteQualityFlag] = []
-    if summary.empty or len(site_frames) < 2:
+    if summary.empty:
         return SiteQualityAuditReport(summary=summary, flags=flags)
 
     for feat, grp in summary.groupby("feature", sort=True):
@@ -132,7 +132,7 @@ def audit_site_missingness_and_prevalence(
                         detail=f"100% missing at {r['site']} (peer median {med_miss:.1%})",
                     )
                 )
-            elif (miss - med_miss) >= missing_gap_threshold:
+            elif len(site_frames) >= 2 and (miss - med_miss) >= missing_gap_threshold:
                 flags.append(
                     SiteQualityFlag(
                         site=str(r["site"]),

@@ -258,7 +258,29 @@ def run_flower_simulation(
                 proximal_mu=proximal_mu,
             ).to_client()
 
-        strategy = flwr.server.strategy.FedAvg(
+        captured_weights: list[np.ndarray] = list(global_weights)
+
+        class _CaptureFedAvg(flwr.server.strategy.FedAvg):
+            def aggregate_fit(self, server_round, results, failures):
+                agg_params, metrics = super().aggregate_fit(server_round, results, failures)
+                if agg_params is not None:
+                    captured_weights[:] = flwr.common.parameters_to_ndarrays(agg_params)
+                return agg_params, metrics
+
+            def aggregate_evaluate(self, server_round, results, failures):
+                agg_loss, metrics = super().aggregate_evaluate(server_round, results, failures)
+                if agg_loss is not None:
+                    history.append(
+                        FederatedRoundMetric(
+                            round_num=int(server_round),
+                            train_loss=float("nan"),
+                            val_loss=float(agg_loss),
+                            val_auroc=float(metrics.get("auroc", float("nan"))) if isinstance(metrics, dict) else float("nan"),
+                        )
+                    )
+                return agg_loss, metrics
+
+        strategy = _CaptureFedAvg(
             fraction_fit=1.0,
             fraction_evaluate=1.0,
             min_fit_clients=len(site_names),
@@ -273,7 +295,7 @@ def run_flower_simulation(
         )
         return FlowerSimulationResult(
             backend="flower",
-            global_weights=global_weights,
+            global_weights=captured_weights,
             history=history,
             site_names=site_names,
         )

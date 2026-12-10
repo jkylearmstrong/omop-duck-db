@@ -486,7 +486,7 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
         if capture is not None:
             seq_enc = getattr(net, "seq", None)
             capture.append({"arch": arch, "state": {kk: t.detach().cpu().clone() for kk, t in net.state_dict().items()
-                                                    if not kk.endswith(".tok") and not kk.endswith(".age")},
+                                                    if not kk.endswith((".tok", ".age", ".x_obs", ".m_obs", ".dt"))},
                             "keep": keep.copy(), "med": med.copy(), "mu": mu.copy(), "sd": sd.copy(), "random_state": random_state,
                             "config": {"hidden": [int(h) for h in hidden], "d_token": int(d_token), "d_model": int(d_model), "dropout": float(dropout),
                                        "vocab": int(seq_enc.vocab) if seq_enc is not None else None,
