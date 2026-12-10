@@ -1,0 +1,7 @@
+[
+  {
+    "package": "omopduckdb",
+    "url": "https://github.com/jkylearmstrong/omop-duck-db",
+    "branch": "*release"
+  }
+]

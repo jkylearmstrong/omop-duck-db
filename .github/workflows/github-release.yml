@@ -1,0 +1,50 @@
+name: GitHub release
+
+# Turns a pushed v* tag into a GitHub release (notes generated from the merged PRs). r-universe builds the latest GitHub
+# release of the R package (.github/r-universe/packages.json, "branch": "*release"), so this is what publishes the R
+# package there. The tag must match DESCRIPTION's Version, or nothing is created.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to create a release for (e.g. v0.48.0)"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Tag must match DESCRIPTION
+        run: |
+          version=$(sed -n 's/^Version: *//p' DESCRIPTION)
+          if [ "v${version}" != "${TAG}" ]; then
+            echo "::error::tag ${TAG} does not match DESCRIPTION Version ${version}"
+            exit 1
+          fi
+
+      - name: Create the release (skip if it exists)
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG already exists"
+          else
+            gh release create "$TAG" --verify-tag --generate-notes --title "omopduckdb ${TAG#v}"
+          fi

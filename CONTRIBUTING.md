@@ -27,7 +27,8 @@ Several people (and AI sessions) often work from the same review report or issue
 
 ## Releases
 
-A release is a version bump (`DESCRIPTION`, `pyproject.toml`, `python/omop_etl/__init__.py`, `python/omop_duck_db/__init__.py`), a merged PR, then a `v*` tag pushed from `main`. The tag triggers the Docker workflow, which runs both test suites and publishes the image.
+A release is a version bump (`DESCRIPTION`, `pyproject.toml`, `python/omop_etl/__init__.py`, `python/omop_duck_db/__init__.py`), a merged PR, then a `v*` tag pushed from `main`. The tag triggers the Docker workflow, which runs both test suites and publishes the image, the PyPI build, and
+`github-release.yml`, which creates the GitHub release that r-universe builds the R package from (see `.github/r-universe/`).
 
 ## README
 
