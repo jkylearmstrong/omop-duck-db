@@ -140,7 +140,9 @@ def test_cli_dry_run_reads_config_and_prints_disclaimer(tmp_path, monkeypatch, c
     cohort = __import__("pathlib").Path(__file__).resolve().parents[1] / "inst" / "cohorts" / "diabetes_phenotype.circe.json"
     assert main(["--dry-run", "--output-dir", "o", "--cohort-json", str(cohort)]) == 0
     assert "SYNTHETIC" in capsys.readouterr().out
-    assert "cfg-proj" in (tmp_path / "o" / "demo_summary.json").read_text(encoding="utf-8")
+    summary_text = (tmp_path / "o" / "demo_summary.json").read_text(encoding="utf-8")
+    assert "cfg***roj" in summary_text
+    assert "cfg-proj" not in summary_text
 
 
 def test_runner_wraps_client_calls():

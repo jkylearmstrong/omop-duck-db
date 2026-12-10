@@ -225,6 +225,15 @@ def summarize_features(features: pd.DataFrame, availability: pd.DataFrame | None
     }
 
 
+def _mask_private(value: str, keep: int = 3) -> str:
+    """Return a minimally identifying representation for persisted metadata."""
+    if not value:
+        return value
+    if len(value) <= keep * 2:
+        return "*" * len(value)
+    return f"{value[:keep]}***{value[-keep:]}"
+
+
 def _report_markdown(summary: dict, run: dict) -> str:
     def row(label: str, d: dict) -> str:
         return f"| {label} | {d['n']} ({d['pct']}%) |"
@@ -285,7 +294,7 @@ def run_demo(billing_project: str, output_dir: str | Path = "bigquery_demo_out",
     (out / "features.googlesql.sql").write_text(features_sql.rstrip() + ";\n", encoding="utf-8")
     (out / "availability.googlesql.sql").write_text(avail_sql.rstrip() + ";\n", encoding="utf-8")
 
-    run = {"billing_project": billing_project, "dataset": dataset, "scratch_dataset": scratch,
+    run = {"billing_project": _mask_private(billing_project), "dataset": dataset, "scratch_dataset": scratch,
            "cohort_json": cohort_json.name, "cohort_id": cohort_id, "dry_run": dry_run, "timings_seconds": timings}
     if dry_run:
         summary = {"disclaimer": DISCLAIMER, "run": run}
