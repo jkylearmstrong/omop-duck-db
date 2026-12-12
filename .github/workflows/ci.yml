@@ -10,9 +10,16 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Least privilege for the workflow token (code-scanning rule actions/missing-workflow-permissions).
+permissions:
+  contents: read
+
 jobs:
   secret-scan:
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read # gitleaks-action lists a pull request's commits through the API
     # Fails the build on a committed credential; fetch-depth 0 lets gitleaks scan the full history.
     runs-on: ubuntu-latest
     steps:

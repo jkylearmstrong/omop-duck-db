@@ -92,6 +92,9 @@ def test_export_full_blend_script_builds_judges_and_registers(cohort, tmp_path, 
     assert ev["pre_check"]["max_abs_diff_cpu_bundle"] < 1e-4 and ev["full"]["check"]["ok"] and ev["extra_features"] == 1
     assert ev["seq_params"]["d_token"] == 8 and ev["tabm_params"]["k"] == 4 and ev["tabm_params"]["pretrain_epochs"] == 0
     assert set(ev["heldout"]) == {"v3_bundle", "trees", "tabm", "seq", "champion"}
+    rec = json.loads((out / "v3_bundle_report.json").read_text())  # 0.50.0 schema-2 run record for the deep-model report
+    assert rec["schema"] == 2 and rec["family"] == "blend" and rec["n_extra_features"] == 1 and isinstance(rec["tuned"], bool)
+    assert {"manuscript features", "encounter fields", "intra-stay tokens"} <= set(rec["inputs"]) and rec["auroc_ci"]["model"]["lo"] < rec["auroc_ci"]["model"]["hi"]
     full = mb.load_model_bundle(out / "full")
     kinds = [c.kind for c in full.components]
     assert kinds.count("xgboost_json") == 2 and kinds.count("torchscript") == 2 and full.needs_tokens
