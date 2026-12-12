@@ -10,7 +10,8 @@ fine_gray_estimator(
   time_col = NULL,
   status_col = NULL,
   event_code = 1L,
-  competing_code = 2L
+  competing_code = 2L,
+  alpha = 0.05
 )
 }
 \arguments{
@@ -25,6 +26,8 @@ fine_gray_estimator(
 \item{event_code}{Primary event code (default \code{1L}).}
 
 \item{competing_code}{Competing risk code (default \code{2L}).}
+
+\item{alpha}{Significance level for the confidence interval (default \code{0.05}, a 95\% CI).}
 }
 \value{
 A \code{fine_gray_result} S3 object containing \verb{$shr}, \verb{$ci_lower}, \verb{$ci_upper}, \verb{$p_value}.

@@ -1,5 +1,12 @@
 # omopduckdb (development version)
 
+- **Survival and competing-risk fixes (validation Milestone 1; R and Python).** Checked against `survival::survfit` (Kaplan-Meier, Greenwood, log-log and plain intervals, Aalen-Johansen) on data with an event at time 0 and ties of events and censoring.
+  - Python `estimate_km_survival()` and `estimate_cif()` ignored `alpha` and always gave 95% intervals; `alpha` now sets the critical value. `fine_gray_estimator()` gains `alpha` in both languages (it was fixed at 95%).
+  - With competing events but no primary events, the competing events were counted as primary events (a CIF of 0.625 for the primary event instead of 0). The competing-risk columns are now filled whenever a competing event is seen.
+  - `estimate_cif()` ignored `event_code` and `competing_code` and always read 1 and 2. It now counts the codes it is given.
+  - Events and censoring at time 0 were dropped; they now count, as in `survfit`. Negative or missing follow-up times and status codes other than 0 and the two event codes stopped nothing and were dropped or counted as events; they now stop with an error. **Migration:** clean such rows before the call.
+  - R `fine_gray_estimator()` used the sample variance (n - 1) of the risk set where Python used the risk-set variance (n); R now matches Python. This estimator is a one-step score approximation without censoring weights, not a full Fine-Gray regression (see `docs/validation/KNOWN_LIMITATIONS.md`).
+  - No reported study number changes: the manuscript and the champion models use none of these functions.
 - **The native Circe compiler returns the same cohorts as CirceR on real data (R and Python).** The 896 accepted definitions were run through CirceR and the native compiler on 50,000 people sampled from real OMOP databases. 821 of them found people. At first 5 gave different people and 34 more gave different entry dates. After these fixes all 896 give the same people, entry dates and end dates. Repeat it with the new `scripts/ohdsi_parity_circe_on_cdm.R`.
   - `EndStrategy` `CustomEra` (a drug era with `GapDays`, `Offset` and `DaysSupplyOverride`) and censoring events now end the cohort period. Both were skipped with a warning. A censoring criterion the compiler cannot evaluate still warns.
   - With a `DateOffset` end, an entry whose end is missing or before its start is dropped. With `CustomEra` it ends with the observation period.

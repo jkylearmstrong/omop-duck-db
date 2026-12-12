@@ -1,3 +1,58 @@
+# Two-sided standard-normal critical value for a (1 - alpha) confidence interval.
+.surv_z_critical <- function(alpha) {
+  if (!is.numeric(alpha) || length(alpha) != 1L || is.na(alpha) || alpha <= 0 || alpha >= 1) {
+    stop("`alpha` must be a single number strictly between 0 and 1.", call. = FALSE)
+  }
+  stats::qnorm(1 - alpha / 2)
+}
+
+# Follow-up times and status codes, refusing what would otherwise be dropped or miscounted
+# without a word: missing or non-finite times, negative times, missing or non-integer
+# status, and status codes outside `allowed`.
+.surv_validated_time_status <- function(df, time_col, status_col, allowed) {
+  for (cc in c(time_col, status_col)) {
+    if (!cc %in% names(df)) stop(sprintf("Column '%s' not found.", cc), call. = FALSE)
+  }
+  times <- suppressWarnings(as.numeric(df[[time_col]]))
+  bad <- !is.finite(times)
+  if (any(bad)) {
+    stop(sprintf("%d row(s) have a missing or non-finite follow-up time in '%s'.", sum(bad), time_col), call. = FALSE)
+  }
+  if (any(times < 0)) {
+    stop(sprintf("%d row(s) have a negative follow-up time in '%s'; follow-up must start at 0 (time zero) or later.",
+                 sum(times < 0), time_col), call. = FALSE)
+  }
+  raw <- df[[status_col]]
+  if (is.logical(raw)) raw <- as.integer(raw)
+  raw <- suppressWarnings(as.numeric(as.character(raw)))
+  if (any(!is.finite(raw)) || any(raw != round(raw))) {
+    stop(sprintf("Status column '%s' must hold whole-number codes with no missing values.", status_col), call. = FALSE)
+  }
+  statuses <- as.integer(raw)
+  other <- sort(setdiff(unique(statuses), allowed))
+  if (length(other) > 0) {
+    stop(sprintf("Status column '%s' has unsupported code(s) %s; allowed: %s.", status_col,
+                 paste(other, collapse = ", "), paste(sort(unique(allowed)), collapse = ", ")), call. = FALSE)
+  }
+  list(times = times, statuses = statuses)
+}
+
+.surv_input_df <- function(df_or_list) {
+  if (is.list(df_or_list) && !is.data.frame(df_or_list) && "data" %in% names(df_or_list)) {
+    df_or_list$data
+  } else if (is.data.frame(df_or_list)) {
+    df_or_list
+  } else {
+    stop("`df_or_list` must be a data.frame or a list with a `$data` element.", call. = FALSE)
+  }
+}
+
+.surv_detect_col <- function(df, candidates, what) {
+  matched <- intersect(candidates, names(df))
+  if (length(matched) == 0) stop(sprintf("Could not auto-detect %s column.", what), call. = FALSE)
+  matched[1]
+}
+
 #' Kaplan-Meier Survival and Fine-Gray Competing Risks Cumulative Incidence (CIF) Estimator
 #'
 #' @description
@@ -55,31 +110,36 @@ estimate_km_survival <- function(df_or_list,
     status_col <- matched[1]
   }
 
-  times <- as.numeric(df[[time_col]])
-  statuses <- as.integer(df[[status_col]])
+  ts <- .surv_validated_time_status(df, time_col, status_col, c(0L, 1L, 2L))
+  times <- ts$times
+  statuses <- ts$statuses
 
-  unique_statuses <- unique(statuses)
-  has_competing <- (1L %in% unique_statuses) && (2L %in% unique_statuses)
+  # Competing-risk columns whenever a competing event (2) is observed, with or without
+  # primary events (1). With no 2s the primary CIF is 1 - KM (estimate_cif fills it in).
+  has_competing <- any(statuses == 2L)
 
   n_total <- length(times)
   unique_times <- sort(unique(times))
 
-  z_crit <- stats::qnorm(1 - alpha / 2)
+  z_crit <- .surv_z_critical(alpha)
 
-  t_vec <- c(0.0)
-  at_risk_vec <- c(n_total)
-  events_vec <- c(0L)
-  censored_vec <- c(0L)
-  surv_vec <- c(1.0)
-  se_vec <- c(0.0)
-  ci_low_vec <- c(1.0)
-  ci_high_vec <- c(1.0)
+  # The row before any follow-up (S = 1) is shown at time 0 unless someone has time 0,
+  # whose own row then is time 0: events at time 0 count, as in survival::survfit.
+  keep <- if (any(times == 0)) 0L else 1L
+  t_vec <- c(0.0)[seq_len(keep)]
+  at_risk_vec <- c(n_total)[seq_len(keep)]
+  events_vec <- c(0L)[seq_len(keep)]
+  censored_vec <- c(0L)[seq_len(keep)]
+  surv_vec <- c(1.0)[seq_len(keep)]
+  se_vec <- c(0.0)[seq_len(keep)]
+  ci_low_vec <- c(1.0)[seq_len(keep)]
+  ci_high_vec <- c(1.0)[seq_len(keep)]
 
-  events_1_vec <- c(0L)
-  events_2_vec <- c(0L)
-  cif_1_vec <- c(0.0)
-  cif_2_vec <- c(0.0)
-  naive_km_1_vec <- c(0.0)
+  events_1_vec <- c(0L)[seq_len(keep)]
+  events_2_vec <- c(0L)[seq_len(keep)]
+  cif_1_vec <- c(0.0)[seq_len(keep)]
+  cif_2_vec <- c(0.0)[seq_len(keep)]
+  naive_km_1_vec <- c(0.0)[seq_len(keep)]
 
   current_surv <- 1.0
   greenwood_sum <- 0.0
@@ -90,8 +150,6 @@ estimate_km_survival <- function(df_or_list,
   naive_km_surv_1 <- 1.0
 
   for (t in unique_times) {
-    if (t <= 0) next
-
     n_at_risk <- sum(times >= t)
     if (n_at_risk <= 0) next
 
@@ -273,10 +331,22 @@ estimate_cif <- function(df_or_list,
                          event_code = 1L,
                          competing_code = 2L,
                          alpha = 0.05) {
+  df <- .surv_input_df(df_or_list)
+  if (nrow(df) == 0) stop("Input data.frame is empty.", call. = FALSE)
+  if (is.null(time_col)) time_col <- .surv_detect_col(df, c("time_days", "time", "followup_days", "duration", "days"), "time")
+  if (is.null(status_col)) status_col <- .surv_detect_col(df, c("status", "event", "composite_event", "outcome"), "status")
+  event_code <- as.integer(event_code)
+  competing_code <- as.integer(competing_code)
+  if (event_code == competing_code || 0L %in% c(event_code, competing_code)) {
+    stop("`event_code` and `competing_code` must differ from each other and from 0 (censored).", call. = FALSE)
+  }
+  raw <- .surv_validated_time_status(df, time_col, status_col, c(0L, event_code, competing_code))$statuses
+  # Recode to 0 / 1 (primary) / 2 (competing) so the codes the caller named are the ones counted.
+  coded <- data.frame(time = df[[time_col]], status = ifelse(raw == event_code, 1L, ifelse(raw == competing_code, 2L, 0L)))
   surv_res <- estimate_km_survival(
-    df_or_list,
-    time_col = time_col,
-    status_col = status_col,
+    coded,
+    time_col = "time",
+    status_col = "status",
     alpha = alpha
   )
   tl <- surv_res$timeline
@@ -287,8 +357,10 @@ estimate_cif <- function(df_or_list,
     tl$cif_primary_ci_lower <- pmax(0.0, 1.0 - tl$ci_upper)
     tl$cif_primary_ci_upper <- pmin(1.0, 1.0 - tl$ci_lower)
     tl$naive_km_primary <- tl$cif_primary
+    tl$events_primary <- tl$n_events
+    tl$events_competing <- 0L
   } else {
-    z_crit <- stats::qnorm(1 - alpha / 2)
+    z_crit <- .surv_z_critical(alpha)
     ev1 <- tl$events_primary
     nar <- tl$n_at_risk
     denom <- nar * pmax(1L, nar - ev1)
@@ -396,6 +468,7 @@ plot.cif_result <- function(x, ...) {
 #' @param status_col Character column name for 3-state status.
 #' @param event_code Primary event code (default `1L`).
 #' @param competing_code Competing risk code (default `2L`).
+#' @param alpha Significance level for the confidence interval (default `0.05`, a 95% CI).
 #'
 #' @return A `fine_gray_result` S3 object containing `$shr`, `$ci_lower`, `$ci_upper`, `$p_value`.
 #' @export
@@ -404,7 +477,8 @@ fine_gray_estimator <- function(df_or_list,
                                 time_col = NULL,
                                 status_col = NULL,
                                 event_code = 1L,
-                                competing_code = 2L) {
+                                competing_code = 2L,
+                                alpha = 0.05) {
   if (is.list(df_or_list) && !is.data.frame(df_or_list) && "data" %in% names(df_or_list)) {
     df <- df_or_list$data
   } else if (is.data.frame(df_or_list)) {
@@ -429,8 +503,15 @@ fine_gray_estimator <- function(df_or_list,
     status_col <- matched[1]
   }
 
-  times <- as.numeric(df[[time_col]])
-  statuses <- as.integer(df[[status_col]])
+  event_code <- as.integer(event_code)
+  competing_code <- as.integer(competing_code)
+  if (event_code == competing_code || 0L %in% c(event_code, competing_code)) {
+    stop("`event_code` and `competing_code` must differ from each other and from 0 (censored).", call. = FALSE)
+  }
+  z_crit <- .surv_z_critical(alpha)
+  ts <- .surv_validated_time_status(df, time_col, status_col, c(0L, event_code, competing_code))
+  times <- ts$times
+  statuses <- ts$statuses
   n_samples <- length(times)
   n_events <- sum(statuses == event_code)
   n_competing <- sum(statuses == competing_code)
@@ -461,8 +542,8 @@ fine_gray_estimator <- function(df_or_list,
 
     z_risk <- z_cov[in_risk]
     mean_z <- mean(z_risk)
-    var_z <- stats::var(z_risk)
-    if (is.na(var_z)) var_z <- 0.0
+    # risk-set (population) variance, as in the Python estimator and the Cox score information
+    var_z <- mean((z_risk - mean_z)^2)
 
     ev_mask <- (times == t) & (statuses == event_code)
     d_ev <- sum(ev_mask)
@@ -482,8 +563,6 @@ fine_gray_estimator <- function(df_or_list,
 
   z_stat <- if (se_beta > 0) log_shr / se_beta else 0.0
   p_val <- 2.0 * stats::pnorm(abs(z_stat), lower.tail = FALSE)
-  z_crit <- stats::qnorm(0.975)
-
   shr <- exp(log_shr)
   ci_low <- exp(log_shr - z_crit * se_beta)
   ci_high <- exp(log_shr + z_crit * se_beta)
@@ -500,7 +579,8 @@ fine_gray_estimator <- function(df_or_list,
     p_value = p_val,
     n_samples = n_samples,
     n_events = n_events,
-    n_competing = n_competing
+    n_competing = n_competing,
+    conf_level = 1 - alpha
   )
   class(res) <- c("fine_gray_result", "list")
   res
@@ -530,8 +610,9 @@ summary.fine_gray_result <- function(object, ...) {
 print.fine_gray_result <- function(x, ...) {
   cat(sprintf("=== Fine-Gray Subdistribution Hazard Model ===\n"))
   cat(sprintf("Exposure: %s\n", x$group_name))
-  cat(sprintf("Subdistribution Hazard Ratio (sHR): %.3f (95%% CI: [%.3f, %.3f])\n",
-              x$subdistribution_hazard_ratio, x$ci_lower, x$ci_upper))
+  lvl <- if (is.null(x$conf_level)) 0.95 else x$conf_level
+  cat(sprintf("Subdistribution Hazard Ratio (sHR): %.3f (%g%% CI: [%.3f, %.3f])\n",
+              x$subdistribution_hazard_ratio, 100 * lvl, x$ci_lower, x$ci_upper))
   cat(sprintf("Test of Effect: Z = %.2f, p = %.4e\n", x$z_statistic, x$p_value))
   cat(sprintf("Primary Events: %d | Competing Risks: %d | Total N: %d\n",
               x$n_events, x$n_competing, x$n_samples))
