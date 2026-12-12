@@ -1,6 +1,6 @@
 # Spec: the deep-model comparison report
 
-Status: draft spec, nothing built yet. This lists the tables, figures and text a generated deep-model report should hold, the inputs it
+Status: spec agreed 2026-12-12 (section 7), generator not built yet. This lists the tables, figures and text a generated deep-model report should hold, the inputs it
 reads, and what has to change in the package so the report can be built from run records alone.
 
 ## 1. What the report is, and what it is not
@@ -16,7 +16,7 @@ reads, and what has to change in the package so the report can be built from run
 ## 2. Rules the generator enforces
 
 1. Aggregate values only: metrics, intervals, counts. It reads row-level scores only inside the private folder and writes none.
-2. Sites stay anonymous: no site names anywhere, no site counts, and no site letter beside a site-level value (see open choice C3).
+2. Sites stay anonymous: no site names anywhere, no site counts, and no site letter beside a site-level value (decision C3).
    Site results are shown as a range (worst, best) or as "worst site" only.
 3. Counts below `min_cell` (default 11) are shown as `<11`, using the same helper as the results report (`manuscript_report._suppress_small`).
    Subgroups with fewer than `min_group_events` events (default 30, the gate's value) are not shown.
@@ -52,7 +52,7 @@ auroc_delta_hi95, gate_passed, failing_checks, registry_status, fit_seconds, sco
 - `report.json` holds the lower bound of the AUROC gain but not the upper bound or the model's own AUROC interval. Keep both from
   `compare_model_runs`.
 - Curves for the figures (calibration deciles, sensitivity at 5-30% flagged, net benefit, monthly AUROC and O/E) are not saved. Add an
-  aggregate `curves` block to `report.json` at judge time, so the report never needs the private scores (open choice C5).
+  aggregate `curves` block to `report.json` at judge time, so the report never needs the private scores (decision C5).
 - Fit and scoring time are only partly recorded (`seconds`); scoring time per 1,000 stays is not.
 
 ## 4. Report contents
@@ -99,14 +99,14 @@ auroc_delta_hi95, gate_passed, failing_checks, registry_status, fit_seconds, sco
 | F4 | AUROC vs O/E map | every model; shows that networks alone under-predict and blends fix it |
 | F5 | Monthly AUROC and O/E after the cutoff | champion vs current best challenger; months under `min_group_events` dropped |
 | F6 | Subgroup AUROC dot plot | from D6 |
-| F7 | Decision curve (net benefit) | optional, see C6 |
+| F7 | Decision curve (net benefit) | not in the first version (C6) |
 
 Figure style follows the manuscript's figures (same fonts and sizes as `study_report._figure`). Every figure is drawn from aggregate
 curves, never from row-level scores in the output folder.
 
 ### Facts file (`deep_report_facts.json`)
 
-Keys at least: `generated`, `package_version`, `cutoff`, `n_train`, `n_heldout`, `heldout_event_rate`, `champion_id`,
+Keys at least: `primary_comparisons` (from the report config, C2), `generated`, `package_version`, `cutoff`, `n_train`, `n_heldout`, `heldout_event_rate`, `champion_id`,
 `champion_auroc`, `n_models`, `n_passed`, `best_passing` (id, AUROC, gain, interval), `best_alone_by_family`, `registered`,
 `ceiling_range` (lowest and highest AUROC among passing models).
 
@@ -133,16 +133,17 @@ Every file name carries the run label suffix, as for study runs (for example `De
 - Tests: a synthetic ledger renders every table and figure; a site name planted in a report JSON makes the render fail; a row-level
   column is refused; the 2026-12-09 hand-built CSV loads as a ledger and gives the same headline table.
 
-## 7. Open choices
+## 7. Decisions (2026-12-12)
 
-- **C1 Which comparator leads.** Lead with the gain over champion v1 (the paper's XGBoost twin), or over the current best registered
-  challenger? Proposed: v1 in D1 and F1, the newest challenger as a second column.
-- **C2 Multiple comparisons.** Report the count and mark post-hoc picks (as now), or name one to three primary comparisons in advance and
-  correct the rest (Holm)? Proposed: name the primaries in the report config, report the rest as exploratory.
-- **C3 Site labels.** Show worst-site results with no letter (proposed), or with the anonymous letter?
-- **C4 Arm C (prior-visit history).** Keep it in the main tables with a label (proposed), or move it to the appendix?
-- **C5 Curves.** Save aggregate curves in each `report.json` at run time (proposed, no private reads at report time), or let the
-  report read the private scores on the machine where they live?
-- **C6 Extras.** Decision curve (F7) and feature attribution for the tree part of the blend: include, or leave out of the first version?
-- **C7 R wrapper.** Python only at first (proposed), or an R wrapper too, as for the results report?
-- **C8 Where it is shared.** Markdown and HTML only (proposed), or also DOCX via the manuscript's Quarto path?
+The study lead took every proposed option:
+
+- **C1 Comparator.** D1 and F1 show the gain over champion v1 (the manuscript's XGBoost refitted before the cutoff). The newest
+  registered challenger goes in a second column.
+- **C2 Multiple comparisons.** One to three primary comparisons are named in advance in the report config. Everything else is reported as
+  exploratory, with the number of comparisons stated.
+- **C3 Site labels.** Worst-site results carry no letter.
+- **C4 Arm C (prior-visit history).** It stays in the main tables, labelled as outside the index-stay-only rule.
+- **C5 Curves.** Each `report.json` saves aggregate curves when the model is judged, so the report never reads private scores.
+- **C6 Extras.** The first version has no decision curve (F7) and no feature attribution.
+- **C7 R wrapper.** Python only for now.
+- **C8 Formats.** Markdown and HTML only.
