@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from typing import Callable
 
+import time
+
 import numpy as np
 
 from omop_etl.deep_models import _validation_split
@@ -36,6 +38,7 @@ def make_gbm_fit_predict(kind: str = "lightgbm", *, n_estimators: int = 1000, le
         raise ValueError("kind must be 'lightgbm', 'catboost' or 'xgboost'.")
 
     def fit_predict(xtr: np.ndarray, ytr: np.ndarray, xte: np.ndarray) -> np.ndarray:
+        t_fit = time.time()
         xtr, xte = np.asarray(xtr, dtype="float64"), np.asarray(xte, dtype="float64")
         ytr = np.asarray(ytr).astype(int)
         va, tr = _validation_split(xtr, val_fraction, np.random.default_rng(random_state))
@@ -73,6 +76,12 @@ def make_gbm_fit_predict(kind: str = "lightgbm", *, n_estimators: int = 1000, le
                                       rsm=colsample, random_seed=random_state, thread_count=num_threads or -1, verbose=False,
                                       allow_writing_files=False, bootstrap_type="Bernoulli", early_stopping_rounds=early_stopping_rounds)
             m.fit(xtr[tr], ytr[tr], eval_set=(xtr[va], ytr[va]), use_best_model=True)
-        return m.predict_proba(xte)[:, 1]
+        t_score = time.time()
+        p = m.predict_proba(xte)[:, 1]
+        # 0.50.0: timing and the fitted model of the last call (TreeSHAP in omop_etl.run_record.tree_shap_summary)
+        fit_predict.timing = {"fit_seconds": round(t_score - t_fit, 3), "score_seconds": round(time.time() - t_score, 4), "n_scored": int(len(xte))}
+        fit_predict.fitted = {"model": m, "transform": None, "kind": kind}
+        return p
 
+    fit_predict.timing = fit_predict.fitted = None
     return fit_predict

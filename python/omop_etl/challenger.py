@@ -135,7 +135,8 @@ def fit_temporal_challenger(df: pd.DataFrame, fit_predict: Callable[[np.ndarray,
                             label_col: str = "readmitted_30d", date_col: str = "admit_date", random_state: int = 42, calibration: str | None = "prevalence",
                             top_fraction: float = 0.10, name: str = "challenger", row_ids: bool = False,
                             rows: Sequence[int] | np.ndarray | None = None, extra_columns: Sequence[str] = (),
-                            permute_groups: bool | Mapping[str, Sequence[str]] = False, permute_seed: int = 0) -> dict[str, Any]:
+                            permute_groups: bool | Mapping[str, Sequence[str]] = False, permute_seed: int = 0,
+                            score_variants: Mapping[str, Callable[[np.ndarray, np.ndarray], np.ndarray]] | None = None) -> dict[str, Any]:
     """Fit ``fit_predict`` on the stays admitted before ``cutoff`` and score the rest.
 
     Preparation matches :func:`omop_etl.champion.export_study_bundle`: :func:`omop_etl.study_report.prepare_model_matrix`, the 50/50
@@ -157,7 +158,9 @@ def fit_temporal_challenger(df: pd.DataFrame, fit_predict: Callable[[np.ndarray,
     ``{group: [column names]}``. The held-out matrix is scored once more per group with that group's columns permuted jointly (one fit,
     the extra rows only scored); the champion is scored on the same permuted copies of its own columns. The result then also has
     ``"permuted": {group: p_challenger}``, ``"champion_permuted": {group: p_champion}`` (row-level, private: never written) and
-    ``"permuted_columns": {group: number of columns}``.
+    ``"permuted_columns": {group: number of columns}``. ``score_variants`` (0.50.0): ``{name: f(held-out matrix, held-out row numbers) ->
+    changed matrix}``, scored from the same fit too (for example the row-number column pointing at masked copies of the stays' tokens);
+    their scores are added to ``"permuted"`` under ``name`` and the champion's (unchanged) to ``"champion_permuted"``.
 
     Returns ``{"scores": row-level DataFrame (ids, site, y, p_challenger[, p_champion]) -- private, "report": {name: heldout_report},
     "provenance": {...aggregate...}}``."""
@@ -199,6 +202,8 @@ def fit_temporal_challenger(df: pd.DataFrame, fit_predict: Callable[[np.ndarray,
                   {str(g): [cols.index(c) for c in names if c in cols] for g, names in dict(permute_groups).items()})
         groups = {g: v for g, v in groups.items() if v}
     perm_mats = {g: permute_matrix(Ate, v, permute_seed + k) for k, (g, v) in enumerate(groups.items())} if groups else {}
+    for name_v, fn in (score_variants or {}).items():
+        perm_mats[str(name_v)] = np.asarray(fn(Ate, te), dtype="float64")
     permuted: dict[str, np.ndarray] = {}
     if fit_predict is not None:
         stacked = np.vstack([Ate, *perm_mats.values()]) if perm_mats else Ate
@@ -222,11 +227,17 @@ def fit_temporal_challenger(df: pd.DataFrame, fit_predict: Callable[[np.ndarray,
             raise ChallengerError("the champion bundle's features are not the modelling matrix's (names or order).")
         fill = {f["name"]: f["impute"] for f in bundle.feature_spec["features"]}
         filled = X.iloc[te].fillna(fill)
+        import time as _time
+
+        fx = filled[bundle.feature_names].to_numpy("float64")
+        bundle.predict_proba(fx[:10])  # warm-up, not timed
+        t_sc = _time.time()
         scores["p_champion"] = bundle.predict_proba(filled[bundle.feature_names].to_numpy("float64"))
+        prov["champion_score_seconds_per_1000"] = round(1000 * (_time.time() - t_sc) / max(1, len(te)), 4)  # 0.50.0
         report["champion"] = heldout_report(yte, scores["p_champion"].to_numpy(), top_fraction=top_fraction)
         champ_perm = {}
         for g, M in perm_mats.items():
-            mine = [c for c in bundle.feature_names if X.columns.get_loc(c) in set(groups[g])]
+            mine = [c for c in bundle.feature_names if X.columns.get_loc(c) in set(groups.get(g, ()))]
             if not mine:  # a group of extra inputs only: the champion does not see it
                 champ_perm[g] = scores["p_champion"].to_numpy()
                 continue
@@ -234,7 +245,8 @@ def fit_temporal_challenger(df: pd.DataFrame, fit_predict: Callable[[np.ndarray,
             champ_perm[g] = bundle.predict_proba(pf[bundle.feature_names].to_numpy("float64"))
     out = {"scores": scores, "report": report, "provenance": prov}
     if perm_mats:
-        out.update({"permuted": permuted, "permuted_columns": {g: len(v) for g, v in groups.items()}})
+        out.update({"permuted": permuted, "permuted_columns": {g: len(v) for g, v in groups.items()},
+                    "variants": [g for g in perm_mats if g not in groups]})
         if champion_bundle is not None:
             out["champion_permuted"] = champ_perm
     return out

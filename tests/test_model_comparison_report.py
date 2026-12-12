@@ -73,11 +73,18 @@ def records(tmp_path_factory):
             p = _score(rng, x, sig)
             scores[f"{run}/{name}"] = p
             rec = _record(name, y, p, pc, months=months, sites=sites, sub=sub, inputs=inputs, family=fam, tuned=(name == "mlp"))
-            if name == "mlp":
+            if name in ("mlp", "xgboost", "blend_seq"):
                 perm = {"labs": _score(rng, x, 0.5), "demographics": _score(rng, x, 0.75)}
                 attr = {"arch": name, "groups": RR.grouped_permutation_importance(y, p, perm, n_boot=30, n_columns={"labs": 12, "demographics": 6})}
-                (d / "mlp_attribution.json").write_text(json.dumps(attr))
-                rec["attribution"] = "mlp_attribution.json"
+                if name == "blend_seq":
+                    attr["masking"] = RR.grouped_permutation_importance(y, p, {"intra-stay tokens: drug": _score(rng, x, 0.6)}, n_boot=30)
+                if name in ("xgboost", "blend_seq"):
+                    feats = [{"feature": f"feat_{k}", "group": "labs", "mean_abs": 0.5 / (k + 1), "direction": 0.4 if k % 2 else -0.3,
+                              "n_nonmissing": 1500} for k in range(30)]
+                    attr["tree_shap"] = [{"part": "trees", "weight": 1.0, "method": "TreeSHAP (log-odds)", "n_sample": 2000, "features": feats}]
+                    attr["champion_tree_shap"] = [{"part": "xgb", "weight": 1.0, "method": "TreeSHAP (log-odds)", "n_sample": 2000, "features": feats[:25]}]
+                (d / f"{name}_attribution.json").write_text(json.dumps(attr))
+                rec["attribution"] = f"{name}_attribution.json"
             (d / f"{name}_report.json").write_text(json.dumps(rec, default=str))
         if run == "R1":
             (d / "mlp_tune.json").write_text(json.dumps({"tuning_cutoff": "2021-03-01", "trials": [{"trial": 0, "auroc": 0.61}, {"trial": 1, "dropout": 0.3,
@@ -151,6 +158,38 @@ def test_feature_groups_and_grouped_permutation():
     assert rows[0]["group"] == "key" and rows[0]["auroc_drop"] > 0.1 and abs(rows[1]["auroc_drop"]) < 1e-9
 
 
+def test_tree_shap_summary_is_aggregate_and_hides_rare_features():
+    xgb = pytest.importorskip("xgboost")
+    from omop_etl.study_report import study_fit_predict  # noqa: F401  (the fitted-model hook is tested end to end below)
+
+    rng = np.random.default_rng(1)
+    X = rng.normal(size=(1500, 4))
+    X[:, 3] = np.nan
+    X[:5, 3] = 1.0  # seen in 5 stays only: under min_cell
+    y = (rng.random(1500) < 1 / (1 + np.exp(-(1.5 * X[:, 0] - 1.0 * X[:, 1])))).astype(int)
+    m = xgb.XGBClassifier(n_estimators=40, max_depth=3).fit(X, y)
+    s = RR.tree_shap_summary([{"model": m, "transform": None}], X[:500], ["lab_a", "age", "noise", "rare"])
+    feats = [f["feature"] for f in s["features"]]
+    assert s["method"].startswith("TreeSHAP") and feats[0] == "lab_a" and "rare" not in feats
+    top = s["features"][0]
+    assert top["direction"] > 0.5 and set(top) == {"feature", "group", "mean_abs", "direction", "n_nonmissing"} and top["group"] == "labs"
+    assert next(f for f in s["features"] if f["feature"] == "age")["direction"] < -0.5
+    from sklearn.linear_model import LogisticRegression
+
+    lr = LogisticRegression().fit(np.nan_to_num(X[:, :3]), y)
+    s2 = RR.tree_shap_summary([{"model": lr, "transform": lambda a: np.nan_to_num(a[:, :3])}], X[:500], ["lab_a", "age", "noise", "rare"])
+    assert s2["method"].startswith("linear") and s2["features"][0]["feature"] == "lab_a"
+
+
+def test_token_domains_and_masking():
+    voc = ["[BOS]", "[EOS]", "[SEP]", "[PAD]", "[UNK]", "11 - lab:H", "12 - labtrend:up", "13 - drug", "14 - condition - Some name"]
+    d = RR.token_domains(voc)
+    assert {k: v.tolist() for k, v in d.items()} == {"lab": [5], "labtrend": [6], "drug": [7], "condition": [8]}
+    t = np.array([[[5, 7, 3], [8, 4, 3]]])
+    assert RR.mask_tokens(t, d["drug"]).tolist() == [[[5, 3, 3], [8, 4, 3]]]
+    assert (RR.mask_tokens(t, None) == 3).all() and t[0, 0, 1] == 7  # a copy
+
+
 def test_check_promotion_keeps_both_bounds_and_drift():
     rng, x, y, *_ = _heldout(2000)
     ref = pd.DataFrame({"a": rng.normal(size=500), "b": rng.normal(size=500)})
@@ -216,12 +255,18 @@ def test_synthetic_ledger_renders_every_table_and_figure(records, registry_dir, 
                                            site_names=FAKE_SITES, generated="2026-12-12")
     tables = {p.name for p in out["tables"].iterdir()}
     for key in ("D1_leaderboard", "D1a_leaderboard_all", "D2_gate_criteria", "D3_gate_detail", "D4_architecture_vs_inputs", "D5_registry",
-                "D6_subgroups", "D7_transport", "D8_capacity", "D9_drift", "D10_running", "D11_net_benefit", "D13_group_importance", "A1_tuning",
+                "D6_subgroups", "D7_transport", "D8_capacity", "D9_drift", "D10_running", "D11_net_benefit", "D12_top_features",
+                "D13_group_importance", "A1_tuning",
                 "A2_known_issues", "ledger"):
         assert f"{key}_T01.csv" in tables, key
     figs = {p.name for p in out["figures"].iterdir()}
     assert {f"F{i}_{n}_T01.png" for i, n in ((1, "forest"), (2, "calibration"), (3, "capacity"), (4, "auroc_oe"), (5, "monthly"),
-                                               (6, "subgroups"), (7, "decision_curve"))} <= figs
+                                               (6, "subgroups"), (7, "decision_curve"), (8, "top_features"), (9, "group_importance"))} <= figs
+    d12 = pd.read_csv(out["tables"] / "D12_top_features_T01.csv")
+    assert d12.groupby("Model").size().max() == 20 and {"comparator", "R2/blend_seq"} <= set(d12["Model"])
+    assert set(d12["Higher value"].dropna()) <= {"raises risk", "lowers risk"} and "n_nonmissing" not in d12.columns
+    d13 = pd.read_csv(out["tables"] / "D13_group_importance_T01.csv")
+    assert {"permutation", "masking"} <= set(d13["Method"])
     every = [p for p in (tmp_path / "rep").rglob("*") if p.is_file()]
     assert all("_T01." in p.name for p in every)  # every file carries the run label
     md, html_ = out["md"].read_text(), out["html"].read_text()
@@ -311,10 +356,29 @@ def test_run_challenger_writes_schema2_records_that_render(tmp_path):
     import render_deep_report
     import run_challenger
 
+    from omop_etl import study_report as sr
+    from test_challenger import _tokens_for
+
+    _, yy = sr.prepare_model_matrix(cohort)
+    np.savez_compressed(tmp_path / "intra_stay_tokens.npz", site_source=cohort["site_source"].to_numpy().astype("U"),
+                        visit_occurrence_id=cohort["visit_occurrence_id"].to_numpy("int64"), tokens=_tokens_for(cohort, yy))
+    (tmp_path / "intra_stay_vocabulary.json").write_text(json.dumps({"tokens": ["[BOS]", "[EOS]", "[SEP]", "[PAD]", "[UNK]", "9 - drug", "1 - lab:H",
+                                                                                "2 - drug", "3 - procedure"]}))
     out = tmp_path / "out"
     assert run_challenger.main(["--private-dir", str(tmp_path), "--run-json", str(tmp_path / "Study_run.json"), "--champion-bundle", str(tmp_path / "bundle"),
-                                "--cutoff", "2020-01-01", "--archs", "mlp", "xgboost", "--epochs", "2", "--hidden", "16", "--device", "cpu",
-                                "--n-boot", "30", "--curve-boot", "20", "--blend", "--out-dir", str(out)]) == 0
+                                "--cutoff", "2020-01-01", "--archs", "mlp", "xgboost", "seq", "--epochs", "2", "--hidden", "16", "--d-token", "8",
+                                "--d-model", "8", "--tokens", str(tmp_path), "--device", "cpu", "--n-boot", "30", "--curve-boot", "20", "--blend",
+                                "--out-dir", str(out)]) == 0
+    seq = json.loads((out / "seq_attribution.json").read_text())
+    masks = {m["group"]: m["auroc_drop"] for m in seq["masking"]}
+    assert set(masks) == {"intra-stay tokens: lab", "intra-stay tokens: drug", "intra-stay tokens: procedure", "intra-stay tokens: all"}
+    assert masks["intra-stay tokens: drug"] > 0.05 > masks["intra-stay tokens: procedure"]  # the outcome signal is in token 7, a drug
+    xg = json.loads((out / "xgboost_attribution.json").read_text())
+    assert xg["tree_shap"][0]["method"].startswith("TreeSHAP") and xg["champion_tree_shap"][0]["features"]
+    bl = json.loads((out / "blend_xgboost_attribution.json").read_text())
+    assert {p_["weight"] for p_ in bl["tree_shap"]} == {0.5} and json.loads((out / "blend_seq_attribution.json").read_text())["masking"]
+    for n in ("mlp", "xgboost", "seq", "blend_seq"):
+        assert json.loads((out / f"{n}_report.json").read_text())["score_seconds_per_1000"] > 0
     rec = json.loads((out / "mlp_report.json").read_text())
     assert rec["schema"] == 2 and rec["family"] == "deep_tabular" and rec["inputs"] == ["manuscript features"] and rec["tuned"] is False
     assert {"model", "champion"} == set(rec["auroc_ci"]) and {"auroc", "auprc", "brier"} == {c["metric"] for c in rec["comparison"]}
@@ -326,5 +390,19 @@ def test_run_challenger_writes_schema2_records_that_render(tmp_path):
     names = tmp_path / "names.txt"
     names.write_text("\n".join(FAKE_SITES))
     rep = tmp_path / "rep"
-    assert render_deep_report.main(["--reports", f"C1={out}", "--out", str(rep), "--label", "E2E", "--site-names", str(names)]) == 0
+    import backfill_attribution
+
+    bf = tmp_path / "bf"
+    assert backfill_attribution.main(["--private-dir", str(tmp_path), "--run-json", str(tmp_path / "Study_run.json"), "--cutoff", "2020-01-01",
+                                      "--bundle", f"champion-v1={tmp_path / 'bundle'}", "--n-boot", "20", "--out-dir", str(bf)]) == 0
+    back = json.loads((bf / "champion-v1_attribution.json").read_text())
+    assert back["groups"] and back["tree_shap"][0]["features"] and back["score_seconds_per_1000"] > 0 and "source" in back
+    (tmp_path / "cfg.json").write_text(json.dumps({"attribution": {"C1/study_xgb (backfilled)": str(bf / "champion-v1_attribution.json")}}))
+    assert render_deep_report.main(["--reports", f"C1={out}", "--out", str(rep), "--label", "E2E", "--site-names", str(names),
+                                    "--config", str(tmp_path / "cfg.json")]) == 0
     assert (rep / "DeepReport_E2E.html").is_file() and "Site " not in (rep / "DeepReport_E2E.md").read_text()
+    d12 = pd.read_csv(rep / "tables" / "D12_top_features_E2E.csv")
+    assert {"C1/xgboost", "comparator", "C1/study_xgb (backfilled)"} <= set(d12["Model"])
+    d10 = pd.read_csv(rep / "tables" / "D10_running_E2E.csv", dtype=str)
+    assert (d10["Scoring time per 1,000 stays (ms)"] != "not recorded").all()
+    assert (rep / "figures" / "F8_top_features_E2E.png").is_file() and (rep / "figures" / "F9_group_importance_E2E.png").is_file()

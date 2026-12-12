@@ -9,8 +9,8 @@ blends, stronger tree controls, models with extra inputs) on the temporal hold-o
   :func:`load_ledger_csv` loads the hand-built ``heldout_metrics_all.csv`` layout of 2026-12-09 as a ledger.
 * :func:`registry_summary` lists the registered models (status, dates, components, inputs at scoring, bundle size, risk tiers).
 * :func:`comparison_facts` writes the numbers the text quotes (``deep_report_facts.json``).
-* :func:`render_model_comparison_report` writes ``DeepReport_<label>.md`` / ``.html``, ``tables/`` (D1-D11, D13, A1, A2),
-  ``figures/`` (F1-F7), ``deep_report_facts_<label>.json`` and ``deep_report_manifest_<label>.json``.
+* :func:`render_model_comparison_report` writes ``DeepReport_<label>.md`` / ``.html``, ``tables/`` (D1-D13, A1, A2),
+  ``figures/`` (F1-F9), ``deep_report_facts_<label>.json`` and ``deep_report_manifest_<label>.json``.
 
 Privacy rules the renderer enforces (spec section 2): aggregate values only (a table with an identifier column or too many rows is
 refused); no site letter beside a site-level value (site results are a range or "worst site"; any ``Site X`` left in the output is a
@@ -565,11 +565,11 @@ def _running_table(led: pd.DataFrame, show: Sequence[str], registry: pd.DataFram
             continue
         r = r.iloc[0]
         ins = [i.strip() for i in str(r["inputs"]).split(";") if i.strip()]
-        rows.append({"Model": mid, "Platform": r["platform"] or "not recorded", "Fit time (s)": _f(r["fit_seconds"], 0) or "not recorded",
-                     "Scoring time per 1,000 stays (s)": _f(r["score_seconds"], 2) or "not recorded",
+        rows.append({"Model": mid, "Platform": r["platform"] or "not recorded", "Fit time (s)": _f(r["fit_seconds"], 1) or "not recorded",
+                     "Scoring time per 1,000 stays (ms)": _f(None if _num(r["score_seconds"]) is None else 1000 * r["score_seconds"], 1) or "not recorded",
                      "Inputs and when each is available": "; ".join(f"{i}: {INPUT_SETS.get(i, 'not recorded')}" for i in ins),
                      "Bundle (MB)": _f(size.get(ids.get(mid)), 1) if ids.get(mid) else "not registered"})
-    return pd.DataFrame(rows, columns=["Model", "Platform", "Fit time (s)", "Scoring time per 1,000 stays (s)", "Inputs and when each is available", "Bundle (MB)"])
+    return pd.DataFrame(rows, columns=["Model", "Platform", "Fit time (s)", "Scoring time per 1,000 stays (ms)", "Inputs and when each is available", "Bundle (MB)"])
 
 
 def _decision_table(recs: Mapping[str, Mapping[str, Any]], show: Sequence[str]) -> pd.DataFrame:
@@ -584,18 +584,57 @@ def _decision_table(recs: Mapping[str, Mapping[str, Any]], show: Sequence[str]) 
 
 
 def _attribution_table(attr: Mapping[str, Mapping[str, Any]]) -> pd.DataFrame:
+    """D13: AUROC drop per feature group (grouped permutation) and per masked token domain or prior-visit set (masking)."""
     rows = []
     champ = None
     for mid, a in attr.items():
-        for g in a.get("groups", []):
-            rows.append({"Model": mid, "Feature group": g["group"], "Columns": g.get("n_columns"),
-                         "AUROC drop when permuted (95% CI)": _ci(g.get("auroc_drop"), g.get("lo"), g.get("hi"), 4)})
+        for method, key in (("permutation", "groups"), ("masking", "masking")):
+            for g in a.get(key) or []:
+                rows.append({"Model": mid, "Method": method, "Feature group": g["group"], "Columns": "" if g.get("n_columns") is None else str(int(g["n_columns"])),
+                             "AUROC drop (95% CI)": _ci(g.get("auroc_drop"), g.get("lo"), g.get("hi"), 4), "_drop": g.get("auroc_drop"),
+                             "_lo": g.get("lo"), "_hi": g.get("hi")})
         if champ is None and a.get("champion_groups"):
             champ = a["champion_groups"]
     for g in champ or []:
-        rows.append({"Model": "comparator", "Feature group": g["group"], "Columns": g.get("n_columns"),
-                     "AUROC drop when permuted (95% CI)": _ci(g.get("auroc_drop"), g.get("lo"), g.get("hi"), 4)})
-    return pd.DataFrame(rows, columns=["Model", "Feature group", "Columns", "AUROC drop when permuted (95% CI)"])
+        rows.append({"Model": "comparator", "Method": "permutation", "Feature group": g["group"],
+                     "Columns": "" if g.get("n_columns") is None else str(int(g["n_columns"])),
+                     "AUROC drop (95% CI)": _ci(g.get("auroc_drop"), g.get("lo"), g.get("hi"), 4), "_drop": g.get("auroc_drop"),
+                     "_lo": g.get("lo"), "_hi": g.get("hi")})
+    return pd.DataFrame(rows, columns=["Model", "Method", "Feature group", "Columns", "AUROC drop (95% CI)", "_drop", "_lo", "_hi"])
+
+
+def _combine_parts(parts: Sequence[Mapping[str, Any]], top: int) -> list[dict[str, Any]]:
+    """Weighted mean |SHAP| over the tree parts of a model (one part for a tree model; several for a blend)."""
+    acc: dict[str, dict[str, Any]] = {}
+    for prt in parts:
+        w = float(prt.get("weight", 1.0))
+        for f in prt.get("features", []):
+            a = acc.setdefault(f["feature"], {"feature": f["feature"], "group": f.get("group"), "score": 0.0, "best": -1.0, "direction": None, "parts": []})
+            c = w * float(f.get("mean_abs") or 0.0)
+            a["score"] += c
+            a["parts"].append(str(prt.get("part")))
+            if c > a["best"]:
+                a["best"], a["direction"] = c, f.get("direction")
+    return sorted(acc.values(), key=lambda r: -r["score"])[:top]
+
+
+def _shap_table(attr: Mapping[str, Mapping[str, Any]], *, top: int = 20) -> pd.DataFrame:
+    """D12: the ``top`` features by (weighted) mean |SHAP| for each model with tree parts, and for the comparator."""
+    rows = []
+    champ = None
+    for mid, a in attr.items():
+        parts = a.get("tree_shap") or []
+        if champ is None and a.get("champion_tree_shap"):
+            champ = a["champion_tree_shap"]
+        for k, r in enumerate(_combine_parts(parts, top), 1):
+            rows.append({"Model": mid, "Rank": k, "Feature": r["feature"], "Feature group": r["group"], "Mean |SHAP| (log-odds)": _f(r["score"], 4),
+                         "Higher value": "" if r["direction"] is None else ("raises risk" if r["direction"] > 0 else "lowers risk"),
+                         "Tree parts": ", ".join(dict.fromkeys(r["parts"])), "Method": (parts[0].get("method") if parts else "")})
+    for k, r in enumerate(_combine_parts(champ or [], top), 1):
+        rows.append({"Model": "comparator", "Rank": k, "Feature": r["feature"], "Feature group": r["group"], "Mean |SHAP| (log-odds)": _f(r["score"], 4),
+                     "Higher value": "" if r["direction"] is None else ("raises risk" if r["direction"] > 0 else "lowers risk"),
+                     "Tree parts": ", ".join(dict.fromkeys(r["parts"])), "Method": "TreeSHAP (log-odds)"})
+    return pd.DataFrame(rows, columns=["Model", "Rank", "Feature", "Feature group", "Mean |SHAP| (log-odds)", "Higher value", "Tree parts", "Method"])
 
 
 def _tuning_table(tune: Mapping[str, Mapping[str, Any]]) -> pd.DataFrame:
@@ -808,6 +847,57 @@ def _figures(led: pd.DataFrame, recs: Mapping[str, Mapping[str, Any]], focus: Se
     return out
 
 
+def _attribution_figures(d12: pd.DataFrame, d13: pd.DataFrame, fig_dir: Path, label: str, *, max_models: int = 4) -> list[tuple[str, Path]]:
+    """F8 (dot plot of D12) and F9 (bar chart of D13), one small panel per model, at most ``max_models`` panels."""
+    out: list[tuple[str, Path]] = []
+    sfx = f"_{label}" if label else ""
+    if len(d12):
+        models = list(dict.fromkeys(d12["Model"]))[:max_models]
+        fig = _fig(4.2 * len(models), 0.26 * d12.groupby("Model").size().max() + 1.4)
+        for i, m in enumerate(models):
+            g = d12[d12["Model"] == m].sort_values("Rank")
+            ax = fig.add_subplot(1, len(models), i + 1)
+            ys = np.arange(len(g))[::-1]
+            col = _COLORS[i % len(_COLORS)]
+            vals = g["Mean |SHAP| (log-odds)"].astype(float)
+            ax.hlines(ys, 0, vals, color=_GRID, linewidth=2)
+            ax.scatter(vals, ys, color=col, s=34, zorder=3, edgecolor="white", linewidth=1)
+            ax.set_yticks(ys)
+            ax.set_yticklabels(g["Feature"], fontsize=6.5, color=_INK)
+            ax.set_title(m, fontsize=8, color=_INK)
+            ax.set_xlabel("Mean |SHAP| (log-odds)", fontsize=7, color=_INK2)
+            _style(ax)
+        fig.tight_layout()
+        out.append(("F8. Top features by mean |SHAP| (tree models and tree parts of blends)", _save_fig(fig, fig_dir / f"F8_top_features{sfx}.png")))
+    if len(d13):
+        models = list(dict.fromkeys(d13["Model"]))[:max_models]
+        fig = _fig(4.2 * len(models), 0.28 * d13.groupby("Model").size().max() + 1.6)
+        for i, m in enumerate(models):
+            g = d13[d13["Model"] == m].copy()
+            g["_drop"] = g["_drop"].astype(float)
+            g = g.sort_values("_drop")
+            ax = fig.add_subplot(1, len(models), i + 1)
+            ys = np.arange(len(g))
+            for mt, col in (("permutation", _COLORS[0]), ("masking", _COLORS[1])):
+                k = (g["Method"] == mt).to_numpy()
+                if k.any():
+                    ax.barh(ys[k], g["_drop"][k], color=col, height=0.6, label=mt if i == 0 else None)
+            lo, hi = g["_lo"].astype(float), g["_hi"].astype(float)
+            ax.errorbar(g["_drop"], ys, xerr=[g["_drop"] - lo, hi - g["_drop"]], fmt="none", ecolor=_INK2, elinewidth=1, capsize=2)
+            ax.axvline(0, color=_INK2, linewidth=1)
+            ax.set_yticks(ys)
+            ax.set_yticklabels(g["Feature group"], fontsize=6.5, color=_INK)
+            ax.set_title(m, fontsize=8, color=_INK)
+            ax.set_xlabel("AUROC drop (95% CI)", fontsize=7, color=_INK2)
+            _style(ax)
+            if i == 0:
+                ax.legend(fontsize=7, frameon=False, loc="lower right")
+        fig.tight_layout()
+        out.append(("F9. Importance by feature group (permutation) and by token domain or prior visits (masking)",
+                    _save_fig(fig, fig_dir / f"F9_group_importance{sfx}.png")))
+    return out
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # rendering
 # ---------------------------------------------------------------------------------------------------------------------
@@ -837,7 +927,8 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
     """Writes the deep-model report under ``out_dir`` (see the module docstring). ``config`` (dict or JSON file): ``champion_id``,
     ``primary_comparisons`` (1-3 ledger model ids, C2), ``registry_ids`` ({ledger model id: registry id}), ``pairs`` (D4: ``[{name, kind,
     a, b}]``), ``findings`` (T3 text; every number must be in the facts file, else :class:`ValueError` with ``strict_findings``),
-    ``known_issues`` (A2: ``[{model, what, fixed}]``), ``loso`` (D7), ``next_steps`` (T5), ``title``. ``site_names``: real names (list
+    ``known_issues`` (A2: ``[{model, what, fixed}]``), ``loso`` (D7), ``next_steps`` (T5), ``title``, ``attribution`` ({ledger model id:
+    an attribution JSON, for example one written by ``scripts/backfill_attribution.py`` for a registered model}). ``site_names``: real names (list
     or a names file) the output is scanned for. Returns ``{kind: path}``."""
     from omop_etl import __version__
     from omop_etl.study_run import RunPrivacyError
@@ -902,8 +993,15 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
     tables["D9_drift"] = ("D9. Data drift before and after the cutoff (the same for every model)", _drift_table(recs))
     tables["D10_running"] = ("D10. Running it", _running_table(led, focus, reg, ids))
     tables["D11_net_benefit"] = ("D11. Net benefit at fixed thresholds, difference from the comparator (paired bootstrap)", _decision_table(recs, focus_rec))
-    attr = {m: a for m, a in ledger.attrs.get("attribution", {}).items() if m in set(focus)}
-    tables["D13_group_importance"] = ("D13. Importance by feature group (grouped permutation; TreeSHAP and D12 come later)", _attribution_table(attr))
+    attr_all = dict(ledger.attrs.get("attribution", {}))
+    for mid, path in (cfg.get("attribution") or {}).items():  # backfilled files (scripts/backfill_attribution.py)
+        attr_all[mid] = json.loads(Path(path).read_text(encoding="utf-8")) if isinstance(path, (str, Path)) else dict(path)
+    attr = {m: a for m, a in attr_all.items() if m in set(focus) or m in set(cfg.get("attribution") or {})}
+    d12 = _shap_table(attr)
+    tables["D12_top_features"] = ("D12. Top 20 features by mean |SHAP| (TreeSHAP of the tree models and of the tree parts of blends)", d12)
+    d13 = _attribution_table(attr)
+    tables["D13_group_importance"] = ("D13. Importance by feature group (grouped permutation) and by token domain or prior visits (masking)",
+                                      d13.drop(columns=["_drop", "_lo", "_hi"]))
     tables["D1a_leaderboard_all"] = ("D1a (appendix). Held-out leaderboard, every model", lb)
     tables["A1_tuning"] = ("A1 (appendix). Tuning", _tuning_table(ledger.attrs.get("tune", {})))
     tables["A2_known_issues"] = ("A2 (appendix). Models that failed or were found broken",
@@ -929,6 +1027,8 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
                 tiers = [float(x) for x in re.findall(r">= ([\d.]+)", champ_row["risk_tiers"].iloc[0]) if 0.05 <= float(x) <= 0.35]
         best_pair = (facts["best_passing"] or {}).get("model_id") or (ranked[0] if ranked else None)
         figs = _figures(led, recs, focus_rec, best_pair if best_pair in recs else None, d6, fdir, label, tiers) if figures else []
+        if figures:
+            figs += _attribution_figures(d12, d13, fdir, label)
         facts["figures"] = [p.name for _, p in figs]
         facts["findings_unbacked_numbers"] = bad
         (stage / f"deep_report_facts{sfx}.json").write_text(json.dumps(facts, indent=1, default=str), encoding="utf-8")

@@ -30,7 +30,8 @@ import numpy as np
 import pandas as pd
 
 __all__ = ["RECORD_SCHEMA", "FAMILIES", "INPUT_SETS", "model_inputs", "model_family", "platform_info", "auroc_interval", "aggregate_curves",
-           "feature_groups", "permute_matrix", "grouped_permutation_importance", "comparison_records", "record_fields"]
+           "feature_groups", "permute_matrix", "grouped_permutation_importance", "comparison_records", "record_fields",
+           "tree_shap_summary", "bundle_tree_shap", "token_domains", "mask_tokens"]
 
 #: version of the report.json layout written by run_challenger (1: up to 0.49.0, no family / inputs / curves)
 RECORD_SCHEMA = 2
@@ -345,3 +346,140 @@ def record_fields(y: Any, p: Any, p_champion: Any, gate: Mapping[str, Any], *, i
                                        min_group_events=int(crit.get("min_group_events", 30)), nb_thresholds=nb_thresholds, n_boot=n_boot,
                                        seed=int(crit.get("seed", 0))),
             "attribution": None}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# 0.50.0 (spec section 8.2): TreeSHAP for tree models, token / prior-visit masking for sequence and history networks
+# ---------------------------------------------------------------------------------------------------------------------
+def _contributions(model: Any, X: np.ndarray, kind: str | None = None) -> tuple[np.ndarray, str] | None:
+    """Per-row, per-feature contributions (bias column dropped) and the method name, or ``None`` when the model has no tree or linear
+    explainer here. XGBoost, LightGBM and CatBoost use their own TreeSHAP; scikit-learn trees use ``shap.TreeExplainer`` when ``shap`` is
+    installed; a logistic regression gives the linear contributions ``coef * (x - mean)``."""
+    mod = type(model).__module__
+    name = type(model).__name__
+    if mod.startswith("xgboost") or name == "Booster" and "xgboost" in mod:
+        import xgboost as xgb
+
+        booster = model.get_booster() if hasattr(model, "get_booster") else model
+        best = getattr(model, "best_iteration", None)
+        kw = {"iteration_range": (0, int(best) + 1)} if best is not None else {}
+        c = booster.predict(xgb.DMatrix(X, missing=np.nan), pred_contribs=True, **kw)
+        return np.asarray(c)[:, :-1], "TreeSHAP (log-odds)"
+    if mod.startswith("lightgbm"):
+        c = model.predict(X, pred_contrib=True)
+        return np.asarray(c)[:, :-1], "TreeSHAP (log-odds)"
+    if mod.startswith("catboost"):
+        from catboost import Pool
+
+        c = model.get_feature_importance(Pool(X), type="ShapValues")
+        return np.asarray(c)[:, :-1], "TreeSHAP (log-odds)"
+    if hasattr(model, "coef_") and np.ndim(model.coef_) == 2 and model.coef_.shape[0] == 1:
+        return (X - X.mean(axis=0)) * model.coef_[0][None, :], "linear contributions (log-odds)"
+    try:
+        import shap
+    except ImportError:
+        return None
+    try:
+        v = shap.TreeExplainer(model).shap_values(X, check_additivity=False)
+    except Exception:  # noqa: BLE001 - a model shap cannot explain is reported as not captured
+        return None
+    v = np.asarray(v[1] if isinstance(v, list) else v)
+    if v.ndim == 3:
+        v = v[..., 1]
+    return v, "TreeSHAP (shap.TreeExplainer)"
+
+
+def _summarise_contributions(C: np.ndarray, X_raw: np.ndarray, names: Sequence[str], *, extra_columns: Sequence[str] = (), top: int = 50,
+                             min_cell: int = 11) -> list[dict[str, Any]]:
+    groups = {i: g for g, idx in feature_groups(names, extra_columns).items() for i in idx}
+    mean_abs = np.abs(C).mean(axis=0)
+    rows = []
+    for i in np.argsort(-mean_abs, kind="stable"):
+        nonmiss = int(np.isfinite(X_raw[:, i]).sum())
+        if nonmiss < min_cell:  # a feature seen in too few sampled stays is not shown
+            continue
+        ok = np.isfinite(X_raw[:, i])
+        xv, cv = X_raw[ok, i], C[ok, i]
+        sign = float(np.corrcoef(xv, cv)[0, 1]) if len(xv) > 2 and xv.std() > 0 and cv.std() > 0 else None
+        rows.append({"feature": str(names[i]), "group": groups.get(int(i), "other features"), "mean_abs": _r(mean_abs[i], 5),
+                     "direction": _r(sign, 3), "n_nonmissing": nonmiss})
+        if len(rows) >= top:
+            break
+    return rows
+
+
+def tree_shap_summary(fitted: Sequence[Mapping[str, Any]], X: np.ndarray, names: Sequence[str], *, extra_columns: Sequence[str] = (),
+                      top: int = 50, min_cell: int = 11) -> dict[str, Any] | None:
+    """Aggregate TreeSHAP for the models fitted per seed (``fitted``: ``{"model", "transform"}`` as left by the ``fit_predict`` of
+    :func:`omop_etl.gbm_models.make_gbm_fit_predict` or :func:`omop_etl.study_report.study_fit_predict`) on a held-out sample ``X``
+    (raw features). Contributions are averaged over seeds per stay; per feature only ``mean_abs`` (mean |SHAP|), ``direction`` (the
+    correlation of the feature's value with its SHAP value) and the sample's non-missing count are kept, for the ``top`` features.
+    Per-stay values are never returned. ``None`` when no model can be explained."""
+    parts, method = [], None
+    for f in fitted:
+        if not f or f.get("model") is None:
+            continue
+        Xt = f["transform"](X) if f.get("transform") else X
+        got = _contributions(f["model"], np.asarray(Xt, dtype=float))
+        if got is None:
+            return None
+        parts.append(got[0])
+        method = got[1]
+    if not parts:
+        return None
+    C = np.mean(parts, axis=0)
+    return {"method": method, "n_sample": int(len(X)), "n_models": len(parts),
+            "features": _summarise_contributions(C, np.asarray(X, dtype=float), names, extra_columns=extra_columns, top=top, min_cell=min_cell)}
+
+
+def bundle_tree_shap(bundle_dir: Any, X: pd.DataFrame, *, extra_columns: Sequence[str] = (), top: int = 50, min_cell: int = 11) -> list[dict[str, Any]]:
+    """TreeSHAP for every XGBoost component of a model bundle (the champion, or the tree part of a blend), on a held-out sample ``X`` with
+    the bundle's features (missing values filled with the bundle's imputation values, as when scoring). One summary per component, with
+    its blend weight. Reads ``blend.json`` and ``feature_spec.json``; components are hash-checked by :func:`omop_etl.model_bundle.load_model_bundle`."""
+    import json
+    from pathlib import Path
+
+    import xgboost as xgb
+
+    from omop_etl.model_bundle import load_model_bundle
+
+    b = load_model_bundle(bundle_dir)  # verifies hashes
+    root = Path(bundle_dir)
+    blend = json.loads((root / "blend.json").read_text(encoding="utf-8"))
+    Xf = X[b.feature_names]
+    if b.feature_spec.get("missing") != "native":
+        Xf = Xf.fillna({f["name"]: f["impute"] for f in b.feature_spec["features"]})
+    Xf = Xf.to_numpy("float64")
+    Xraw = X[b.feature_names].to_numpy("float64")
+    total = sum(float(c.get("weight", 1.0)) for c in blend.get("components", []))
+    out = []
+    for c in blend.get("components", []):
+        if c.get("kind") not in ("xgboost", "xgboost_json"):
+            continue
+        booster = xgb.Booster()
+        booster.load_model(str(root / c["file"]))
+        C = booster.predict(xgb.DMatrix(Xf, missing=np.nan), pred_contribs=True)[:, :-1]
+        out.append({"part": c.get("name", c["file"]), "weight": round(float(c.get("weight", 1.0)) / total, 4), "method": "TreeSHAP (log-odds)",
+                    "n_sample": int(len(Xf)), "features": _summarise_contributions(C, Xraw, b.feature_names, extra_columns=extra_columns,
+                                                                                    top=top, min_cell=min_cell)})
+    return out
+
+
+def token_domains(vocabulary_tokens: Sequence[str]) -> dict[str, np.ndarray]:
+    """Token ids per concept domain from a vocabulary's ordered token list (``"<id> - <domain>[:flag] - <name>"``; special tokens have no
+    domain): ``{"lab": ids, "labtrend": ids, "drug": ids, ...}``."""
+    out: dict[str, list[int]] = {}
+    for i, t in enumerate(vocabulary_tokens):
+        parts = str(t).split(" - ")
+        if len(parts) < 2:
+            continue
+        out.setdefault(parts[1].split(":")[0].strip(), []).append(i)
+    return {k: np.asarray(v, dtype="int64") for k, v in out.items()}
+
+
+def mask_tokens(tokens: np.ndarray, ids: np.ndarray | None, *, pad: int = 3) -> np.ndarray:
+    """A copy of ``tokens`` with the given ids (every token when ``ids`` is None) replaced by the padding id."""
+    t = np.array(tokens, copy=True)
+    hit = (t != pad) if ids is None else np.isin(t, ids)
+    t[hit] = pad
+    return t
