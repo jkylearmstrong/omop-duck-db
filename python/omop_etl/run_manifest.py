@@ -23,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import time
+import warnings
 import datetime as _dt
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
@@ -123,16 +124,27 @@ def database_fingerprint(con: Any) -> dict[str, Any]:
     same CDM give the same value and a reloaded or changed CDM gives another. It reads no file bytes (cheap on a large CDM) and
     holds no path, file name or count: a path can name a site. The same value as R's ``database_fingerprint()`` and as the
     fingerprint in :func:`omop_etl.dqd_catalog.dqd_provenance`.
+
+    A view counts by name only. The vocabulary tables of a site database can be views over an attached ``central_vocab``
+    (:func:`omop_etl.build_omop_cdm.attach_central_vocabulary`); they cannot be read when the file is opened alone, and the
+    fingerprint must be the same with and without the vocabulary file. Their release is in ``vocabulary_version`` instead.
     """
-    cols = con.execute("SELECT lower(table_name), lower(column_name), upper(data_type) FROM information_schema.columns "
-                       "WHERE table_catalog = current_database() AND table_schema = current_schema() "
+    where = "WHERE table_catalog = current_database() AND table_schema = current_schema()"
+    db, schema = fetchone(con.execute("SELECT current_database(), current_schema()"))
+    views = {r[0] for r in con.execute(f"SELECT lower(table_name) FROM information_schema.tables {where} AND table_type = 'VIEW'").fetchall()}
+    cols = con.execute(f"SELECT lower(table_name), lower(column_name), upper(data_type) FROM information_schema.columns {where} "
                        "ORDER BY 1, ordinal_position").fetchall()
-    tables: dict[str, list[str]] = {}
+    tables: dict[str, list[str]] = {v: [] for v in views}
     for t, c, d in cols:
-        tables.setdefault(t, []).append(f"{c}:{d}")
+        if t not in views:
+            tables.setdefault(t, []).append(f"{c}:{d}")
     h = hashlib.sha256()
     for t in sorted(tables):
-        n = fetchone(con.execute(f"SELECT count(*) FROM {_q(t)}"))[0]
+        if t in views:
+            h.update(f"{t}|view\n".encode("utf-8"))
+            continue
+        # the full name: a temporary view of the same name (a capped observation_period) must not be counted instead
+        n = fetchone(con.execute(f"SELECT count(*) FROM {_q(db)}.{_q(schema)}.{_q(t)}"))[0]
         h.update(f"{t}|{','.join(tables[t])}|{int(n)}\n".encode("utf-8"))
     return {"database_fingerprint": "sha256:" + h.hexdigest(), "database_tables": len(tables)}
 
@@ -156,7 +168,8 @@ def run_provenance(con: Any = None) -> dict[str, Any]:
 
     ``{"package", "package_version", "language", "language_version", "duckdb_version", "vocabulary_version", "cdm_version",
     "database_fingerprint", "database_tables"}``. Without ``con`` the database keys are ``None``. ``vocabulary_version`` is the
-    Athena release row of the ``vocabulary`` table (``vocabulary_id = 'None'``), else ``cdm_source.vocabulary_version``;
+    Athena release row of the ``vocabulary`` table (``vocabulary_id = 'None'``), else that row in an attached ``central_vocab``,
+    else ``cdm_source.vocabulary_version`` (free text a site wrote, so attach the vocabulary file first when there is one);
     ``cdm_version`` is ``cdm_source.cdm_version`` (``None`` when the table or value is missing). Nothing
     in it names a site, a path or a count, so it can go into shareable files. R's ``run_provenance()`` returns the same keys
     (``language = "R"``), so manifests from either language can be compared by :func:`check_pooling_compatibility`.
@@ -171,9 +184,17 @@ def run_provenance(con: Any = None) -> dict[str, Any]:
         return out
     try:
         out.update(database_fingerprint(con))
-    except Exception:  # noqa: BLE001 - not a DuckDB connection, or no catalog: the versions are still worth stamping
-        pass
+    except Exception as exc:  # noqa: BLE001 - not a DuckDB connection, or no catalog: the versions are still worth stamping
+        # the type only: a message can hold a path
+        warnings.warn(f"the database could not be fingerprinted ({type(exc).__name__}): a later change to it will not be detected",
+                      stacklevel=2)
     vocab = vocabulary_info(con).get("vocabulary_version")
+    if vocab is None:
+        try:
+            row = con.execute("SELECT max(vocabulary_version) FROM central_vocab.main.vocabulary WHERE vocabulary_id = 'None'").fetchone()
+            vocab = None if not row or row[0] is None else str(row[0])
+        except Exception:  # noqa: BLE001 - no central vocabulary attached
+            vocab = None
     if vocab is None:
         try:
             row = fetchone(con.execute("SELECT max(vocabulary_version) FROM cdm_source"))

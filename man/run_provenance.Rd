@@ -16,7 +16,8 @@ A named list: \code{package}, \code{package_version}, \code{language}, \code{lan
 \description{
 What every output of a run carries, so results from several sites can be checked before they are pooled
 (\code{\link[=check_pooling_compatibility]{check_pooling_compatibility()}}). \code{vocabulary_version} is the Athena release row of the \code{vocabulary} table
-(\code{vocabulary_id = 'None'}), else \code{cdm_source.vocabulary_version}; \code{cdm_version} is \code{cdm_source.cdm_version}. Nothing in it
+(\code{vocabulary_id = 'None'}), else that row in an attached \code{central_vocab}, else \code{cdm_source.vocabulary_version} (free text a
+site wrote, so attach the vocabulary file first when there is one); \code{cdm_version} is \code{cdm_source.cdm_version}. Nothing in it
 names a site, a path or a count. Mirror of
 Python's \code{omop_etl.run_manifest.run_provenance()} (same keys; \code{language} is \code{"R"} here).
 }

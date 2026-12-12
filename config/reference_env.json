@@ -31,9 +31,14 @@
     "torch"
   ],
   "dgx": {
-    "_about": "Dockerfile.dgx keeps the NGC PyTorch build (never pip-installed over). With --dgx, check_env.py compares torch against this entry instead of the CPU wheel above.",
+    "_about": "Dockerfile.dgx keeps the NGC PyTorch build (never pip-installed over) and, through its constraint file, NumPy; Python, pandas, scikit-learn and xgboost are the base image's own, as read from the 0.49.0 image on a DGX Spark. With --dgx, check_env.py compares against these entries instead of the ones above.",
     "ngc_tag": "25.01-py3",
     "versions": {
+      "python": "3.12.3",
+      "pandas": "2.2.2",
+      "scikit-learn": "1.6.1",
+      "xgboost": "2.1.1",
+      "numpy": "1.26.4",
       "torch": "2.6.0"
     }
   },

@@ -350,6 +350,7 @@ def _site_frame(db_dir: Path, site: str, *, start: str, end: str, params: Mappin
         con.execute(f"ATTACH '{(db_dir / f'omop_{site}.duckdb').as_posix()}' AS site_db (READ_ONLY); USE site_db;")
         from omop_etl.run_manifest import run_provenance
 
+        has_vocab = _attach_vocabulary(con, db_dir)
         # versions and the database fingerprint, before any temp view: checked across sites before pooling, and against the
         # database again when these features are reused (a changed database makes them stale)
         provenance = run_provenance(con)
@@ -357,9 +358,7 @@ def _site_frame(db_dir: Path, site: str, *, start: str, end: str, params: Mappin
             vals = ", ".join("'" + v.upper().replace("'", "''") + "'" for v in transfer_source_values)
             con.execute("CREATE OR REPLACE TEMP VIEW visit_occurrence AS SELECT * REPLACE (CASE WHEN upper(discharged_to_source_value) IN "
                         f"({vals}) THEN 8717 ELSE discharged_to_concept_id END AS discharged_to_concept_id) FROM site_db.main.visit_occurrence")
-        vocab = db_dir / "central_vocabulary.duckdb"
-        if vocab.exists():
-            con.execute(f"ATTACH '{vocab.as_posix()}' AS central_vocab (READ_ONLY);")
+        if has_vocab:
             con.execute("CREATE OR REPLACE TEMP VIEW concept_ancestor AS SELECT * FROM central_vocab.main.concept_ancestor")
         meta: dict[str, Any] = {"address_table": None, "provenance": provenance}
         if observation_period_cap is not None:
@@ -521,6 +520,16 @@ def _check_coverage_of_window(con: Any, start: str, end: str, params: Mapping[st
             "date, so follow-up there is unreliable (omop_etl.build_omop_cdm.cap_observation_period)", "observation_period"), stacklevel=2)
 
 
+def _attach_vocabulary(con: Any, db_dir: Path) -> bool:
+    """Attaches ``central_vocabulary.duckdb`` next to the site databases as ``central_vocab``, if there is one. A site's vocabulary
+    tables can be views over it, so it comes before the provenance stamp, which then holds the real vocabulary release."""
+    vocab = db_dir / "central_vocabulary.duckdb"
+    if not vocab.exists():
+        return False
+    con.execute(f"ATTACH '{vocab.as_posix()}' AS central_vocab (READ_ONLY);")
+    return True
+
+
 def _site_provenance(db_dir: Path, site: str) -> dict[str, Any]:
     """:func:`omop_etl.run_manifest.run_provenance` of one site database, opened read-only (what --reuse-features compares)."""
     import duckdb
@@ -530,6 +539,7 @@ def _site_provenance(db_dir: Path, site: str) -> dict[str, Any]:
     con = duckdb.connect()
     try:
         con.execute(f"ATTACH '{(db_dir / f'omop_{site}.duckdb').as_posix()}' AS site_db (READ_ONLY); USE site_db;")
+        _attach_vocabulary(con, db_dir)
         return run_provenance(con)
     finally:
         con.close()
@@ -1005,6 +1015,11 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
                 saved.append({"site": labels[site], "check": "pooling_compatibility", "severity": "warning",
                               "message": "reused features were saved before 0.49.0: the package, DuckDB and vocabulary versions and the "
                                          "database they were built from are unknown"})
+            elif not meta["provenance"].get("database_fingerprint"):
+                # 0.49.0 could not fingerprint a site database whose vocabulary tables are views over central_vocabulary.duckdb
+                saved.append({"site": labels[site], "check": "pooling_compatibility", "severity": "warning",
+                              "message": "reused features carry no database fingerprint: whether the site database changed since they "
+                                         "were saved is unknown"})
             elif now_prov is not None and now_prov.get("database_fingerprint") != meta["provenance"].get("database_fingerprint"):
                 saved.append({"site": labels[site], "check": "pooling_compatibility", "severity": "error",
                               "message": "the site database changed (tables, columns or row counts) since these features were saved; "
