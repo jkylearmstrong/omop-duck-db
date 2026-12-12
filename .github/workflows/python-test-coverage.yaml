@@ -69,6 +69,11 @@ jobs:
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
+      # Floor set just below main (about 90% at the 2026-12-12 review); see validation/STATISTICAL_CLINICAL_VALIDATION_CHECKLIST.md.
+      # Runs after the upload so the report still reaches Codecov when the floor fails.
+      - name: Coverage floor (Python 88%)
+        run: python -m coverage report --fail-under=88 > /dev/null && echo "Python coverage is at or above 88%"
+
       - name: Upload coverage report
         if: always()
         uses: actions/upload-artifact@v4

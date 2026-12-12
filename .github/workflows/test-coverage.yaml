@@ -58,6 +58,7 @@ jobs:
           )
           print(cov)
           covr::to_cobertura(cov)
+          writeLines(format(covr::percent_coverage(cov)), "r-coverage-percent.txt")
         shell: Rscript {0}
 
       - name: Upload coverage reports to Codecov
@@ -70,6 +71,14 @@ jobs:
           fail_ci_if_error: false
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+
+      # Floor set just below main (about 84% at the 2026-12-12 review); see validation/STATISTICAL_CLINICAL_VALIDATION_CHECKLIST.md.
+      - name: Coverage floor (R 82%)
+        run: |
+          pct <- as.numeric(readLines("r-coverage-percent.txt"))
+          cat(sprintf("R coverage: %.2f%%\n", pct))
+          if (pct < 82) stop(sprintf("R coverage %.2f%% is below the 82%% floor.", pct))
+        shell: Rscript {0}
 
       - name: Show testthat output
         if: always()

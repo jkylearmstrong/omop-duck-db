@@ -35,5 +35,5 @@ removes a limitation.
 
 ## Software
 
-- Coverage thresholds are reported, not enforced. There is no mutation testing.
+- Coverage floors are overall only (Python 88%, R 82%); critical-module targets are goals, not enforced. There is no mutation testing.
 - CI runs on Linux; Windows and macOS are checked by hand only.

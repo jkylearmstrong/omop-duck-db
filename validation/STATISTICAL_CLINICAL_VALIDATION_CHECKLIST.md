@@ -36,7 +36,7 @@ This is an ongoing programme, not a one-off review.
 | 2. Statistical validation | Propensity scores, weights and overlap, matching, survival and competing-risk simulations, calibration and decision curves | Package maintainer, then independent statistician | Not started | — | — |
 | 3. Cohort and ETL validation | Cohort membership fixtures, phenotype concept sets, index dates and outcome windows, OMOP integrity and reconciliation, vocabulary mapping review | Package maintainer | Partly evidenced | Circe parity, DQD, key checks, cross-language parity (see sections 2 and 3) | — |
 | 4. Clinical validation | Phenotype specifications, independent clinical review, reference-standard validation, sensitivity and PPV, subgroup and external validation | Clinical reviewer (to be named) | Not started | — | — |
-| 5. Release governance | Enforced CI and coverage thresholds, mutation testing, validation dossier, statistical and clinical approval | Package maintainer | Partly evidenced | CI, coverage reporting, API freeze, environment pins (section 6) | — |
+| 5. Release governance | Enforced CI and coverage thresholds, mutation testing, validation dossier, statistical and clinical approval | Package maintainer | Partly evidenced | CI, overall coverage floors (Python 88%, R 82%), API freeze, environment pins (section 6) | 2026-12-12 |
 
 Status values: Not started, Partly evidenced, In review, Evidence complete (awaiting sign-off), Signed off.
 
@@ -158,7 +158,7 @@ summaries in the repository, patient-level adjudication at the site).
 
 | Requirement | Repository evidence |
 | --- | --- |
-| Coverage thresholds | Coverage reported to Codecov (Python about 90%, R about 84% at the last review); thresholds proposed, not enforced |
+| Coverage thresholds | CI fails below 88% (Python) and 82% (R) overall, just under main (about 90% and 84% on 2026-12-12). Goal, not yet enforced: 90% on critical modules (survival, propensity, metrics, OMCP, suppression, pooling) |
 | Mutation testing | None |
 | Required CI checks | CI on every PR; branch rulesets proposed |
 | OS and architectures | CI on Linux; arm64 image build (`dgx-build.yml`); Windows by hand only |
@@ -200,5 +200,5 @@ Each item is meant to be one pull request.
 - **M3a** Expected-membership fixtures for each shipped cohort (index date, washout, repeated events, overlapping episodes).
 - **M3b** ETL reconciliation report (source-to-target counts, idempotence) and a vocabulary-mapping review template.
 - **M4** Phenotype specification template and clinical review record template (needs a named clinical reviewer; no records invented).
-- **M5a** Enforce coverage thresholds and required checks; **M5b** mutation testing on survival, metrics and OMCP.
+- **M5a** Critical-module coverage targets and required checks (overall floors are in place); **M5b** mutation testing on survival, metrics and OMCP.
 - **Security** `validation/OMCP_THREAT_MODEL.md` and a test that error messages carry no protected values.
