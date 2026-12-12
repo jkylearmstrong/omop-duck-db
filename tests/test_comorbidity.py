@@ -808,3 +808,66 @@ def test_real_vocabulary_standard_concepts():
     assert flagged(elix, "elixhauser", 4) == {"htn_uncomp"}
     assert flagged(elix, "elixhauser", 5) == set()
     assert flagged(elix, "elixhauser", 6) == set()
+
+
+# ------------------------------------------------------------------------------------------ Charlson from the vocabulary
+def _hierarchy_db():
+    """One person per root of charlson_codes_hierarchy.csv, with a concept two levels below it and no usable source value; then
+    person 900 (I50.9 unmapped), 901 (metastasis with a malignancy) and 902 (I50.9 mapped below heart failure)."""
+    roots = [r for r in csv.DictReader((CODES / "charlson_codes_hierarchy.csv").open(encoding="utf-8"))]
+    con = duckdb.connect()
+    con.execute("CREATE TABLE concept_ancestor (ancestor_concept_id BIGINT, descendant_concept_id BIGINT)")
+    con.execute("CREATE TABLE condition_occurrence (person_id BIGINT, condition_concept_id BIGINT, condition_start_date DATE, "
+                "condition_source_value VARCHAR)")
+    con.execute("CREATE TABLE cohort (subject_id BIGINT, cohort_start_date DATE)")
+    for i, r in enumerate(roots, start=1):
+        con.execute("INSERT INTO concept_ancestor VALUES (?, ?)", [int(r["code"]), 9_000_000 + i])
+        con.execute("INSERT INTO condition_occurrence VALUES (?, ?, DATE '2021-05-01', 'local')", [i, 9_000_000 + i])
+    at = {r["code"]: 9_000_000 + i for i, r in enumerate(roots, start=1)}
+    con.executemany("INSERT INTO condition_occurrence VALUES (?, ?, DATE '2021-05-01', ?)", [
+        (900, 0, "I50.9"), (901, at["36769180"], None), (901, at["443392"], None), (902, at["316139"], "I50.9")])
+    con.execute("INSERT INTO cohort SELECT DISTINCT person_id, DATE '2021-06-01' FROM condition_occurrence")
+    return con, roots
+
+
+def test_charlson_hierarchy_flags_each_category_from_the_vocabulary_alone():
+    con, roots = _hierarchy_db()
+    df = extract_charlson_index(con, code_table="hierarchy").set_index("subject_id")
+    assert [c for c in df.columns if c.startswith("cci_")][:-1] == _cols("charlson")      # the columns of the default table
+    assert list(dict.fromkeys(r["domain"] for r in roots)) == CCI_ORDER
+    for i, r in enumerate(roots, start=1):
+        assert [c for c in _cols("charlson") if df.loc[i, c]] == [r["column"]]
+        assert df.loc[i, "charlson_index"] == int(r["weight"]) == WEIGHTS["charlson"][r["domain"]]
+    assert df.loc[900, "charlson_index"] == 0                  # an unmapped record has no place in the hierarchy
+    assert df.loc[901, "charlson_index"] == 6                  # metastasis replaces the malignancy
+    assert extract_charlson_index(con, code_table="hierarchy", hierarchy_adjusted=False).set_index("subject_id").loc[901, "charlson_index"] == 8
+
+
+def test_compare_charlson_definitions_counts_each_side():
+    con, roots = _hierarchy_db()
+    out = cm.compare_charlson_definitions(con, min_cell=1).set_index("category")
+    assert list(out.index) == CCI_ORDER + ["charlson_index"]
+    n = len(roots) + 3
+    assert out.loc["chf"].tolist() == [2, 2, 1, 1, 1, (n - 2) / n]        # 900 by its code only, its own probe by concept only, 902 both
+    assert out.loc["mets"].tolist() == [0, 3, 0, 0, 3, (n - 3) / n]
+    assert out.loc["charlson_index"].tolist() == [2, n - 1, 1, 1, n - 2, 1 / n]
+    curated = cm.compare_charlson_definitions(con, source_and_standard=True, min_cell=1).set_index("category")
+    assert curated.loc["chf", "n_both"] == 2                              # 316139 is an ancestor in the curated table too
+    # small counts are hidden by default, and with them every number that would give them back
+    hidden = cm.compare_charlson_definitions(con).set_index("category")
+    assert hidden.loc["chf"].isna().all()
+    assert hidden.loc["charlson_index", "n_hierarchy"] == n - 1 and hidden.loc["charlson_index"].isna().sum() == 5
+    assert cm.compare_charlson_definitions(con, min_cell=3).set_index("category").loc["mets"].tolist() == [0, 3, 0, 0, 3, (n - 3) / n]
+    with pytest.raises(ValueError, match="min_cell"):
+        cm.compare_charlson_definitions(con, min_cell=0)
+
+
+def test_charlson_hierarchy_needs_a_vocabulary_and_valid_arguments():
+    con, _ = _hierarchy_db()
+    with pytest.raises(ValueError, match="would match nothing"):
+        extract_charlson_index(con, code_table="hierarchy", source_and_standard=False)
+    with pytest.raises(ValueError, match="code_table must be one of"):
+        extract_charlson_index(con, code_table="romano")
+    con.execute("DELETE FROM concept_ancestor")
+    with pytest.raises(ValueError, match="needs the vocabulary"):         # never an index of 0 for everyone
+        extract_charlson_index(con, code_table="hierarchy")

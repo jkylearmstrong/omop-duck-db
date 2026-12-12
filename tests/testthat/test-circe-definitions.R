@@ -34,12 +34,14 @@ test_that("excluded concept-set items are subtracted by the compiler", {
   con <- DBI::dbConnect(duckdb::duckdb())
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
   DBI::dbExecute(con, "CREATE TABLE concept_ancestor (ancestor_concept_id BIGINT, descendant_concept_id BIGINT)")
-  DBI::dbExecute(con, "INSERT INTO concept_ancestor VALUES (10,10),(10,11),(10,12),(11,11),(11,13),(10,13)")
-  DBI::dbExecute(con, "CREATE TABLE drug_exposure (person_id BIGINT, drug_concept_id BIGINT, drug_exposure_start_date DATE, drug_exposure_end_date DATE)")
+  DBI::dbExecute(con, "INSERT INTO concept_ancestor VALUES (10,10),(10,11),(10,12),(11,11),(11,13),(10,13),(10,14)")
+  DBI::dbExecute(con, "CREATE TABLE concept (concept_id BIGINT, invalid_reason VARCHAR)")
+  DBI::dbExecute(con, "INSERT INTO concept VALUES (12, NULL), (14, 'U')")  # 14 is retired
+  DBI::dbExecute(con, "CREATE TABLE drug_exposure (drug_exposure_id BIGINT GENERATED ALWAYS AS (person_id), person_id BIGINT, drug_concept_id BIGINT, drug_exposure_start_date DATE, drug_exposure_end_date DATE, days_supply INT)")
   DBI::dbExecute(con, "CREATE TABLE observation_period (person_id BIGINT, observation_period_start_date DATE, observation_period_end_date DATE)")
-  DBI::dbExecute(con, "INSERT INTO observation_period SELECT unnest([1,2,3,4,5]), DATE '2015-01-01', DATE '2022-01-01'")
-  for (x in list(c(1, 10), c(2, 11), c(3, 12), c(4, 13), c(5, 99))) {
-    DBI::dbExecute(con, sprintf("INSERT INTO drug_exposure VALUES (%d, %d, DATE '2020-01-01', DATE '2020-01-02')", x[1], x[2]))
+  DBI::dbExecute(con, "INSERT INTO observation_period SELECT unnest([1,2,3,4,5,6]), DATE '2015-01-01', DATE '2022-01-01'")
+  for (x in list(c(1, 10), c(2, 11), c(3, 12), c(4, 13), c(5, 99), c(6, 14))) {
+    DBI::dbExecute(con, sprintf("INSERT INTO drug_exposure VALUES (%d, %d, DATE '2020-01-01', DATE '2020-01-02', NULL)", x[1], x[2]))
   }
   out <- DBI::dbGetQuery(con, compile_circe_to_duckdb(d, cdm_schema = "main"))
   expect_equal(sort(out$subject_id), c(1, 3))
@@ -128,9 +130,12 @@ test_that("CirceR + CohortGenerator give the same people as the native compiler 
 atlas_con <- function(env = parent.frame()) {
   con <- DBI::dbConnect(duckdb::duckdb())
   withr::defer(DBI::dbDisconnect(con, shutdown = TRUE), envir = env)
+  DBI::dbExecute(con, "CREATE TABLE concept (concept_id BIGINT, invalid_reason VARCHAR)")
+  DBI::dbExecute(con, "CREATE TABLE visit_occurrence (visit_occurrence_id BIGINT GENERATED ALWAYS AS (person_id), person_id BIGINT, visit_concept_id BIGINT, visit_start_date DATE, visit_end_date DATE)")
+  DBI::dbExecute(con, "CREATE TABLE drug_exposure (drug_exposure_id BIGINT GENERATED ALWAYS AS (person_id), person_id BIGINT, drug_concept_id BIGINT, drug_source_concept_id BIGINT, drug_exposure_start_date DATE, drug_exposure_end_date DATE, days_supply INT)")
   DBI::dbExecute(con, "CREATE TABLE concept_ancestor (ancestor_concept_id BIGINT, descendant_concept_id BIGINT)")
-  DBI::dbExecute(con, "CREATE TABLE condition_occurrence (person_id BIGINT, condition_concept_id BIGINT, condition_start_date DATE, condition_end_date DATE)")
-  DBI::dbExecute(con, "CREATE TABLE observation (person_id BIGINT, observation_concept_id BIGINT, observation_date DATE)")
+  DBI::dbExecute(con, "CREATE TABLE condition_occurrence (condition_occurrence_id BIGINT GENERATED ALWAYS AS (person_id), person_id BIGINT, condition_concept_id BIGINT, condition_start_date DATE, condition_end_date DATE)")
+  DBI::dbExecute(con, "CREATE TABLE observation (observation_id BIGINT GENERATED ALWAYS AS (person_id), person_id BIGINT, observation_concept_id BIGINT, observation_date DATE)")
   DBI::dbExecute(con, "CREATE TABLE observation_period (person_id BIGINT, observation_period_start_date DATE, observation_period_end_date DATE)")
   DBI::dbExecute(con, "CREATE TABLE person (person_id BIGINT, gender_concept_id INT, year_of_birth INT, month_of_birth INT, day_of_birth INT)")
   for (pid in 1:3) {
@@ -193,12 +198,46 @@ test_that("constructs that would change the cohort are refused, not ignored", {
   expect_error(compile_circe_to_duckdb(d), "Specimen")
   d <- atlas_def(); d$ConceptSets[[1]]$expression$items[[1]]$includeMapped <- TRUE
   expect_error(compile_circe_to_duckdb(d), "includeMapped")
-  expect_warning(compile_circe_to_duckdb(atlas_def(end = list(CustomEra = list(DrugCodesetId = 1, GapDays = 0, Offset = 0)))), "CustomEra")
+  d <- atlas_def(); d$CensorWindow <- list(StartDate = "2015-01-01")
+  expect_error(compile_circe_to_duckdb(d), "CensorWindow")
+})
+
+atlas_periods <- function(out) sprintf("%.0f %s %s", out$subject_id, format(as.Date(out$cohort_start_date)), format(as.Date(out$cohort_end_date)))
+
+test_that("CustomEra ends the entry with its drug era", {
+  con <- atlas_con()
+  DBI::dbExecute(con, "INSERT INTO drug_exposure VALUES
+    (1, 100, 0, DATE '2015-01-01', DATE '2015-01-31', NULL), (1, 100, 0, DATE '2015-02-20', NULL, 10),
+    (1, 0, 100, DATE '2015-03-20', DATE '2015-03-25', NULL), (1, 100, 0, DATE '2015-09-01', NULL, NULL),
+    (2, 100, 0, DATE '2022-12-20', DATE '2022-12-31', NULL)")
+  era <- function(...) atlas_def(primary = list(list(DrugExposure = list(CodesetId = 0))),
+                                 end = list(CustomEra = utils::modifyList(list(DrugCodesetId = 0, GapDays = 30, Offset = 0), list(...))))
+  expect_no_warning(out <- atlas_run(con, era()))
+  expect_equal(atlas_periods(out), c("1 2015-01-01 2015-03-25", "1 2015-09-01 2015-09-02", "2 2022-12-20 2022-12-31"))
+  expect_equal(atlas_periods(atlas_run(con, era(Offset = 5))), c("1 2015-01-01 2015-03-30", "1 2015-09-01 2015-09-07", "2 2022-12-20 2023-01-01"))
+  expect_equal(atlas_periods(atlas_run(con, era(DaysSupplyOverride = 3, GapDays = 0)))[1], "1 2015-01-01 2015-01-04")
+  expect_error(compile_circe_to_duckdb(atlas_def(end = list(CustomEra = list(GapDays = 0)))), "DrugCodesetId")
+})
+
+test_that("an end before the entry drops it with an offset but not with a custom era, and a censoring event ends the period", {
+  con <- atlas_con()
+  DBI::dbExecute(con, "INSERT INTO visit_occurrence VALUES (1, 100, DATE '2015-01-05', DATE '2015-01-01'), (2, 100, DATE '2015-01-05', NULL), (3, 100, DATE '2015-01-05', DATE '2015-01-08')")
+  out <- atlas_run(con, atlas_def(primary = list(list(VisitOccurrence = list(CodesetId = 0))), end = list(DateOffset = list(DateField = "EndDate", Offset = 0))))
+  expect_equal(atlas_periods(out), "3 2015-01-05 2015-01-08")  # as CirceR does
+  DBI::dbExecute(con, "INSERT INTO drug_exposure VALUES (1, 100, 0, DATE '2015-01-05', DATE '2015-01-01', NULL)")
+  drug <- atlas_def(primary = list(list(DrugExposure = list(CodesetId = 0))), end = list(CustomEra = list(DrugCodesetId = 0, GapDays = 0, Offset = 0)))
+  expect_equal(atlas_periods(atlas_run(con, drug)), "1 2015-01-05 2023-01-01")
+  DBI::dbExecute(con, "INSERT INTO condition_occurrence VALUES (1, 200, DATE '2014-01-01', NULL), (1, 100, DATE '2015-01-01', NULL), (1, 200, DATE '2016-01-01', NULL), (1, 200, DATE '2017-01-01', NULL), (2, 100, DATE '2015-01-01', NULL)")
+  d <- atlas_def(end = list()); d$CensoringCriteria <- list(list(ConditionOccurrence = list(CodesetId = 1)))
+  expect_no_warning(out <- atlas_run(con, d))
+  expect_equal(atlas_periods(out), c("1 2015-01-01 2016-01-01", "2 2015-01-01 2023-01-01"))
+  d$CensoringCriteria <- list(list(DrugEra = list(CodesetId = 1)))
+  expect_warning(compile_circe_to_duckdb(d), "CensoringCriteria")
 })
 
 test_that("between operators are supported and unknown operators are refused", {
   con <- atlas_con()
-  DBI::dbExecute(con, "CREATE TABLE measurement (person_id BIGINT, measurement_concept_id BIGINT, measurement_date DATE, value_as_number DOUBLE)")
+  DBI::dbExecute(con, "CREATE TABLE measurement (measurement_id BIGINT GENERATED ALWAYS AS (person_id), person_id BIGINT, measurement_concept_id BIGINT, measurement_date DATE, value_as_number DOUBLE)")
   DBI::dbExecute(con, "INSERT INTO measurement VALUES (1, 100, DATE '2015-01-01', 5.0), (2, 100, DATE '2015-01-01', 9.0)")
   mdef <- function(op) atlas_def(primary = list(list(Measurement = list(CodesetId = 0, ValueAsNumber = list(Value = 4, Extent = 6, Op = op)))))
   expect_equal(sort(atlas_run(con, mdef("bt"))$subject_id), 1)
@@ -374,4 +413,24 @@ test_that("ohdsi_parity_phenotypelibrary.R --classify-only classifies bundled de
   status <- attr(out, "status")
   expect_true(is.null(status) || status == 0L)
   expect_true(any(grepl("2 of 2 library definitions are evaluated", out, fixed = TRUE)))
+})
+
+test_that("same-day ties go to the lower record id, and the expression limit comes before the collapse", {
+  con <- atlas_con()
+  DBI::dbExecute(con, "DROP TABLE condition_occurrence")
+  DBI::dbExecute(con, "CREATE TABLE condition_occurrence (condition_occurrence_id BIGINT, person_id BIGINT, condition_concept_id BIGINT, condition_start_date DATE, condition_end_date DATE)")
+  DBI::dbExecute(con, "INSERT INTO condition_occurrence VALUES (9, 1, 100, DATE '2015-01-01', DATE '2015-01-03'), (5, 1, 100, DATE '2015-01-01', DATE '2015-01-20'), (6, 1, 100, DATE '2015-01-10', DATE '2015-03-01')")
+  end <- list(DateOffset = list(DateField = "EndDate", Offset = 0))
+  expect_equal(atlas_periods(atlas_run(con, atlas_def(end = end, primary_limit = "First"))), "1 2015-01-01 2015-01-20")
+  expect_equal(atlas_periods(atlas_run(con, atlas_def(end = end, expression_limit = "First"))), "1 2015-01-01 2015-01-20")
+  expect_equal(atlas_periods(atlas_run(con, atlas_def(end = end))), "1 2015-01-01 2015-03-01")
+})
+
+test_that("identical exposures on one day stay in one custom era", {
+  con <- atlas_con()
+  DBI::dbExecute(con, "INSERT INTO drug_exposure SELECT p, 100, 0, DATE '2015-01-01' + CAST(k * 60 AS INTEGER), DATE '2015-01-01' + CAST(k * 60 AS INTEGER), NULL FROM range(1, 4) t(p), range(6) u(k), range(500) v(i)")
+  out <- atlas_run(con, atlas_def(primary = list(list(DrugExposure = list(CodesetId = 0))),
+                                  end = list(CustomEra = list(DrugCodesetId = 0, GapDays = 0, Offset = 20))))
+  expect_equal(nrow(out), 18)
+  expect_equal(unique(as.integer(as.Date(out$cohort_end_date) - as.Date(out$cohort_start_date))), 20L)
 })

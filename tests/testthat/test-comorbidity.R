@@ -761,3 +761,64 @@ test_that("real vocabulary: standard concepts resolve through central_vocab", {
   same_set(flagged(elix, "elixhauser", 5), character(0))
   same_set(flagged(elix, "elixhauser", 6), character(0))
 })
+
+# ----------------------------------------------------------------------------------------------- Charlson from the vocabulary
+# One person per root of charlson_codes_hierarchy.csv, with a concept below it and no usable source value; then person 900 (I50.9
+# unmapped), 901 (metastasis with a malignancy) and 902 (I50.9 mapped below heart failure). Same cases as tests/test_comorbidity.py.
+cm_hierarchy_db <- function(env = parent.frame()) {
+  roots <- utils::read.csv(cm_code_path("charlson") |> sub(pattern = "_codes.csv", replacement = "_codes_hierarchy.csv"))
+  con <- DBI::dbConnect(duckdb::duckdb())
+  withr::defer(DBI::dbDisconnect(con, shutdown = TRUE), envir = env)
+  below <- 9000000 + seq_len(nrow(roots))
+  at <- function(code) below[match(code, roots$code)]
+  DBI::dbWriteTable(con, "concept_ancestor", data.frame(ancestor_concept_id = roots$code, descendant_concept_id = below))
+  DBI::dbWriteTable(con, "condition_occurrence", data.frame(
+    person_id = c(seq_len(nrow(roots)), 900, 901, 901, 902), condition_concept_id = c(below, 0, at(36769180), at(443392), at(316139)),
+    condition_start_date = as.Date("2021-05-01"), condition_source_value = c(rep("local", nrow(roots)), "I50.9", NA, NA, "I50.9")))
+  DBI::dbExecute(con, "CREATE TABLE cohort AS SELECT DISTINCT person_id AS subject_id, DATE '2021-06-01' AS cohort_start_date FROM condition_occurrence")
+  list(con = con, roots = roots)
+}
+
+test_that("the Charlson hierarchy table flags each category from the vocabulary alone", {
+  db <- cm_hierarchy_db()
+  df <- extract_charlson_index(db$con, code_table = "hierarchy")
+  expect_identical(names(df), cm_names("charlson"))
+  expect_identical(unique(db$roots$domain), CCI_ORDER)
+  for (i in seq_len(nrow(db$roots))) {
+    row <- df[df$subject_id == i, ]
+    expect_identical(cm_cols("charlson")[unlist(row[cm_cols("charlson")]) == 1L], db$roots$column[i])
+    expect_equal(row$charlson_index, WEIGHTS$charlson[[db$roots$domain[i]]])
+  }
+  expect_equal(df$charlson_index[df$subject_id == 900], 0)  # an unmapped record has no place in the hierarchy
+  expect_equal(df$charlson_index[df$subject_id == 901], 6)  # metastasis replaces the malignancy
+  raw <- extract_charlson_index(db$con, code_table = "hierarchy", hierarchy_adjusted = FALSE)
+  expect_equal(raw$charlson_index[raw$subject_id == 901], 8)
+})
+
+test_that("compare_charlson_definitions counts each side", {
+  db <- cm_hierarchy_db()
+  out <- compare_charlson_definitions(db$con, min_cell = 1)
+  expect_identical(out$category, c(CCI_ORDER, "charlson_index"))
+  n <- nrow(db$roots) + 3
+  row <- function(d, k) unname(unlist(d[d$category == k, -1]))
+  expect_equal(row(out, "chf"), c(2, 2, 1, 1, 1, (n - 2) / n))
+  expect_equal(row(out, "mets"), c(0, 3, 0, 0, 3, (n - 3) / n))
+  expect_equal(row(out, "charlson_index"), c(2, n - 1, 1, 1, n - 2, 1 / n))
+  curated <- compare_charlson_definitions(db$con, source_and_standard = TRUE, min_cell = 1)
+  expect_equal(curated$n_both[curated$category == "chf"], 2)
+  # small counts are hidden by default, and with them every number that would give them back
+  hidden <- compare_charlson_definitions(db$con)
+  expect_true(all(is.na(row(hidden, "chf"))))
+  expect_equal(row(hidden, "charlson_index"), c(NA, n - 1, NA, NA, NA, NA))
+  some <- compare_charlson_definitions(db$con, min_cell = 3)
+  expect_equal(row(some, "mets"), c(0, 3, 0, 0, 3, (n - 3) / n))
+  expect_error(compare_charlson_definitions(db$con, min_cell = 0), "min_cell")
+})
+
+test_that("the Charlson hierarchy table needs a vocabulary and valid arguments", {
+  con <- cm_hierarchy_db()$con
+  expect_error(extract_charlson_index(con, code_table = "hierarchy", source_and_standard = FALSE), "would match nothing")
+  expect_error(extract_charlson_index(con, code_table = "romano"), "code_table must be one of")
+  DBI::dbExecute(con, "DELETE FROM concept_ancestor")
+  expect_error(extract_charlson_index(con, code_table = "hierarchy"), "needs the vocabulary")
+})

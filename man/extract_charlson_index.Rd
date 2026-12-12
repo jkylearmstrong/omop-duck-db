@@ -16,7 +16,8 @@ extract_charlson_index(
   exclude_index_diagnoses = TRUE,
   fallback_on_unmapped = FALSE,
   return_mapping_fidelity = FALSE,
-  end_inclusive = FALSE
+  end_inclusive = FALSE,
+  code_table = "quan"
 )
 }
 \arguments{
@@ -59,6 +60,14 @@ discharge-anchored window (the legacy study's 730 days up to discharge, index st
 
 \item{end_inclusive}{Logical (default \code{FALSE}): also count diagnoses dated ON the index date, window
 \verb{[index - lookback_days, index]}. Needed to match a pipeline that uses \code{condition_start_date <= discharge_date}.}
+
+\item{code_table}{How the 17 categories are defined. \code{"quan"} (default) is the Quan et al. (2005) ICD code list plus a curated
+set of SNOMED ancestors (\code{charlson_codes.csv}). \code{"hierarchy"} (\code{charlson_codes_hierarchy.csv}) has no code lists: each
+category is one or a few vocabulary concepts and everything below them in \code{concept_ancestor}, the definition of OHDSI
+FeatureExtraction's Charlson index ("Romano adaptation") with the current concept for metastasis added. It reads
+\code{condition_concept_id} only, so unmapped records (concept 0) do not count, and it is an error without a vocabulary.
+The two are different definitions and do not give the same index, so name the one you used and do not mix them in one model or
+table. \code{\link[=compare_charlson_definitions]{compare_charlson_definitions()}} shows how they differ on your data. Same as Python \code{code_table}.}
 }
 \value{
 A \code{data.frame} with the columns, in order: \code{person_col}, \code{index_date_col}, the 17 \verb{cci_<category>} flags
@@ -91,7 +100,7 @@ objects behind.
 \code{dm_uncomp} and \code{mets} supersedes \code{malignancy} in the index and in the condition count; the 0/1 category columns
 always stay the raw flags.
 
-Metastatic solid tumour has no standard-concept side and is detected from ICD source values only. Non-melanoma skin
+With \code{code_table = "quan"}, metastatic solid tumour has no standard-concept side and is detected from ICD source values only. Non-melanoma skin
 cancer cannot be excluded on the standard side. ICD-9-CM prefixes beginning with \code{V} can collide with ICD-10-CM
 transport-accident codes. All three caveats are described in \code{PROVENANCE.md}.
 }
@@ -107,5 +116,5 @@ extract_charlson_index(con, source_and_standard = FALSE)[
 DBI::dbDisconnect(con, shutdown = TRUE)
 }
 \seealso{
-\code{\link[=extract_elixhauser_comorbidities]{extract_elixhauser_comorbidities()}}
+\code{\link[=extract_elixhauser_comorbidities]{extract_elixhauser_comorbidities()}}, \code{\link[=compare_charlson_definitions]{compare_charlson_definitions()}}
 }

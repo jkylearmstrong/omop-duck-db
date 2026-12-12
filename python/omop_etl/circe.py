@@ -26,7 +26,7 @@ DOMAIN_TABLE_MAP = {
         "table": "drug_exposure",
         "concept_col": "drug_concept_id",
         "date_col": "drug_exposure_start_date",
-        "end_date_col": "COALESCE(drug_exposure_end_date, drug_exposure_start_date + INTERVAL '1' DAY)",
+        "end_date_col": "COALESCE(drug_exposure_end_date, drug_exposure_start_date + INTERVAL (days_supply) DAY, drug_exposure_start_date + INTERVAL '1' DAY)",
     },
     "ProcedureOccurrence": {
         "table": "procedure_occurrence",
@@ -339,6 +339,20 @@ def _compile_group(expr: dict, cdm_schema: str) -> str | None:
     return f"(\n                {join_op.join(clauses)}\n            )"
 
 
+def _censoring_supported(data: dict) -> bool:
+    """Whether every censoring criterion can be evaluated (an event of this kind ends the cohort period)."""
+    try:
+        for crit in data.get("CensoringCriteria") or []:
+            for key, item in crit.items():
+                if key not in DOMAIN_TABLE_MAP:
+                    return False
+                _check_criteria_supported(item, f"censoring criterion {key}", primary=True)
+        _event_selects(data.get("CensoringCriteria") or [], "main")
+    except NotImplementedError:
+        return False
+    return True
+
+
 def _check_definition_supported(data: dict) -> None:
     """Raises for constructs that change WHO is in the cohort and that this compiler does not evaluate (silently dropping
     them gave larger cohorts than ATLAS); warns for constructs that only change the end dates."""
@@ -357,11 +371,16 @@ def _check_definition_supported(data: dict) -> None:
         for key, item in crit.items():
             if key in DOMAIN_TABLE_MAP and isinstance(item, dict):
                 _check_criteria_supported(item, f"primary criterion {key}", primary=True)
+    window = data.get("CensorWindow") or {}
+    if window.get("StartDate") or window.get("EndDate"):
+        raise NotImplementedError("CensorWindow is not supported by the native compiler.")
     notes = []
     strat = data.get("EndStrategy") or {}
-    if strat and "DateOffset" not in strat:
+    if "CustomEra" in strat and strat["CustomEra"].get("DrugCodesetId") is None:
+        raise ValueError("EndStrategy CustomEra needs a DrugCodesetId.")
+    if strat and not {"DateOffset", "CustomEra"} & set(strat):
         notes.append("EndStrategy " + "/".join(strat))
-    if not _empty(data.get("CensoringCriteria")):
+    if not _empty(data.get("CensoringCriteria")) and not _censoring_supported(data):
         notes.append("CensoringCriteria")
     if (data.get("ExpressionLimit") or {}).get("Type", "All") not in ("All", "First"):
         notes.append("ExpressionLimit Last")
@@ -382,6 +401,69 @@ def _is_file(x: str | Path) -> bool:
         return False
 
 
+def _event_selects(criteria_list: list, cdm_schema: str) -> list[str]:
+    """One SELECT (subject_id, event_start_date, event_end_date, criteria_type) per criterion: entry events and censoring events."""
+    selects: list[str] = []
+    for crit in criteria_list:
+        for domain_key, domain_cfg in DOMAIN_TABLE_MAP.items():
+            if domain_key in crit:
+                c_item = crit[domain_key]
+                codeset_id = c_item.get("CodesetId", None)
+                tbl = domain_cfg["table"]
+                c_col = domain_cfg["concept_col"]
+                d_col = domain_cfg["date_col"]
+                end_col = domain_cfg["end_date_col"]
+                pk = _DOMAIN_EXTRA[domain_key][0]
+                event_id = f"e.{pk}" if pk else "e.person_id"          # breaks ties on the date, as in CirceR
+
+                cs_join = (
+                    f"JOIN _cs_resolved cs ON e.{c_col} = cs.concept_id AND cs.codeset_id = {int(codeset_id)}"
+                    if codeset_id is not None
+                    else ""
+                )
+
+                # DateAdjustment moves the event's start / end onto its start or end date plus an offset (ATLAS: an index on discharge)
+                adj = c_item.get("DateAdjustment") or {}
+                src = {"START_DATE": f"CAST(e.{d_col} AS DATE)", "END_DATE": f"CAST({end_col} AS DATE)"}
+                start_expr, end_expr_ev = src["START_DATE"], src["END_DATE"]
+                if not _empty(adj):
+                    start_expr = (f"CAST({src[str(adj.get('StartWith', 'START_DATE')).upper()]} + "
+                                  f"INTERVAL '{int(adj.get('StartOffset', 0))}' DAY AS DATE)")
+                    end_expr_ev = (f"CAST({src[str(adj.get('EndWith', 'END_DATE')).upper()]} + "
+                                   f"INTERVAL '{int(adj.get('EndOffset', 0))}' DAY AS DATE)")
+                # (an event whose adjusted end is before its adjusted start is dropped, as in CirceR)
+                # a measurement entry event can carry a value filter (e.g. HbA1c >= 6.5); Age is the year of the (adjusted)
+                # start date minus the year of birth, as in ATLAS
+                filters = _attr_conditions(domain_key, c_item)
+                if not _empty(adj):
+                    filters.append(f"{end_expr_ev} >= {start_expr}")
+                person_join = ""
+                if not _empty(c_item.get("Age")):
+                    person_join = f"JOIN {cdm_schema}.person per ON per.person_id = e.person_id"
+                    filters.append(_compile_numeric_filter(f"(year({start_expr}) - per.year_of_birth)", c_item["Age"]))
+                value_where = f"WHERE {' AND '.join(filters)}" if filters else ""
+                # CorrelatedCriteria qualify the entry event itself, before the primary limit, so the limit picks the earliest event that qualifies
+                corr_sql = _compile_group(c_item["CorrelatedCriteria"], cdm_schema) if not _empty(c_item.get("CorrelatedCriteria")) else None
+                corr_where = f"WHERE {corr_sql}" if corr_sql else ""
+                selects.append(f"""
+                SELECT p.subject_id, p.event_id, p.event_start_date, p.event_end_date, p.criteria_type
+                FROM (
+                    SELECT
+                        e.person_id AS subject_id,
+                        {event_id} AS event_id,
+                        {start_expr} AS event_start_date,
+                        {end_expr_ev} AS event_end_date,
+                        '{domain_key}' AS criteria_type
+                    FROM {_event_relation(domain_key, domain_cfg, c_item, cdm_schema)} e
+                    {cs_join}
+                    {person_join}
+                    {value_where}
+                ) p
+                {corr_where}
+                """)
+    return selects
+
+
 def compile_circe_to_duckdb(
     circe_json: str | dict | Path,
     target_cohort_id: int = 1,
@@ -392,10 +474,10 @@ def compile_circe_to_duckdb(
 
     A SUBSET of Circe is evaluated, in the ATLAS order: entry events of the Condition, Drug, Procedure, Visit, Measurement,
     Observation and Device domains (concept sets with descendants and exclusions, ``ValueAsNumber``), the observation
-    window, the primary limit, inclusion rules (windows, occurrence counts, age and gender), ``DateOffset`` or default end,
-    era collapse and ``ExpressionLimit``. Constructs that would change who is in the cohort (``AdditionalCriteria``,
+    window, the primary limit, inclusion rules (windows, occurrence counts, age and gender), ``ExpressionLimit``, the end
+    (``DateOffset``, ``CustomEra``, censoring events or the end of the observation period) and the era collapse. Constructs that would change who is in the cohort (``AdditionalCriteria``,
     ``includeMapped``, nested groups, unevaluated criterion attributes, unknown operators) raise ``NotImplementedError``;
-    ``CustomEra`` and censoring criteria only change end dates and warn. For other definitions use CirceR + CohortGenerator.
+    a censoring criterion that cannot be evaluated only changes end dates and warns. For other definitions use CirceR + CohortGenerator.
 
     Args:
         circe_json: CIRCE JSON string, dictionary, or Path to JSON file.
@@ -438,7 +520,7 @@ def compile_circe_to_duckdb(
             sel = f"SELECT {cid} AS concept_id"
             if item.get("includeDescendants", False):
                 sel += (f" UNION SELECT descendant_concept_id FROM {cdm_schema}.concept_ancestor "
-                        f"WHERE ancestor_concept_id = {cid}")
+                        f"WHERE ancestor_concept_id = {cid} AND descendant_concept_id NOT IN (SELECT concept_id FROM _cs_retired)")
             (excluded if item.get("isExcluded", False) else included).append(sel)
         if not included:
             continue
@@ -457,64 +539,14 @@ def compile_circe_to_duckdb(
     prior_days = int(obs_window.get("PriorDays", 0))
     post_days = int(obs_window.get("PostDays", 0))
 
-    primary_selects = []
-    for idx, crit in enumerate(criteria_list):
-        for domain_key, domain_cfg in DOMAIN_TABLE_MAP.items():
-            if domain_key in crit:
-                c_item = crit[domain_key]
-                codeset_id = c_item.get("CodesetId", None)
-                tbl = domain_cfg["table"]
-                c_col = domain_cfg["concept_col"]
-                d_col = domain_cfg["date_col"]
-                end_col = domain_cfg["end_date_col"]
-
-                cs_join = (
-                    f"JOIN _cs_resolved cs ON e.{c_col} = cs.concept_id AND cs.codeset_id = {int(codeset_id)}"
-                    if codeset_id is not None
-                    else ""
-                )
-
-                # DateAdjustment moves the event's start / end onto its start or end date plus an offset (ATLAS: an index on discharge)
-                adj = c_item.get("DateAdjustment") or {}
-                src = {"START_DATE": f"CAST(e.{d_col} AS DATE)", "END_DATE": f"CAST({end_col} AS DATE)"}
-                start_expr, end_expr_ev = src["START_DATE"], src["END_DATE"]
-                if not _empty(adj):
-                    start_expr = (f"CAST({src[str(adj.get('StartWith', 'START_DATE')).upper()]} + "
-                                  f"INTERVAL '{int(adj.get('StartOffset', 0))}' DAY AS DATE)")
-                    end_expr_ev = (f"CAST({src[str(adj.get('EndWith', 'END_DATE')).upper()]} + "
-                                   f"INTERVAL '{int(adj.get('EndOffset', 0))}' DAY AS DATE)")
-                # a measurement entry event can carry a value filter (e.g. HbA1c >= 6.5); Age is the year of the (adjusted)
-                # start date minus the year of birth, as in ATLAS
-                filters = _attr_conditions(domain_key, c_item)
-                person_join = ""
-                if not _empty(c_item.get("Age")):
-                    person_join = f"JOIN {cdm_schema}.person per ON per.person_id = e.person_id"
-                    filters.append(_compile_numeric_filter(f"(year({start_expr}) - per.year_of_birth)", c_item["Age"]))
-                value_where = f"WHERE {' AND '.join(filters)}" if filters else ""
-                # CorrelatedCriteria qualify the entry event itself, before the primary limit, so the limit picks the earliest event that qualifies
-                corr_sql = _compile_group(c_item["CorrelatedCriteria"], cdm_schema) if not _empty(c_item.get("CorrelatedCriteria")) else None
-                corr_where = f"WHERE {corr_sql}" if corr_sql else ""
-                primary_selects.append(f"""
-                SELECT p.subject_id, p.event_start_date, p.event_end_date, p.criteria_type
-                FROM (
-                    SELECT
-                        e.person_id AS subject_id,
-                        {start_expr} AS event_start_date,
-                        {end_expr_ev} AS event_end_date,
-                        '{domain_key}' AS criteria_type
-                    FROM {_event_relation(domain_key, domain_cfg, c_item, cdm_schema)} e
-                    {cs_join}
-                    {person_join}
-                    {value_where}
-                ) p
-                {corr_where}
-                """)
+    primary_selects = _event_selects(criteria_list, cdm_schema)
 
     if not primary_selects:
         # Default fallback to all observation periods or visits if no specific domain matched
         primary_selects.append(f"""
         SELECT 
             person_id AS subject_id,
+            visit_occurrence_id AS event_id,
             visit_start_date AS event_start_date,
             visit_end_date AS event_end_date,
             'VisitOccurrence' AS criteria_type
@@ -536,7 +568,7 @@ def compile_circe_to_duckdb(
     limit_rule = primary_criteria.get("PrimaryCriteriaLimit", {}).get("Type", "All")
     order_clause = ""
     if limit_rule.lower() == "first":
-        order_clause = "QUALIFY ROW_NUMBER() OVER (PARTITION BY p.subject_id ORDER BY p.event_start_date ASC) = 1"
+        order_clause = "QUALIFY ROW_NUMBER() OVER (PARTITION BY p.subject_id ORDER BY p.event_start_date, p.event_id) = 1"
 
     # 5. Parse InclusionRules
     inclusion_rules = data.get("InclusionRules", [])
@@ -554,23 +586,78 @@ def compile_circe_to_duckdb(
     inc_filter = ""
     if rule_clauses:
         inc_filter = "WHERE " + " AND\n          ".join(rule_clauses)
-    # ATLAS order: observation window, then the primary-criteria limit, then the inclusion rules, then the end strategy, the
-    # era collapse and the expression limit (QualifiedLimit is a legacy field that CirceR does not apply)
+    # ATLAS order: observation window, then the primary-criteria limit, then the inclusion rules, then the expression limit
+    # (one entry event per person), the end dates and the era collapse (QualifiedLimit is a legacy field that CirceR does not apply)
     expression_first = (data.get("ExpressionLimit") or {}).get("Type", "All") == "First"
     era_pad = int((data.get("CollapseSettings") or {}).get("EraPad", 0) or 0)
 
-    # EndStrategy DateOffset: the end is the start (or end) date of the entry event plus the offset
-    offset = (data.get("EndStrategy") or {}).get("DateOffset")
-    end_expr = "event_end_date"                                      # CustomEra and other strategies: not applied (warned)
+    # The end of an entry event is the earliest of: the end of its observation period, the EndStrategy date and the first censoring
+    # event. A date before the entry (or a missing one) does not count, as in CirceR.
+    strategy = data.get("EndStrategy") or {}
+    offset, custom = strategy.get("DateOffset"), strategy.get("CustomEra")
+    ends, end_ctes, end_joins = [], "", ""
     if offset:
         base = "event_start_date" if str(offset.get("DateField", "StartDate")).lower() == "startdate" else "event_end_date"
-        end_expr = f"LEAST(CAST({base} + INTERVAL '{int(offset.get('Offset', 0))}' DAY AS DATE), op_end)"
-    elif not (data.get("EndStrategy") or {}):
-        end_expr = "op_end"                                          # ATLAS default: the end of the observation period
+        ends.append(f"CAST(q.{base} + INTERVAL '{int(offset.get('Offset', 0))}' DAY AS DATE)")
+    elif custom:
+        # CustomEra: exposures to the concept set (standard or source concept) at most GapDays apart are one era; the entry event ends
+        # with the era it falls in, plus Offset days
+        days, gap = int(custom.get("Offset") or 0), int(custom.get("GapDays") or 0)
+        supply = custom.get("DaysSupplyOverride")
+        exposure_end = (f"drug_exposure_start_date + INTERVAL '{int(supply)}' DAY" if supply is not None
+                        else DOMAIN_TABLE_MAP["DrugExposure"]["end_date_col"])
+        codes = f"(SELECT concept_id FROM _cs_resolved WHERE codeset_id = {int(custom['DrugCodesetId'])})"
+        end_ctes += f"""
+    _custom_exposures AS (
+        SELECT person_id, CAST(drug_exposure_start_date AS DATE) AS s, CAST({exposure_end} AS DATE) + {days + gap} AS e
+        FROM {cdm_schema}.drug_exposure
+        WHERE (drug_concept_id IN {codes} OR drug_source_concept_id IN {codes})
+          AND person_id IN (SELECT subject_id FROM _entries)
+    ),
+    _custom_flagged AS (
+        SELECT *, CASE WHEN MAX(e) OVER (PARTITION BY person_id ORDER BY s, e ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) >= s
+                       THEN 0 ELSE 1 END AS new_era
+        FROM _custom_exposures
+    ),
+    _custom_eras AS (
+        SELECT person_id, MIN(s) AS era_start, MAX(e) - {gap} AS era_end
+        FROM (SELECT *, SUM(new_era) OVER (PARTITION BY person_id ORDER BY s, e) AS era FROM _custom_flagged)
+        GROUP BY person_id, era
+    ),"""
+        end_joins += """
+        LEFT JOIN _custom_eras ce ON ce.person_id = q.subject_id AND q.event_start_date BETWEEN ce.era_start AND ce.era_end"""
+        ends.append("ce.era_end")
+    elif strategy:
+        ends.append("q.event_end_date")                              # an unknown strategy is not applied (warned)
+    if not _empty(data.get("CensoringCriteria")) and _censoring_supported(data):
+        end_ctes += f"""
+    _censor_events AS (
+        {" UNION ALL ".join(_event_selects(data["CensoringCriteria"], cdm_schema))}
+    ),
+    _censored AS (
+        SELECT q.subject_id, q.event_start_date, MIN(c.event_start_date) AS censor_date
+        FROM _entries q JOIN _censor_events c ON c.subject_id = q.subject_id AND c.event_start_date >= q.event_start_date
+        GROUP BY ALL
+    ),"""
+        end_joins += """
+        LEFT JOIN _censored cn ON cn.subject_id = q.subject_id AND cn.event_start_date = q.event_start_date"""
+        ends.append("cn.censor_date")
+    if offset:
+        # only here the observation period is no fallback: an entry with neither a valid end nor a censoring event is dropped
+        x, censor = ends[0], ends[1] if len(ends) > 1 else "NULL"
+        end_expr = (f"CASE WHEN {x} >= q.event_start_date THEN LEAST({x}, q.op_end, COALESCE({censor}, q.op_end)) "
+                    f"WHEN {censor} <= q.op_end THEN {censor} END")
+    elif ends:
+        end_expr = "LEAST(q.op_end, " + ", ".join(f"CASE WHEN {e} >= q.event_start_date THEN {e} ELSE q.op_end END" for e in ends) + ")"
+    else:
+        end_expr = "q.op_end"                                        # ATLAS default: the end of the observation period
 
     # Assemble complete SQL
     sql = f"""
-    WITH _cs_resolved AS (
+    WITH _cs_retired AS (  -- as in ATLAS, a retired concept counts only when the concept set names it
+        SELECT concept_id FROM {cdm_schema}.concept WHERE COALESCE(invalid_reason, '') <> ''
+    ),
+    _cs_resolved AS (
         {cs_sql}
     ),
     _primary_events_raw AS (
@@ -579,6 +666,7 @@ def compile_circe_to_duckdb(
     _primary_limited AS (
         SELECT 
             p.subject_id,
+            p.event_id,
             p.event_start_date,
             p.event_end_date,
             op.observation_period_end_date AS op_end
@@ -589,21 +677,27 @@ def compile_circe_to_duckdb(
     _primary_qualified AS (
         SELECT 
             p.subject_id,
+            p.event_id,
             p.event_start_date,
             p.event_end_date,
             p.op_end
         FROM _primary_limited p
         {inc_filter}
     ),
+    _entries AS (  -- ExpressionLimit
+        SELECT * FROM _primary_qualified
+        {"QUALIFY ROW_NUMBER() OVER (PARTITION BY subject_id ORDER BY event_start_date, event_id) = 1" if expression_first else ""}
+    ),{end_ctes}
     _events_ended AS (
-        SELECT subject_id, event_start_date AS s, {end_expr} AS e FROM _primary_qualified
+        SELECT q.subject_id, q.event_start_date AS s, {end_expr} AS e
+        FROM _entries q{end_joins}
     ),
     _era_flagged AS (
         SELECT subject_id, s, e,
                CASE WHEN MAX(e) OVER (PARTITION BY subject_id ORDER BY s, e ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) IS NULL
                       OR s > MAX(e) OVER (PARTITION BY subject_id ORDER BY s, e ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) + INTERVAL '{era_pad}' DAY
                     THEN 1 ELSE 0 END AS new_era
-        FROM _events_ended
+        FROM _events_ended WHERE e IS NOT NULL
     ),
     _eras AS (
         SELECT subject_id, MIN(s) AS cohort_start_date, MAX(e) AS cohort_end_date
@@ -616,7 +710,6 @@ def compile_circe_to_duckdb(
         cohort_start_date,
         cohort_end_date
     FROM _eras
-    {"QUALIFY ROW_NUMBER() OVER (PARTITION BY subject_id ORDER BY cohort_start_date) = 1" if expression_first else ""}
     ORDER BY subject_id, cohort_start_date;
     """
     if stage is not None:

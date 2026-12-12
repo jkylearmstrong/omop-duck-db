@@ -6,6 +6,7 @@ import duckdb
 import pandas as pd
 import pytest
 
+from omop_etl.data_gaps import DataGapWarning
 from omop_etl.lakehouse import (
     omop_connect_lakehouse,
 )
@@ -55,4 +56,38 @@ def test_lakehouse_connect_local(mock_lakehouse_dir):
     # Check bare alias person
     df_bare = con.execute("SELECT count(*) FROM person").fetchone()[0]
     assert df_bare == 4
+    con.close()
+
+
+def test_lakehouse_names_what_it_cannot_read(mock_lakehouse_dir):
+    with pytest.warns(DataGapWarning, match="observation_period, visit_occurrence"):
+        omop_connect_lakehouse(mock_lakehouse_dir, format="parquet").close()
+    with pytest.raises(FileNotFoundError, match="measurement"):
+        omop_connect_lakehouse(mock_lakehouse_dir, format="parquet", tables=["person", "measurement"])
+    with pytest.raises(FileNotFoundError):
+        omop_connect_lakehouse(mock_lakehouse_dir / "elsewhere")
+
+
+def test_lakehouse_never_reads_a_delta_table_as_plain_parquet(mock_lakehouse_dir, monkeypatch):
+    """The files of a Delta table include rows it has deleted: without the extension that is an error, not a fallback."""
+    (mock_lakehouse_dir / "person" / "_delta_log").mkdir()
+
+    def offline(con, name):
+        raise duckdb.IOException("no network")
+
+    monkeypatch.setattr("omop_etl.lakehouse._load_extension", offline)
+    with pytest.raises(RuntimeError, match="extension could not be loaded"):
+        omop_connect_lakehouse(mock_lakehouse_dir, format="delta", tables=["person"])
+
+
+def test_lakehouse_s3_options_are_checked(mock_lakehouse_dir):
+    with pytest.raises(ValueError, match="Unknown S3 option 'acces_key'"):
+        omop_connect_lakehouse(mock_lakehouse_dir, tables=["person"], s3_options={"acces_key": "x"})
+
+
+def test_lakehouse_reads_one_file_per_table(tmp_path):
+    with duckdb.connect() as con:
+        con.execute(f"COPY (SELECT 7 AS person_id) TO '{(tmp_path / 'person.parquet').as_posix()}' (FORMAT PARQUET)")
+    con = omop_connect_lakehouse(tmp_path, tables=["person"])
+    assert con.execute("SELECT person_id FROM person").fetchall() == [(7,)]
     con.close()

@@ -390,7 +390,7 @@ extract_clinical_sequence_tokens <- function(con,
      GROUP BY row_idx, vid, vdate, domain, concept_id
      ORDER BY row_idx, vdate, vid, domain, concept_id"
   )
-  events <- tryCatch(DBI::dbGetQuery(con, sql), error = function(e) data.frame())
+  events <- DBI::dbGetQuery(con, sql)
   triples <- if (nrow(events) > 0) {
     unique(events[, c("row_idx", "domain", "concept_id")])
   } else {

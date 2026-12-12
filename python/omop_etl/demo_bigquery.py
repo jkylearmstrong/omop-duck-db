@@ -32,7 +32,7 @@ __all__ = ["DEFAULT_DATASET", "DISCLAIMER", "UTILIZATION_NOTE", "CLINICAL_TELEME
 DEFAULT_DATASET = "bigquery-public-data.cms_synthetic_patient_data_omop"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PACKAGE_DIR = Path(__file__).resolve().parent
-REQUIRED_TABLES = ("person", "observation_period", "concept_ancestor")
+REQUIRED_TABLES = ("person", "observation_period", "concept", "concept_ancestor")
 ENTRY_TABLES = ("condition_occurrence", "drug_exposure")
 #: tables the demo can do without (the public SynPUF copy has neither). A missing one is replaced by an EMPTY table of the
 #: same shape in the scratch dataset (``stub_<table>``), so the cohort still runs; features that need it read nothing
@@ -130,7 +130,7 @@ def compile_cohort_bigquery(circe_json: str | Path | dict, cdm: str, scratch: st
     """Compile a Circe definition to one GoogleSQL ``CREATE OR REPLACE TABLE ... AS`` statement.
 
     ``cdm`` / ``scratch`` / ``vocabulary`` are ``project.dataset`` strings; ``vocabulary`` (default ``cdm``) is where
-    ``concept_ancestor`` lives. Raises ``NotImplementedError`` for constructs the native compiler does not evaluate.
+    ``concept`` and ``concept_ancestor`` live. Raises ``NotImplementedError`` for constructs the native compiler does not evaluate.
     """
     import sqlglot
 
@@ -140,7 +140,7 @@ def compile_cohort_bigquery(circe_json: str | Path | dict, cdm: str, scratch: st
     source = compile_circe_to_duckdb(circe_json, target_cohort_id=cohort_id, cdm_schema="cdm_ph")
     tree = _bigquery_ast_fixes(sqlglot.parse_one(source, read="duckdb"))
     sql = tree.sql(dialect="bigquery")
-    sql = re.sub(r"\bcdm_ph\.concept_ancestor\b", f"`{vocab_q}.concept_ancestor`", sql)
+    sql = re.sub(r"\bcdm_ph\.(concept|concept_ancestor)\b", lambda m: f"`{vocab_q}.{m.group(1)}`", sql)
     sql = re.sub(r"\bcdm_ph\.(\w+)", lambda m: f"`{cdm_q}.{m.group(1)}`", sql)
     return f"CREATE OR REPLACE TABLE `{scratch_q}.{cohort_table}` AS\n{sql}"
 
@@ -298,10 +298,10 @@ def run_demo(billing_project: str, output_dir: str | Path = "bigquery_demo_out",
     present = set(_timed(timings, "preflight", lambda: runner.fetch(
         f"SELECT table_name FROM `{src_project}.{src_ds}.INFORMATION_SCHEMA.TABLES`")["table_name"]))
     missing = [t for t in REQUIRED_TABLES + ENTRY_TABLES
-               if t not in present and not (t == "concept_ancestor" and vocabulary_dataset)]
+               if t not in present and not (t in ("concept", "concept_ancestor") and vocabulary_dataset)]
     if missing:
         raise RuntimeError(f"{dataset} is missing {', '.join(missing)} (found: {sorted(present)}); pass "
-                           "vocabulary_dataset= if concept_ancestor lives elsewhere, or point dataset= at an OMOP CDM "
+                           "vocabulary_dataset= if concept and concept_ancestor live elsewhere, or point dataset= at an OMOP CDM "
                            "with these tables (the definition reads condition_occurrence, drug_exposure)")
     stubs = [t for t in OPTIONAL_TABLES if t not in present]
     if stubs:
@@ -334,7 +334,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--output-dir", default="bigquery_demo_out")
     ap.add_argument("--dataset", default=None, help=f"default {DEFAULT_DATASET}")
     ap.add_argument("--scratch-dataset", default=None, help="project.dataset you can write to (default <billing>.omop_duckdb_demo)")
-    ap.add_argument("--vocabulary-dataset", default=None, help="project.dataset holding concept_ancestor, if not in --dataset")
+    ap.add_argument("--vocabulary-dataset", default=None, help="project.dataset holding concept and concept_ancestor, if not in --dataset")
     ap.add_argument("--cohort-json", default=None)
     ap.add_argument("--dry-run", action="store_true", help="compile and write the SQL only; no BigQuery call")
     a = ap.parse_args(argv)

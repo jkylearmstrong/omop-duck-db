@@ -5,3 +5,9 @@ coverage:
     patch:
       default:
         informational: true
+# The R and the Python job upload separately: judging after the first one compares half of the code with all of it.
+codecov:
+  notify:
+    after_n_builds: 2
+comment:
+  after_n_builds: 2

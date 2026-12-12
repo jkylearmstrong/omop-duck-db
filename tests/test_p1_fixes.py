@@ -11,7 +11,7 @@ from omop_etl.omcp_server import OmcpSecurityError, OmcpToolkit, validate_omcp_s
 from omop_etl.site_drift import audit_site_missingness_and_prevalence
 
 
-def test_omcp_blocks_select_star_file_from_and_one_row_per_person(tmp_path):
+def test_omcp_blocks_select_star_and_file_from(tmp_path):
     with pytest.raises(OmcpSecurityError, match="SELECT \\*"):
         validate_omcp_sql("SELECT * FROM person")
     with pytest.raises(OmcpSecurityError, match="file-reading"):
@@ -24,8 +24,8 @@ def test_omcp_blocks_select_star_file_from_and_one_row_per_person(tmp_path):
     con.close()
 
     tk = OmcpToolkit(db_path, min_cell_count=5)
-    with pytest.raises(OmcpSecurityError, match="one row per person"):
-        tk.safe_aggregate_query("SELECT person_id, COUNT(*) AS n_patients FROM person GROUP BY person_id ORDER BY person_id")
+    per_person = tk.safe_aggregate_query("SELECT person_id, AVG(gender_concept_id) AS g FROM person GROUP BY person_id ORDER BY person_id")
+    assert per_person == [{"person_id": 1, "g": 8507.0}, {"person_id": 2, "g": 8507.0}, {"person_id": 3, "g": 8532.0}]
     rows = tk.safe_aggregate_query("SELECT gender_concept_id, COUNT(DISTINCT person_id) AS n_patients FROM person GROUP BY 1 ORDER BY 1")
     assert rows == [{"gender_concept_id": 8507, "n_patients": "<5"}, {"gender_concept_id": 8532, "n_patients": "<5"}]
 

@@ -284,6 +284,25 @@ earlier pass of this table had kept, because it admits coronary, carotid and
 cerebral atherosclerosis (see the pvd note). Relative to Quan
 Table 1 the draft's ICD lists also lacked ICD-10 N03.2-N03.7 and N05.2-N05.7
 and ICD-9-CM 710.2, 710.3, 583.3, 583.5 and 572.5-572.7.
+## Charlson index from the vocabulary (`charlson_codes_hierarchy.csv`)
+
+Used by `extract_charlson_index(code_table = "hierarchy")`. No code lists: each category is the set of concepts at or below the
+listed concepts in `concept_ancestor`, matched on `condition_concept_id`.
+
+- **Source.** The ancestor concepts and weights are those of OHDSI FeatureExtraction's "Charlson index - Romano adaptation"
+  (`inst/sql/sql_server/CharlsonIndex.sql`, unchanged since January 2021; Apache-2.0). `note` holds the concept names.
+- **One addition, metastatic cancer.** FeatureExtraction uses `432851` (Metastatic malignant neoplasm). In vocabulary
+  `v5.0 29-AUG-26` it is no longer standard, has no rows in `concept_ancestor` and maps to `36769180` (Metastasis, Cancer
+  Modifier), which is above the concepts that ICD-10-CM C77-C79 map to. Both are listed, so the category works with older and
+  current releases. FeatureExtraction itself finds no metastatic cancer on current releases.
+- **Where metastases are stored.** `36769180` and its descendants are in the Measurement domain. This package keeps diagnoses in
+  `condition_occurrence` whatever their mapped domain, so they are found. A CDM that moved them to `measurement` would miss them.
+- **Check.** `scripts/ohdsi_parity_charlson.R` draws synthetic diagnoses below every ancestor and compares with
+  FeatureExtraction's own concept and weight tables: the same index for everyone, apart from metastatic cancer.
+- **Differences from the Quan code lists.** The categories are broader in places: all chronic respiratory disease, all
+  gastrointestinal ulcers, and asymptomatic HIV infection count. Records without a standard concept do not count.
+- The hierarchy rules above apply by default. FeatureExtraction has none: pass `hierarchy_adjusted = FALSE`, all history
+  (`lookback_days` NULL / None), `end_inclusive = TRUE` and `exclude_index_diagnoses = FALSE` to reproduce it.
 <!-- END charlson -->
 
 <!-- BEGIN elixhauser -->

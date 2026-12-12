@@ -308,7 +308,8 @@ check_cross_database_discrepancy <- function(con,
 #'   estimates. When given, the sites are checked with [check_pooling_compatibility()] before pooling (package, DuckDB,
 #'   vocabulary and CDM versions, run options); a difference is an error, and the report is kept as `$compatibility`.
 #' @param allow_mismatch Checks whose differences are accepted (recorded in the report), or `"all"`.
-#' @return An object of class `federated_meta_analysis` containing pooled estimates and statistics.
+#' @return An object of class `federated_meta_analysis` containing pooled estimates and statistics. For `effect_type` `log_or` or `log_hr` it
+#'   also holds the odds or hazard ratio: `pooled_exp_estimate`, `exp_ci_lower` and `exp_ci_upper`.
 #' @export
 federated_meta_analysis <- function(estimates = NULL,
                                     std_errors = NULL,
@@ -428,6 +429,11 @@ federated_meta_analysis <- function(estimates = NULL,
     i_squared = i_sq,
     studies = study_rows
   )
+  if (tolower(effect_type) %in% c("log_or", "log_hr")) {
+    res$pooled_exp_estimate <- exp(pooled_est)
+    res$exp_ci_lower <- exp(ci_lower)
+    res$exp_ci_upper <- exp(ci_upper)
+  }
   if (!is.null(compatibility)) res$compatibility <- compatibility
   class(res) <- c("federated_meta_analysis", "list")
   res
@@ -438,6 +444,10 @@ print.federated_meta_analysis <- function(x, ...) {
   cat(sprintf("=== Federated Meta-Analysis (%s Effects) ===\n", toupper(x$model)))
   cat(sprintf("Pooled Estimate: %.4f (SE = %.4f, 95%% CI: [%.4f, %.4f])\n",
               x$pooled_estimate, x$se, x$ci_lower, x$ci_upper))
+  if (!is.null(x$pooled_exp_estimate)) {
+    cat(sprintf("Pooled %s: %.4f (95%% CI: [%.4f, %.4f])\n", if (tolower(x$effect_type) == "log_hr") "hazard ratio" else "odds ratio",
+                x$pooled_exp_estimate, x$exp_ci_lower, x$exp_ci_upper))
+  }
   cat(sprintf("Test of Effect: Z = %.2f, p = %.4e\n", x$z_score, x$p_value))
   cat(sprintf("Heterogeneity: Q = %.2f (df = %d, p = %.4f); I2 = %.1f%%; tau2 = %.4f\n",
               x$q_statistic, x$df, x$q_p_value, x$i_squared, x$tau_squared))

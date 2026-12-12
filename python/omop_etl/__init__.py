@@ -75,6 +75,7 @@ from omop_etl.cluster import (
     cluster_submit,
 )
 from omop_etl.comorbidity import (
+    compare_charlson_definitions,
     extract_charlson_index,
     extract_elixhauser_comorbidities,
 )
@@ -532,7 +533,7 @@ __all__ = [
     "sanitize_measurements",
     # Comorbidity & Risk Score Profilers
     "extract_elixhauser_comorbidities",
-    "extract_charlson_index",
+    "extract_charlson_index", "compare_charlson_definitions",
     "calculate_bedside_scores",
     # Feature Extractors & Concept Aggregators
     "extract_patient_features",

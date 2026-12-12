@@ -137,7 +137,7 @@ what is claimed versus verified):
 | Status | Tools |
 |----|----|
 | **Compared against the official tool** (DuckDB, DatabaseConnector 8.0.0) | [CirceR](https://github.com/OHDSI/CirceR) + CohortGenerator (cohort definitions), [FeatureExtraction](https://github.com/OHDSI/FeatureExtraction) (visit counts, custom covariates), [PatientLevelPrediction](https://github.com/OHDSI/PatientLevelPrediction) (`getPlpData`, study population, `runPlp`), [DeepPatientLevelPrediction](https://github.com/OHDSI/DeepPatientLevelPrediction) (an MLP trained on `as_plp_data()` output), [CohortMethod](https://github.com/OHDSI/CohortMethod) (study population and an unadjusted odds ratio), [CohortConstructor](https://github.com/OHDSI/CohortConstructor) (concept and demographic cohorts), [DataQualityDashboard](https://github.com/OHDSI/DataQualityDashboard), Achilles, PhenotypeLibrary, CohortDiagnostics, via [HADES](https://github.com/OHDSI) DatabaseConnector; [omop-learn](https://github.com/clinicalml/omop-learn) (`DuckDBBackend` against the real classes) |
-| **Works, partly checked** | [ATLAS](https://github.com/OHDSI/Atlas) 2.x via PostgreSQL: WebAPI refuses DuckDB sources, so `scripts/atlas/atlas_parity.py` copies the DuckDB CDM into the stack's PostgreSQL, registers it in WebAPI, generates every shipped Circe cohort there and checks the rows match the package’s own DuckDB run (CI job `atlas-parity.yml`, WebAPI 2.15, synthetic fixture). FeatureExtraction's Charlson index is **not** equivalent to the package’s. |
+| **Works, partly checked** | [ATLAS](https://github.com/OHDSI/Atlas) 2.x via PostgreSQL: WebAPI refuses DuckDB sources, so `scripts/atlas/atlas_parity.py` copies the DuckDB CDM into the stack's PostgreSQL, registers it in WebAPI, generates every shipped Circe cohort there and checks the rows match the package’s own DuckDB run (CI job `atlas-parity.yml`, WebAPI 2.15, synthetic fixture). The package’s default Charlson index (Quan ICD code lists) is **not** equivalent to FeatureExtraction's. |
 | **Not covered by any check** | ATLAS 3 (UI never run), [Data2Evidence](https://github.com/OHDSI/Data2Evidence), [Phenelope](https://github.com/OHDSI/Phenelope) (needs an LLM), [OHDSI GIS / Gaia](https://github.com/OHDSI/GIS) (PostgreSQL/PostGIS). Reasons in [`vignette("ohdsi_integration")`](https://jkylearmstrong.github.io/omop-duck-db/articles/ohdsi_integration.html). |
 
 Where the package overlaps an OHDSI tool (cohort engine, DQD catalog,
@@ -194,7 +194,9 @@ official tool for anything you publish.
   runs show and what they do not. R behaviour on production-size data is
   less field-tested than Python’s.
 
-The scope of 1.0.0 (the stable API, and what is experimental or out of scope) is listed in the status and roadmap vignette.
+The stable API of 1.0.0 is every exported function except the experimental ones: the deep models, the champion and challenger
+tools, and the study-pipeline and manuscript helpers may change in any release. `tests/api/experimental.txt` lists their names, and
+the status and roadmap vignette gives the scope.
 See `NEWS.md` for changes and [`vignette("status_and_roadmap")`](https://jkylearmstrong.github.io/omop-duck-db/articles/status_and_roadmap.html) for
 architecture notes and the R/Python parity table.
 

@@ -32,10 +32,12 @@ from dataclasses import dataclass
 from typing import Any
 
 import duckdb
+import pandas as pd
 
 from omop_etl._arrow import to_arrow_table
 from omop_etl.build_omop_cdm import _resource_path
 from omop_etl._duckdb_compat import fetchone
+from omop_etl.disclosure import DEFAULT_MIN_CELL
 
 _CSV_HEADER = ["index", "domain", "column", "label", "weight", "code_system", "code", "note"]
 _ICD_SYSTEMS = ("ICD10CM", "ICD9CM")
@@ -76,6 +78,7 @@ _ELIXHAUSER = _Spec(
     hierarchy=(("dm_comp", "dm_uncomp"), ("mets", "solid_tumor"), ("htn_comp", "htn_uncomp")),
 )
 _ELIXHAUSER_TABLES = {"quan": "elixhauser_codes.csv", "ederri": "elixhauser_codes_ederri.csv"}
+_CHARLSON_TABLES = {"quan": "charlson_codes.csv", "hierarchy": "charlson_codes_hierarchy.csv"}
 _CHARLSON = _Spec(
     index="charlson",
     file="charlson_codes.csv",
@@ -132,8 +135,8 @@ def _load_code_table(spec: _Spec) -> _CodeTable:
                     raise ValueError(f"{where}: ancestor {code!r} is not an integer concept_id") from e
             else:
                 raise ValueError(f"{where}: unknown code_system {system!r}")
-    if not domains or not icd:
-        raise ValueError(f"{path} contains no domains or no ICD prefixes")
+    if not domains or not (icd or ancestors):
+        raise ValueError(f"{path} contains no domains or no codes")
     columns = [c for c, _ in domains.values()]
     if len(set(columns)) != len(columns):
         raise ValueError(f"{path}: two domains share a column name")
@@ -256,6 +259,8 @@ def _build_sql(spec, codes, *, qualified, person, index_col, person_out, index_o
     inside the window and ``flat`` one 0/1 column per domain, zero for cohort rows without a hit.
     """
     icd_values = ",\n      ".join(f"({_quote_str(d)}, {_quote_str(c)})" for d, c in codes.icd)
+    if not codes.icd:  # a hierarchy-only table: no source value matches
+        icd_values = "(CAST(NULL AS VARCHAR), CAST(NULL AS VARCHAR))"
     ctes = [
         f"icd AS (\n  SELECT domain, code, length(code) AS len FROM (VALUES\n      {icd_values}\n  ) AS v(domain, code)\n)",
         "cohort_base AS (\n"
@@ -433,8 +438,13 @@ def _profile(con, spec: _Spec, fn: str, cohort_table, cohort_id, person_col, ind
             "an index date is required to place the look-back window. Remove those rows first.")
 
     concept_ancestor = None
+    if not codes.icd and not source_and_standard:
+        raise ValueError(f"{spec.file} has no ICD prefixes: source_and_standard=False would match nothing")
     if source_and_standard and codes.ancestors:
         concept_ancestor, reason = _resolve_concept_ancestor(con)
+        if concept_ancestor is None and not codes.icd:
+            raise ValueError(f"{fn}(): code_table='hierarchy' needs the vocabulary, but {reason}. Load or attach it (e.g. "
+                             "omop_connect()).")
         if concept_ancestor is None:
             from omop_etl.data_gaps import DataGapWarning
             warnings.warn(DataGapWarning(
@@ -602,6 +612,7 @@ def extract_charlson_index(
     fallback_on_unmapped: bool = False,
     return_mapping_fidelity: bool = False,
     end_inclusive: bool = False,
+    code_table: str = "quan",
 ) -> Any:
     """Charlson comorbidity profile (17 categories, Quan et al. 2005 coding) with the Charlson index.
 
@@ -651,6 +662,14 @@ def extract_charlson_index(
         Count diagnoses dated ON the index date too (window ``[index - lookback_days, index]``). Off by default so
         nothing dated on the index day leaks in; needed to match a pipeline that uses ``condition_start_date <=
         discharge_date``, where diagnoses coded on the discharge day are included.
+    code_table : {'quan', 'hierarchy'}, default 'quan'
+        How the 17 categories are defined. ``'quan'`` is the Quan et al. (2005) ICD code list plus a curated set of SNOMED
+        ancestors (``charlson_codes.csv``). ``'hierarchy'`` (``charlson_codes_hierarchy.csv``) has no code lists: each
+        category is one or a few vocabulary concepts and everything below them in ``concept_ancestor``, the definition of OHDSI
+        FeatureExtraction's Charlson index ("Romano adaptation") with the current concept for metastasis added. It reads
+        ``condition_concept_id`` only, so unmapped records (concept 0) do not count, and it raises without a vocabulary.
+        The two are different definitions and do not give the same index, so name the one you used and do not mix them in one
+        model or table. :func:`compare_charlson_definitions` shows how they differ on your data.
     format : {'df', 'arrow', 'polars'}, default 'df'
         Return a pandas DataFrame, a pyarrow Table or a polars DataFrame. ``'polars'`` needs the optional ``polars``
         package and raises ``ImportError`` without it.
@@ -675,7 +694,7 @@ def extract_charlson_index(
     removed, starts with one of the category's ICD-10-CM / ICD-9-CM prefixes, or (``source_and_standard``) its
     ``condition_concept_id`` is a descendant, or a SNOMED ancestor itself, of one of the category's ancestor concepts.
 
-    Metastatic solid tumour has no standard-concept side and is detected from ICD source values only. Non-melanoma
+    With ``code_table='quan'``, metastatic solid tumour has no standard-concept side and is detected from ICD source values only. Non-melanoma
     skin cancer cannot be excluded on the standard side. Both caveats, and the ICD-9-CM ``V`` code collision with
     ICD-10-CM, are described in ``PROVENANCE.md``.
 
@@ -695,7 +714,71 @@ def extract_charlson_index(
     >>> df[["subject_id", "cci_mets", "charlson_index"]].values.tolist()
     [[1, 1, 6]]
     """
-    return _profile(con, _CHARLSON, "extract_charlson_index", cohort_table, cohort_id, person_col,
+    if code_table not in _CHARLSON_TABLES:
+        raise ValueError(f"code_table must be one of {sorted(_CHARLSON_TABLES)}, got {code_table!r}.")
+    spec = dataclasses.replace(_CHARLSON, file=_CHARLSON_TABLES[code_table])
+    return _profile(con, spec, "extract_charlson_index", cohort_table, cohort_id, person_col,
                     index_date_col, lookback_days, source_and_standard, hierarchy_adjusted, format,
                     exclude_index_diagnoses, fallback_on_unmapped=fallback_on_unmapped,
                     return_mapping_fidelity=return_mapping_fidelity, end_inclusive=end_inclusive)
+
+
+def compare_charlson_definitions(
+    con: duckdb.DuckDBPyConnection,
+    cohort_table: str = "cohort",
+    cohort_id: int | None = None,
+    person_col: str = "subject_id",
+    index_date_col: str = "cohort_start_date",
+    lookback_days: int | None = 365,
+    source_and_standard: bool = False,
+    exclude_index_diagnoses: bool = True,
+    end_inclusive: bool = False,
+    min_cell: int = DEFAULT_MIN_CELL,
+) -> pd.DataFrame:
+    """Compare the vocabulary-hierarchy Charlson definition with the ICD code lists on one cohort.
+
+    Runs :func:`extract_charlson_index` with ``code_table='quan'`` and ``code_table='hierarchy'`` and counts, per category, the
+    cohort rows each one flags. Use it before switching a study from one definition to the other.
+
+    Parameters
+    ----------
+    min_cell : int, default 11
+        Smallest count shown. A total of 1 to ``min_cell - 1`` is missing. When ``n_both``, ``n_code_list_only`` or
+        ``n_hierarchy_only`` is that small, all three and ``agreement`` are missing, because the others would give it back.
+        ``1`` shows every count.
+    source_and_standard : bool, default False
+        For the ``'quan'`` side only: ``False`` compares with the plain ICD code lists, ``True`` adds its curated SNOMED
+        ancestors.
+    con, cohort_table, cohort_id, person_col, index_date_col, lookback_days, exclude_index_diagnoses, end_inclusive
+        As in :func:`extract_charlson_index`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per category (raw flags), then one for ``charlson_index`` (rows with an index above 0): ``category``,
+        ``n_code_list``, ``n_hierarchy``, ``n_both``, ``n_code_list_only``, ``n_hierarchy_only`` and ``agreement``, the share of
+        cohort rows with the same value under both (for ``charlson_index``, the same index). Missing
+        (``<NA>``) marks what ``min_cell`` hides.
+    """
+    if min_cell < 1:
+        raise ValueError("min_cell must be at least 1")
+    kw: dict[str, Any] = dict(cohort_table=cohort_table, cohort_id=cohort_id, person_col=person_col, index_date_col=index_date_col,
+                              lookback_days=lookback_days, exclude_index_diagnoses=exclude_index_diagnoses, end_inclusive=end_inclusive)
+    old = extract_charlson_index(con, source_and_standard=source_and_standard, **kw)
+    new = extract_charlson_index(con, code_table="hierarchy", **kw)
+    rows = []
+    for col in [*(c for c in old.columns if c.startswith("cci_") and c != _CHARLSON.total_col), _CHARLSON.score_col]:
+        a, b = old[col].to_numpy(), new[col].to_numpy()  # both are ordered by person and index date
+        row: dict[str, Any] = {"category": col.removeprefix("cci_"), "n_code_list": int((a > 0).sum()), "n_hierarchy": int((b > 0).sum()),
+                               "n_both": int(((a > 0) & (b > 0)).sum()), "n_code_list_only": int(((a > 0) & (b == 0)).sum()),
+                               "n_hierarchy_only": int(((a == 0) & (b > 0)).sum()), "agreement": float((a == b).mean()) if len(a) else None}
+        parts = ("n_both", "n_code_list_only", "n_hierarchy_only")
+        if any(0 < row[k] < min_cell for k in parts):
+            row.update(dict.fromkeys((*parts, "agreement")))
+        if 0 < int((a != b).sum()) < min_cell:
+            row["agreement"] = None
+        row.update({k: None for k in ("n_code_list", "n_hierarchy") if 0 < row[k] < min_cell})
+        rows.append(row)
+    out = pd.DataFrame(rows)
+    counts = [c for c in out.columns if c.startswith("n_")]
+    return out.astype({**dict.fromkeys(counts, "Int64"), "agreement": "float64"})

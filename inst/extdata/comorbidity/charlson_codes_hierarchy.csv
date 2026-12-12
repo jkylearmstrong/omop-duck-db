@@ -1,0 +1,31 @@
+index,domain,column,label,weight,code_system,code,note
+charlson,mi,cci_mi,Myocardial infarction,1,SNOMED_ANCESTOR,4329847,Myocardial infarction
+charlson,chf,cci_chf,Congestive heart failure,1,SNOMED_ANCESTOR,316139,Heart failure
+charlson,pvd,cci_pvd,Peripheral vascular disease,1,SNOMED_ANCESTOR,321052,Peripheral vascular disease
+charlson,cevd,cci_cevd,Cerebrovascular disease,1,SNOMED_ANCESTOR,381591,Cerebrovascular disease
+charlson,cevd,cci_cevd,Cerebrovascular disease,1,SNOMED_ANCESTOR,434056,Late effects of cerebrovascular disease
+charlson,dementia,cci_dementia,Dementia,1,SNOMED_ANCESTOR,4182210,Dementia
+charlson,copd,cci_copd,Chronic pulmonary disease,1,SNOMED_ANCESTOR,4063381,Chronic disease of respiratory system
+charlson,rheum,cci_rheum,Rheumatic disease,1,SNOMED_ANCESTOR,257628,Systemic lupus erythematosus
+charlson,rheum,cci_rheum,Rheumatic disease,1,SNOMED_ANCESTOR,134442,Systemic sclerosis
+charlson,rheum,cci_rheum,Rheumatic disease,1,SNOMED_ANCESTOR,80800,Polymyositis
+charlson,rheum,cci_rheum,Rheumatic disease,1,SNOMED_ANCESTOR,80809,Rheumatoid arthritis
+charlson,rheum,cci_rheum,Rheumatic disease,1,SNOMED_ANCESTOR,256197,Rheumatoid lung disease
+charlson,rheum,cci_rheum,Rheumatic disease,1,SNOMED_ANCESTOR,255348,Polymyalgia rheumatica
+charlson,pud,cci_pud,Peptic ulcer disease,1,SNOMED_ANCESTOR,4247120,Gastrointestinal ulcer
+charlson,mild_liver,cci_mild_liver,Mild liver disease,1,SNOMED_ANCESTOR,4064161,Cirrhosis of liver
+charlson,mild_liver,cci_mild_liver,Mild liver disease,1,SNOMED_ANCESTOR,4212540,Chronic liver disease
+charlson,dm_uncomp,cci_dm_uncomp,Diabetes without chronic complication,1,SNOMED_ANCESTOR,201820,Diabetes mellitus
+charlson,dm_comp,cci_dm_comp,Diabetes with chronic complication,2,SNOMED_ANCESTOR,443767,Disorder of eye due to diabetes mellitus
+charlson,dm_comp,cci_dm_comp,Diabetes with chronic complication,2,SNOMED_ANCESTOR,442793,Complication due to diabetes mellitus
+charlson,plegia,cci_plegia,Hemiplegia or paraplegia,2,SNOMED_ANCESTOR,192606,Paraplegia
+charlson,plegia,cci_plegia,Hemiplegia or paraplegia,2,SNOMED_ANCESTOR,374022,Hemiplegia
+charlson,renal,cci_renal,Renal disease,2,SNOMED_ANCESTOR,4030518,Renal impairment
+charlson,malignancy,cci_malignancy,"Any malignancy, including lymphoma and leukemia, except malignant neoplasm of skin",2,SNOMED_ANCESTOR,443392,Malignant neoplastic disease
+charlson,mod_severe_liver,cci_mod_severe_liver,Moderate or severe liver disease,3,SNOMED_ANCESTOR,4245975,Hepatic failure
+charlson,mod_severe_liver,cci_mod_severe_liver,Moderate or severe liver disease,3,SNOMED_ANCESTOR,4029488,Hepatic encephalopathy
+charlson,mod_severe_liver,cci_mod_severe_liver,Moderate or severe liver disease,3,SNOMED_ANCESTOR,192680,Portal hypertension
+charlson,mod_severe_liver,cci_mod_severe_liver,Moderate or severe liver disease,3,SNOMED_ANCESTOR,24966,Esophageal varices
+charlson,mets,cci_mets,Metastatic solid tumor,6,SNOMED_ANCESTOR,432851,Metastatic malignant neoplasm (standard in older vocabulary releases)
+charlson,mets,cci_mets,Metastatic solid tumor,6,SNOMED_ANCESTOR,36769180,Metastasis (Cancer Modifier; current releases)
+charlson,hiv,cci_hiv,AIDS/HIV,6,SNOMED_ANCESTOR,439727,Human immunodeficiency virus infection

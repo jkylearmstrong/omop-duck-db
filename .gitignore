@@ -58,3 +58,4 @@ secrets/
 scripts/atlas/jdbc/*.jar
 scripts/atlas/data/
 inst/scripts/debug_output.txt
+tests/testthat/_problems/

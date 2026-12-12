@@ -312,7 +312,7 @@ def test_compile_circe_to_duckdb(mock_cdm):
         }
     }
     sql = compile_circe_to_duckdb(circe_dict, target_cohort_id=10)
-    assert "WITH _cs_resolved AS" in sql
+    assert "_cs_resolved AS" in sql
     assert "10 AS cohort_definition_id" in sql
 
     cohort_res = execute_circe_cohort(mock_cdm, circe_dict, target_cohort_id=10)

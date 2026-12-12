@@ -7,7 +7,7 @@ demo_cohort_json <- local({
   writeLines("{}", f)
   f
 })
-demo_all_tables <- c("person", "visit_occurrence", "observation_period", "concept_ancestor", "condition_occurrence",
+demo_all_tables <- c("person", "visit_occurrence", "observation_period", "concept", "concept_ancestor", "condition_occurrence",
                      "drug_exposure", "measurement")
 
 fake_runner <- function(tables = demo_all_tables, fail_availability = FALSE) {

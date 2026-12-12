@@ -58,8 +58,8 @@ res$clinical_telemetry$serum_creatinine$status
 ```
 
 Before running anything the demo lists the tables in the source dataset and stops with the missing names if the CDM
-lacks `person`, `visit_occurrence`, `observation_period`, `condition_occurrence`, `drug_exposure`, `measurement` or
-`concept_ancestor`. If your copy keeps the vocabulary in another dataset, pass `--vocabulary-dataset project.dataset`.
+lacks `person`, `visit_occurrence`, `observation_period`, `condition_occurrence`, `drug_exposure`, `measurement`,
+`concept` or `concept_ancestor`. If your copy keeps the vocabulary in another dataset, pass `--vocabulary-dataset project.dataset`.
 
 ## 3. What it writes
 

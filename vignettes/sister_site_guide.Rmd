@@ -8,6 +8,8 @@ vignette: >
 ---
 
 ```{r setup, include = FALSE}
+# Not run when the page is built: the code needs a site's raw files. tests/test_sister_site_guide.py runs the Python of sections 2b to 5 as
+# written, on synthetic sites, in every CI run.
 knitr::opts_chunk$set(eval = FALSE, collapse = TRUE, comment = "#>")
 ```
 
@@ -207,10 +209,10 @@ summaries = [{"site": b["label"], "estimate": b["estimate"], "std_error": b["std
 
 result = federated_meta_analysis(site_summaries=summaries, manifests=manifests)
 print(result.data["pooled_estimate"], result.data["se"])
-print(result.data["compatibility"]["unrecorded"])  # must be empty: a version no site recorded was not checked
+print(result.data["compatibility"]["allowed"])  # the checks you chose to ignore: none here
 ```
 
-A difference raises `PoolingCompatibilityError`, which names the check and the sites. If you decide that it does not matter, pass
+A difference, or a version or options that no site recorded, raises `PoolingCompatibilityError`, which names the check and the sites. If you decide that it does not matter, pass
 `allow_mismatch=["package_version"]` (the name of the check); the difference stays in `result.data["compatibility"]["allowed"]`.
 
 In R, `write_run_manifest()`, `check_pooling_compatibility()` and `federated_meta_analysis()` do the same, and manifests from R and Python can be pooled together.

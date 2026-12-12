@@ -2,6 +2,7 @@
 MEDS, AIPW, conformal sets, GRU-D means, PatientGenerator and the Flower backend. Functional checks on toy data."""
 import datetime
 import types
+import warnings
 
 import duckdb
 import numpy as np
@@ -86,17 +87,78 @@ def test_omcp_refuses_identifying_columns(sql):
     "SELECT p, count(*) FROM (SELECT person_id AS p FROM visit_occurrence) GROUP BY p",
     "WITH a(p) AS (SELECT person_id FROM visit_occurrence) SELECT p, count(*) FROM a GROUP BY p",
     "SELECT p, count(*) FROM (SELECT person_id FROM visit_occurrence) AS t(p) GROUP BY p",
-    "SELECT p, count(*) FROM visit_occurrence AS t(v, p) GROUP BY p",
     "SELECT n FROM (SELECT person_id, count(*) AS n FROM visit_occurrence GROUP BY person_id)",
     "SELECT visit_occurrence_id, count(*) FROM visit_occurrence GROUP BY 1",
     "SELECT rowid, count(*) FROM visit_occurrence GROUP BY 1",
     "SELECT max(person_id) FROM visit_occurrence",
 ])
-def test_omcp_refuses_one_row_per_person(sql):
+def test_omcp_allows_one_row_per_person(sql):
+    from omop_etl.omcp_server import validate_omcp_sql
+
+    assert validate_omcp_sql(sql) == sql
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT c FROM person AS t(a, b, c)",
+    "SELECT max(t.c) FROM person t(a, b, c)",
+    "SELECT #3 FROM person",
+    "SELECT main.person FROM person",
+    "SELECT x FROM (FROM person) AS q(a, b, x)",
+    "WITH q(a, b, x) AS (FROM person) SELECT x FROM q",
+    "SELECT k FROM (person JOIN visit_occurrence USING (person_id)) AS t(a, b, k)",
+    "SELECT x FROM person UNPIVOT (x FOR n IN (COLUMNS('per.*value')))",
+])
+def test_omcp_refuses_blocked_columns_reached_without_their_name(sql):
     from omop_etl.omcp_server import OmcpSecurityError, validate_omcp_sql
 
-    with pytest.raises(OmcpSecurityError, match="one row per person"):
+    with duckdb.connect() as con:  # each one would return the source value
+        con.execute("CREATE TABLE person AS SELECT 1 AS person_id, 2 AS gender_concept_id, 'S' AS person_source_value")
+        con.execute("CREATE TABLE visit_occurrence AS SELECT 1 AS person_id, 3 AS visit_concept_id")
+        try:
+            assert "'S'" in str(con.execute(sql).fetchall())
+        except duckdb.BinderException:  # DuckDB 1.5 does not rename the columns of a parenthesised join
+            assert duckdb.__version__.startswith("1.")
+            return
+    with pytest.raises(OmcpSecurityError):
         validate_omcp_sql(sql)
+
+
+def test_omcp_caps_the_rows_and_says_so(tmp_path, monkeypatch):
+    import sys
+    import types
+
+    from omop_etl import omcp_server
+
+    path = tmp_path / "c.duckdb"
+    with duckdb.connect(str(path)) as con:
+        con.execute("CREATE TABLE person AS SELECT range AS person_id FROM range(1005)")
+    ask = omcp_server.OmcpToolkit(path).safe_aggregate_query
+    sql = "SELECT person_id FROM person ORDER BY 1"
+    with pytest.warns(UserWarning, match="first 1000 rows"):
+        assert len(ask(sql, max_rows=10**6)) == 1000
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert len(ask(sql + " LIMIT 200")) == 200
+
+    tools = {}
+
+    class FastMCP:
+        def __init__(self, name):
+            pass
+
+        def tool(self):
+            return lambda f: tools.setdefault(f.__name__, f)
+
+    monkeypatch.setitem(sys.modules, "mcp", types.ModuleType("mcp"))
+    monkeypatch.setitem(sys.modules, "mcp.server", types.ModuleType("mcp.server"))
+    fake = types.ModuleType("mcp.server.fastmcp")
+    fake.FastMCP = FastMCP
+    monkeypatch.setitem(sys.modules, "mcp.server.fastmcp", fake)
+    omcp_server.build_fastmcp_server(path)
+    out = tools["read_only_query"](sql)
+    assert len(out["rows"]) == 200 and "first 200 rows" in out["notes"][0]
+    assert "individual-level" in tools["read_only_query"].__doc__
+    assert tools["read_only_query"]("SELECT count(*) AS n FROM person") == {"rows": [{"n": 1005}], "notes": []}
 
 
 @pytest.mark.parametrize("sql", [

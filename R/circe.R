@@ -18,7 +18,7 @@ NULL
     table = "drug_exposure",
     concept_col = "drug_concept_id",
     date_col = "drug_exposure_start_date",
-    end_date_col = "COALESCE(drug_exposure_end_date, drug_exposure_start_date + INTERVAL '1' DAY)"
+    end_date_col = "COALESCE(drug_exposure_end_date, drug_exposure_start_date + INTERVAL (days_supply) DAY, drug_exposure_start_date + INTERVAL '1' DAY)"
   ),
   ProcedureOccurrence = list(
     table = "procedure_occurrence",
@@ -226,6 +226,81 @@ NULL
   sprintf("(\n                %s\n            )", paste(clauses, collapse = join_op))
 }
 
+# One SELECT (subject_id, event_start_date, event_end_date, criteria_type) per criterion: entry events and censoring events.
+.event_selects <- function(crit_list, cdm_schema) {
+  selects <- character(0)
+  for (crit in crit_list) {
+    for (dom_key in names(.DOMAIN_TABLE_MAP)) {
+      if (!is.null(crit[[dom_key]])) {
+        c_item <- crit[[dom_key]]
+        codeset_id <- c_item$CodesetId
+        cfg <- .DOMAIN_TABLE_MAP[[dom_key]]
+        pk <- .DOMAIN_EXTRA[[dom_key]][[1]]
+        event_id <- paste0("e.", if (is.na(pk)) "person_id" else pk)   # breaks ties on the date, as in CirceR
+
+        cs_join <- if (!is.null(codeset_id)) {
+          sprintf("JOIN _cs_resolved cs ON e.%s = cs.concept_id AND cs.codeset_id = %d", cfg$concept_col, as.integer(codeset_id))
+        } else ""
+
+        # DateAdjustment moves the event's start / end onto its start or end date plus an offset (ATLAS: an index on discharge)
+        adj <- c_item$DateAdjustment %||% list()
+        src <- c(START_DATE = sprintf("CAST(e.%s AS DATE)", cfg$date_col), END_DATE = sprintf("CAST(%s AS DATE)", cfg$end_date_col))
+        start_expr <- src[["START_DATE"]]
+        end_expr_ev <- src[["END_DATE"]]
+        if (!.circe_empty(adj)) {
+          start_expr <- sprintf("CAST(%s + INTERVAL '%d' DAY AS DATE)", src[[toupper(adj$StartWith %||% "START_DATE")]], as.integer(adj$StartOffset %||% 0L))
+          end_expr_ev <- sprintf("CAST(%s + INTERVAL '%d' DAY AS DATE)", src[[toupper(adj$EndWith %||% "END_DATE")]], as.integer(adj$EndOffset %||% 0L))
+        }
+        # a measurement entry event can carry a value filter (e.g. HbA1c >= 6.5); Age is the year of the (adjusted) start date
+        # minus the year of birth, as in ATLAS
+        filters <- .attr_conditions(dom_key, c_item)
+        if (!.circe_empty(adj)) filters <- c(filters, sprintf("%s >= %s", end_expr_ev, start_expr))  # as in CirceR
+        person_join <- ""
+        if (!.circe_empty(c_item$Age)) {
+          person_join <- sprintf("JOIN %s.person per ON per.person_id = e.person_id", cdm_schema)
+          filters <- c(filters, .compile_numeric_filter(sprintf("(year(%s) - per.year_of_birth)", start_expr), c_item$Age))
+        }
+        value_where <- if (length(filters)) paste("WHERE", paste(filters, collapse = " AND ")) else ""
+        # CorrelatedCriteria qualify the entry event itself, before the primary limit, so the limit picks the earliest event that qualifies
+        corr_sql <- if (!.circe_empty(c_item$CorrelatedCriteria)) .compile_group(c_item$CorrelatedCriteria, cdm_schema) else NULL
+        corr_where <- if (!is.null(corr_sql)) paste("WHERE", corr_sql) else ""
+
+        selects <- c(selects, sprintf("
+          SELECT p.subject_id, p.event_id, p.event_start_date, p.event_end_date, p.criteria_type
+          FROM (
+            SELECT
+              e.person_id AS subject_id,
+              %s AS event_id,
+              %s AS event_start_date,
+              %s AS event_end_date,
+              '%s' AS criteria_type
+            FROM %s e
+            %s
+            %s
+            %s
+          ) p
+          %s
+        ", event_id, start_expr, end_expr_ev, dom_key, .event_relation(dom_key, cfg, c_item, cdm_schema), cs_join, person_join, value_where, corr_where))
+      }
+    }
+  }
+  selects
+}
+
+# Whether every censoring criterion can be evaluated (an event of this kind ends the cohort period).
+.censoring_supported <- function(data) {
+  tryCatch({
+    for (crit in data$CensoringCriteria) {
+      for (key in names(crit)) {
+        if (!(key %in% names(.DOMAIN_TABLE_MAP))) return(FALSE)
+        .check_criteria_supported(crit[[key]], paste("censoring criterion", key), primary = TRUE)
+      }
+    }
+    .event_selects(data$CensoringCriteria, "main")
+    TRUE
+  }, error = function(e) FALSE)
+}
+
 # Raises for constructs that change WHO is in the cohort and that this compiler does not evaluate (silently dropping them gave
 # larger cohorts than ATLAS); warns for constructs that only change the end dates.
 .check_definition_supported <- function(data) {
@@ -247,10 +322,14 @@ NULL
       if (is.list(crit[[key]])) .check_criteria_supported(crit[[key]], paste("primary criterion", key), primary = TRUE)
     }
   }
+  if (!is.null(data$CensorWindow$StartDate) || !is.null(data$CensorWindow$EndDate)) {
+    stop("CensorWindow is not supported by the native compiler.", call. = FALSE)
+  }
   notes <- character(0)
   strat <- data$EndStrategy %||% list()
-  if (length(strat) && is.null(strat$DateOffset)) notes <- c(notes, paste("EndStrategy", paste(names(strat), collapse = "/")))
-  if (!.circe_empty(data$CensoringCriteria)) notes <- c(notes, "CensoringCriteria")
+  if ("CustomEra" %in% names(strat) && is.null(strat$CustomEra$DrugCodesetId)) stop("EndStrategy CustomEra needs a DrugCodesetId.", call. = FALSE)
+  if (length(strat) && !any(c("DateOffset", "CustomEra") %in% names(strat))) notes <- c(notes, paste("EndStrategy", paste(names(strat), collapse = "/")))
+  if (!.circe_empty(data$CensoringCriteria) && !.censoring_supported(data)) notes <- c(notes, "CensoringCriteria")
   if (!(data$ExpressionLimit$Type %||% "All") %in% c("All", "First")) notes <- c(notes, "ExpressionLimit Last")
   if (length(notes)) {
     warning("native Circe compiler: ", paste(notes, collapse = ", "), " not applied; subject_id follows the definition but cohort_end_date (and so the era collapse and cohort_start_date of repeated entries) is the entry event's end date.", call. = FALSE)
@@ -354,10 +433,10 @@ NULL
 #'
 #' Evaluates a SUBSET of Circe, in the ATLAS order: entry events of the Condition, Drug, Procedure, Visit, Measurement,
 #' Observation and Device domains (concept sets with descendants and exclusions, `ValueAsNumber`), the observation window,
-#' the primary limit, inclusion rules (windows, occurrence counts, age and gender), `DateOffset` or default end, era
-#' collapse and `ExpressionLimit`. Constructs that would change who is in the cohort (`AdditionalCriteria`, `includeMapped`,
-#' nested groups, unevaluated criterion attributes, unknown operators) are an error; `CustomEra` and censoring criteria
-#' only change end dates and warn. For other definitions use CirceR + CohortGenerator.
+#' the primary limit, inclusion rules (windows, occurrence counts, age and gender), `ExpressionLimit`, the end
+#' (`DateOffset`, `CustomEra`, censoring events or the end of the observation period) and the era collapse. Constructs that would change who is in the cohort (`AdditionalCriteria`, `includeMapped`,
+#' nested groups, unevaluated criterion attributes, unknown operators) are an error; a censoring criterion that cannot be evaluated
+#' only changes end dates and warns. For other definitions use CirceR + CohortGenerator.
 #'
 #' @param circe_json JSON character string, parsed list, or file path.
 #' @param target_cohort_id Target cohort definition id (default 1).
@@ -399,7 +478,7 @@ compile_circe_to_duckdb <- function(circe_json,
       sel <- sprintf("SELECT %d AS concept_id", cid)
       if (isTRUE(item$includeDescendants)) {
         sel <- paste0(sel, sprintf(" UNION SELECT descendant_concept_id FROM %s.concept_ancestor WHERE ancestor_concept_id = %d",
-                                   cdm_schema, cid))
+                                   cdm_schema, cid), " AND descendant_concept_id NOT IN (SELECT concept_id FROM _cs_retired)")
       }
       if (isTRUE(item$isExcluded)) excluded <- c(excluded, sel) else included <- c(included, sel)
     }
@@ -421,63 +500,13 @@ compile_circe_to_duckdb <- function(circe_json,
   prior_days <- as.integer(obs_win$PriorDays %||% 0L)
   post_days <- as.integer(obs_win$PostDays %||% 0L)
 
-  primary_selects <- character(0)
-  for (crit in crit_list) {
-    for (dom_key in names(.DOMAIN_TABLE_MAP)) {
-      if (!is.null(crit[[dom_key]])) {
-        c_item <- crit[[dom_key]]
-        codeset_id <- c_item$CodesetId
-        cfg <- .DOMAIN_TABLE_MAP[[dom_key]]
-
-        cs_join <- if (!is.null(codeset_id)) {
-          sprintf("JOIN _cs_resolved cs ON e.%s = cs.concept_id AND cs.codeset_id = %d", cfg$concept_col, as.integer(codeset_id))
-        } else ""
-
-        # DateAdjustment moves the event's start / end onto its start or end date plus an offset (ATLAS: an index on discharge)
-        adj <- c_item$DateAdjustment %||% list()
-        src <- c(START_DATE = sprintf("CAST(e.%s AS DATE)", cfg$date_col), END_DATE = sprintf("CAST(%s AS DATE)", cfg$end_date_col))
-        start_expr <- src[["START_DATE"]]
-        end_expr_ev <- src[["END_DATE"]]
-        if (!.circe_empty(adj)) {
-          start_expr <- sprintf("CAST(%s + INTERVAL '%d' DAY AS DATE)", src[[toupper(adj$StartWith %||% "START_DATE")]], as.integer(adj$StartOffset %||% 0L))
-          end_expr_ev <- sprintf("CAST(%s + INTERVAL '%d' DAY AS DATE)", src[[toupper(adj$EndWith %||% "END_DATE")]], as.integer(adj$EndOffset %||% 0L))
-        }
-        # a measurement entry event can carry a value filter (e.g. HbA1c >= 6.5); Age is the year of the (adjusted) start date
-        # minus the year of birth, as in ATLAS
-        filters <- .attr_conditions(dom_key, c_item)
-        person_join <- ""
-        if (!.circe_empty(c_item$Age)) {
-          person_join <- sprintf("JOIN %s.person per ON per.person_id = e.person_id", cdm_schema)
-          filters <- c(filters, .compile_numeric_filter(sprintf("(year(%s) - per.year_of_birth)", start_expr), c_item$Age))
-        }
-        value_where <- if (length(filters)) paste("WHERE", paste(filters, collapse = " AND ")) else ""
-        # CorrelatedCriteria qualify the entry event itself, before the primary limit, so the limit picks the earliest event that qualifies
-        corr_sql <- if (!.circe_empty(c_item$CorrelatedCriteria)) .compile_group(c_item$CorrelatedCriteria, cdm_schema) else NULL
-        corr_where <- if (!is.null(corr_sql)) paste("WHERE", corr_sql) else ""
-
-        primary_selects <- c(primary_selects, sprintf("
-          SELECT p.subject_id, p.event_start_date, p.event_end_date, p.criteria_type
-          FROM (
-            SELECT
-              e.person_id AS subject_id,
-              %s AS event_start_date,
-              %s AS event_end_date,
-              '%s' AS criteria_type
-            FROM %s e
-            %s
-            %s
-            %s
-          ) p
-          %s
-        ", start_expr, end_expr_ev, dom_key, .event_relation(dom_key, cfg, c_item, cdm_schema), cs_join, person_join, value_where, corr_where))
-      }
-    }
-  }
+  primary_selects <- .event_selects(crit_list, cdm_schema)
 
   if (length(primary_selects) == 0) {
     primary_selects <- sprintf("
       SELECT
         person_id AS subject_id,
+        visit_occurrence_id AS event_id,
         visit_start_date AS event_start_date,
         visit_end_date AS event_end_date,
         'VisitOccurrence' AS criteria_type
@@ -497,7 +526,7 @@ compile_circe_to_duckdb <- function(circe_json,
 
   limit_rule <- tolower(primary_crit$PrimaryCriteriaLimit$Type %||% "all")
   order_clause <- if (limit_rule == "first") {
-    "QUALIFY ROW_NUMBER() OVER (PARTITION BY p.subject_id ORDER BY p.event_start_date ASC) = 1"
+    "QUALIFY ROW_NUMBER() OVER (PARTITION BY p.subject_id ORDER BY p.event_start_date, p.event_id) = 1"
   } else ""
 
   # 5. Inclusion Rules
@@ -516,24 +545,82 @@ compile_circe_to_duckdb <- function(circe_json,
   inc_filter <- if (length(rule_clauses) > 0) {
     paste0("WHERE ", paste(rule_clauses, collapse = " AND\n          "))
   } else ""
-  # ATLAS order: observation window, then the primary-criteria limit, then the inclusion rules, then the end strategy, the
-  # era collapse and the expression limit (QualifiedLimit is a legacy field that CirceR does not apply)
+  # ATLAS order: observation window, then the primary-criteria limit, then the inclusion rules, then the expression limit
+  # (one entry event per person), the end dates and the era collapse (QualifiedLimit is a legacy field that CirceR does not apply)
   expression_clause <- if (identical(data$ExpressionLimit$Type %||% "All", "First")) {
-    "QUALIFY ROW_NUMBER() OVER (PARTITION BY subject_id ORDER BY cohort_start_date) = 1"
+    "QUALIFY ROW_NUMBER() OVER (PARTITION BY subject_id ORDER BY event_start_date, event_id) = 1"
   } else ""
   era_pad <- as.integer(data$CollapseSettings$EraPad %||% 0L)
-  # EndStrategy DateOffset: the end is the start (or end) date of the entry event plus the offset
-  offset <- data$EndStrategy$DateOffset
-  end_expr <- "event_end_date"                                       # CustomEra and other strategies: not applied (warned)
+  # The end of an entry event is the earliest of: the end of its observation period, the EndStrategy date and the first censoring
+  # event. A date before the entry (or a missing one) does not count, as in CirceR.
+  strategy <- data$EndStrategy %||% list()
+  offset <- strategy$DateOffset
+  custom <- strategy$CustomEra
+  ends <- character(0)
+  end_ctes <- ""
+  end_joins <- ""
   if (!is.null(offset)) {
     base <- if (tolower(offset$DateField %||% "StartDate") == "startdate") "event_start_date" else "event_end_date"
-    end_expr <- sprintf("LEAST(CAST(%s + INTERVAL '%d' DAY AS DATE), op_end)", base, as.integer(offset$Offset %||% 0L))
-  } else if (!length(data$EndStrategy %||% list())) {
-    end_expr <- "op_end"                                             # ATLAS default: the end of the observation period
+    ends <- sprintf("CAST(q.%s + INTERVAL '%d' DAY AS DATE)", base, as.integer(offset$Offset %||% 0L))
+  } else if (!is.null(custom)) {
+    # CustomEra: exposures to the concept set (standard or source concept) at most GapDays apart are one era; the entry event ends
+    # with the era it falls in, plus Offset days
+    gap <- as.integer(custom$GapDays %||% 0L)
+    exposure_end <- if (!is.null(custom$DaysSupplyOverride)) {
+      sprintf("drug_exposure_start_date + INTERVAL '%d' DAY", as.integer(custom$DaysSupplyOverride))
+    } else .DOMAIN_TABLE_MAP$DrugExposure$end_date_col
+    codes <- sprintf("(SELECT concept_id FROM _cs_resolved WHERE codeset_id = %d)", as.integer(custom$DrugCodesetId))
+    end_ctes <- sprintf("
+    _custom_exposures AS (
+        SELECT person_id, CAST(drug_exposure_start_date AS DATE) AS s, CAST(%s AS DATE) + %d AS e
+        FROM %s.drug_exposure
+        WHERE (drug_concept_id IN %s OR drug_source_concept_id IN %s)
+          AND person_id IN (SELECT subject_id FROM _entries)
+    ),
+    _custom_flagged AS (
+        SELECT *, CASE WHEN MAX(e) OVER (PARTITION BY person_id ORDER BY s, e ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) >= s
+                       THEN 0 ELSE 1 END AS new_era
+        FROM _custom_exposures
+    ),
+    _custom_eras AS (
+        SELECT person_id, MIN(s) AS era_start, MAX(e) - %d AS era_end
+        FROM (SELECT *, SUM(new_era) OVER (PARTITION BY person_id ORDER BY s, e) AS era FROM _custom_flagged)
+        GROUP BY person_id, era
+    ),", exposure_end, as.integer(custom$Offset %||% 0L) + gap, cdm_schema, codes, codes, gap)
+    end_joins <- "
+        LEFT JOIN _custom_eras ce ON ce.person_id = q.subject_id AND q.event_start_date BETWEEN ce.era_start AND ce.era_end"
+    ends <- "ce.era_end"
+  } else if (length(strategy)) {
+    ends <- "q.event_end_date"                                       # an unknown strategy is not applied (warned)
   }
+  if (!.circe_empty(data$CensoringCriteria) && .censoring_supported(data)) {
+    end_ctes <- paste0(end_ctes, sprintf("
+    _censor_events AS (
+        %s
+    ),
+    _censored AS (
+        SELECT q.subject_id, q.event_start_date, MIN(c.event_start_date) AS censor_date
+        FROM _entries q JOIN _censor_events c ON c.subject_id = q.subject_id AND c.event_start_date >= q.event_start_date
+        GROUP BY ALL
+    ),", paste(.event_selects(data$CensoringCriteria, cdm_schema), collapse = " UNION ALL ")))
+    end_joins <- paste0(end_joins, "
+        LEFT JOIN _censored cn ON cn.subject_id = q.subject_id AND cn.event_start_date = q.event_start_date")
+    ends <- c(ends, "cn.censor_date")
+  }
+  end_expr <- if (!is.null(offset)) {
+    # only here the observation period is no fallback: an entry with neither a valid end nor a censoring event is dropped
+    censor <- if (length(ends) > 1L) ends[[2]] else "NULL"
+    sprintf("CASE WHEN %s >= q.event_start_date THEN LEAST(%s, q.op_end, COALESCE(%s, q.op_end)) WHEN %s <= q.op_end THEN %s END",
+            ends[[1]], ends[[1]], censor, censor, censor)
+  } else if (length(ends)) {
+    sprintf("LEAST(q.op_end, %s)", paste(sprintf("CASE WHEN %s >= q.event_start_date THEN %s ELSE q.op_end END", ends, ends), collapse = ", "))
+  } else "q.op_end"                                                  # ATLAS default: the end of the observation period
 
   sql <- sprintf("
-    WITH _cs_resolved AS (
+    WITH _cs_retired AS (  -- as in ATLAS, a retired concept counts only when the concept set names it
+        SELECT concept_id FROM %s.concept WHERE COALESCE(invalid_reason, '') <> ''
+    ),
+    _cs_resolved AS (
         %s
     ),
     _primary_events_raw AS (
@@ -542,6 +629,7 @@ compile_circe_to_duckdb <- function(circe_json,
     _primary_limited AS (
         SELECT
             p.subject_id,
+            p.event_id,
             p.event_start_date,
             p.event_end_date,
             op.observation_period_end_date AS op_end
@@ -552,21 +640,27 @@ compile_circe_to_duckdb <- function(circe_json,
     _primary_qualified AS (
         SELECT
             p.subject_id,
+            p.event_id,
             p.event_start_date,
             p.event_end_date,
             p.op_end
         FROM _primary_limited p
         %s
     ),
+    _entries AS (  -- ExpressionLimit
+        SELECT * FROM _primary_qualified
+        %s
+    ),%s
     _events_ended AS (
-        SELECT subject_id, event_start_date AS s, %s AS e FROM _primary_qualified
+        SELECT q.subject_id, q.event_start_date AS s, %s AS e
+        FROM _entries q%s
     ),
     _era_flagged AS (
         SELECT subject_id, s, e,
                CASE WHEN MAX(e) OVER (PARTITION BY subject_id ORDER BY s, e ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) IS NULL
                       OR s > MAX(e) OVER (PARTITION BY subject_id ORDER BY s, e ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) + INTERVAL '%d' DAY
                     THEN 1 ELSE 0 END AS new_era
-        FROM _events_ended
+        FROM _events_ended WHERE e IS NOT NULL
     ),
     _eras AS (
         SELECT subject_id, MIN(s) AS cohort_start_date, MAX(e) AS cohort_end_date
@@ -579,9 +673,8 @@ compile_circe_to_duckdb <- function(circe_json,
         cohort_start_date,
         cohort_end_date
     FROM _eras
-    %s
     ORDER BY subject_id, cohort_start_date;
-  ", cs_sql, primary_union, obs_filter, order_clause, inc_filter, end_expr, era_pad, as.integer(target_cohort_id), expression_clause)
+  ", cdm_schema, cs_sql, primary_union, obs_filter, order_clause, inc_filter, expression_clause, end_ctes, end_expr, end_joins, era_pad, as.integer(target_cohort_id))
 
   if (!is.null(stage)) {
     last_id <- utils::tail(gregexpr("AS cohort_definition_id", sql, fixed = TRUE)[[1]], 1)

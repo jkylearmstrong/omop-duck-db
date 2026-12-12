@@ -80,7 +80,7 @@ cdm_db <- tempfile(fileext = ".duckdb")
 invisible(capture.output(build_schema(cdm_db)))
 con <- DBI::dbConnect(duckdb::duckdb(), cdm_db)
 demo_tables <- c("person", "observation_period", "visit_occurrence", "condition_occurrence", "drug_exposure",
-                 "measurement", "concept_ancestor")
+                 "measurement", "concept", "concept_ancestor")
 ddl_types <- DBI::dbGetQuery(con, sprintf(
   "SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_name IN (%s)",
   paste0("'", demo_tables, "'", collapse = ", ")))
@@ -187,7 +187,7 @@ DBI::dbDisconnect(dk, shutdown = TRUE)
 ## 4. Live: same cohort, same features, same types
 
 A fixed sample of persons (`MOD(person_id, 1000) = 0`, about 0.1%) is copied whole into DuckDB with
-`copy_demo_sample_from_bigquery()`, with the `concept_ancestor` rows their events need. The cohort and the features
+`copy_demo_sample_from_bigquery()`, with the `concept` and `concept_ancestor` rows their events need. The cohort and the features
 are per person, so rebuilding them on the copy must give exactly the BigQuery `demo_cohort` and `demo_features` rows
 for the same persons. Each copy query scans its source table once; BigQuery bills the columns read, not the sample size.
 SynPUF has no `visit_occurrence` or `measurement` table: the BigQuery demo used empty stand-ins for them (section 2's

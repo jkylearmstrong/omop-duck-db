@@ -32,6 +32,16 @@ def test_exports_match_the_api_snapshot(which):
     assert not added, f"{which}: new names are not in the API snapshot: {added}. If they are public API, {HINT}."
 
 
+def test_the_experimental_list_matches_the_modules():
+    """Deep models and study helpers are exported but not stable; the README and the roadmap point to this list."""
+    listed = snap.read_snapshot(snap.EXPERIMENTAL)
+    assert listed == snap.experimental_exports(), HINT
+    assert {"deep_study_tables", "run_study", "manuscript_table1"} <= set(listed)
+    assert not {"build_schema", "etl_pcornet", "extract_charlson_index", "define_study_cohort"} & set(listed)
+    for doc in (ROOT / "README.md", snap.PARITY_DOC):
+        assert "tests/api/experimental.txt" in doc.read_text(encoding="utf-8")
+
+
 def test_every_python_export_exists():
     sys.path.insert(0, str(ROOT / "python"))
     import omop_etl
