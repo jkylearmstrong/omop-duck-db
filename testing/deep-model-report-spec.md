@@ -144,6 +144,69 @@ The study lead took every proposed option:
 - **C3 Site labels.** Worst-site results carry no letter.
 - **C4 Arm C (prior-visit history).** It stays in the main tables, labelled as outside the index-stay-only rule.
 - **C5 Curves.** Each `report.json` saves aggregate curves when the model is judged, so the report never reads private scores.
-- **C6 Extras.** The first version has no decision curve (F7) and no feature attribution.
+- **C6 Extras.** The first version has no decision curve (F7) and no feature attribution. Both are planned for later versions
+  (section 8), and the data they need is captured from the first version on.
 - **C7 R wrapper.** Python only for now.
 - **C8 Formats.** Markdown and HTML only.
+
+## 8. Later versions: decision curve and feature attribution
+
+These two parts are left out of the first version (C6) but are planned. The data they need is saved from the first version on, so adding
+them later does not mean refitting models. Refitting the networks would take hours of GPU time, and for unregistered models the fitted
+weights are already gone.
+
+### 8.1 Decision curve
+
+**What it adds**
+- **F7:** net benefit against the decision threshold (0.05 to 0.35), for the champion, each registered challenger, "treat all" and
+  "treat none". The tiers' probability cut-offs are marked.
+- **D11:** net benefit at three thresholds fixed in the report config (proposed 0.10, 0.15, 0.20), and the difference from the
+  champion with a paired bootstrap 95% interval.
+
+**Captured now.** The `curves` block of every `report.json` (C5) also holds:
+- a `decision_curve`: thresholds on a 0.01 grid, with true-positive and false-positive counts and net benefit, from
+  `omop_etl.ml.decision_curve_analysis`;
+- `net_benefit_delta`: the paired bootstrap difference from the champion at the configured thresholds, computed when the model is judged.
+  This needs the row-level scores, which exist only at that point or in the private folder.
+
+**Privacy.** These are counts over the whole hold-out set. The same `min_cell` rule applies, and there are no per-site curves.
+
+### 8.2 Feature attribution
+
+**What it adds**
+- **D12:** the 20 most important features for the champion and each registered challenger, with their feature group (manuscript features,
+  encounter fields, procedure groups, intra-stay tokens, prior-visit history).
+- **D13:** importance by feature group for every model in D1, so trees and networks can be compared on one scale.
+- **F8:** a dot plot of D12, and **F9:** a bar chart of D13.
+
+**Method by model family**
+- **Trees** (XGBoost and the other gradient-boosted models, including the tree parts of blends): TreeSHAP on a fixed, seeded sample of
+  2,000 held-out stays. Saved per feature: mean |SHAP| and its sign (the correlation of the feature value with its SHAP value). This
+  reuses `study_report.explain_models` and `shap_ranking`.
+- **Networks** (MLP, ResNet, TabM, FT-Transformer): grouped permutation importance. Permute one feature group at a time on the held-out
+  stays and record the AUROC drop with a paired bootstrap interval. There is one rescore per group, so it is cheap.
+- **Sequence and history networks:** mask all tokens of one concept domain (or all prior visits) instead of permuting, and record the AUROC
+  drop.
+- **Blends and stackers:** grouped permutation of the inputs, applied to the blended score, so a blend has one number per group like any
+  other model.
+
+**Captured now.** When a model is judged, `run_challenger.judge` writes an aggregate `<name>_attribution.json`. It holds grouped
+permutation importance for every model, and TreeSHAP summaries for the top 50 features of tree models. Registered models can also be
+redone later from their bundles and the private frame without refitting. Models judged before this lands keep "not captured" unless the
+study lead asks for a refit.
+
+**Privacy**
+- Only per-feature and per-group aggregates leave the private folder. Per-stay SHAP values stay there.
+- No beeswarm plots in the output, since every point is one stay.
+- A feature whose non-missing count in the sample is under `min_cell` is not shown.
+- No attribution by site (C3).
+
+### 8.3 Order of work
+
+1. With the first-version run-record changes (section 3), add the decision-curve fields and the grouped permutation importance to
+   `report.json` and `<name>_attribution.json`, so every new run captures them.
+2. Build the first-version generator (tables D1 to D10, figures F1 to F6).
+3. Add F7 and D11 (the decision curve). This needs no new runs.
+4. Add TreeSHAP for the tree models and tree parts of blends (D12, F8), and backfill the registered models from their bundles in one short
+   CPU run.
+5. Add grouped permutation for the networks (D13, F9) and the token and history masking for the sequence and history networks.
