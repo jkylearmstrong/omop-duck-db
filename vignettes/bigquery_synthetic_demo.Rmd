@@ -70,6 +70,10 @@ lacks `person`, `visit_occurrence`, `observation_period`, `condition_occurrence`
 | `demo_features.csv` | One row per cohort member |
 | `*.googlesql.sql` | The exact statements that were run |
 
+Your GCP project ID (`billing_project`, and the scratch dataset named after it) appears in `demo_report.md`,
+`demo_summary.json` and the `*.googlesql.sql` files, so the run is traceable and the SQL can be rerun. A project ID is
+not a credential (BigQuery access comes from your own sign-in), but leave it out if you share these files.
+
 ## How to read the utilization features
 
 Utilization is counted before the cohort entry date, which is each patient's *first* qualifying diabetes event, not a sampled hospitalization. In claims data most patients have few or no earlier inpatient stays, so `readmission_count_twelve_months` is expected to be zero for most of the cohort. The report repeats this note.
