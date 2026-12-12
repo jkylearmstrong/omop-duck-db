@@ -103,9 +103,10 @@ def test_non_count_aggregates_and_booleans_are_not_suppressed(toolkit):
     got = toolkit.read_only_query("SELECT gender_concept_id = 8507 AS male, 1 AS one, COUNT(*) AS n FROM visit_occurrence "
                                        "JOIN person USING (person_id) GROUP BY 1 ORDER BY 1")
     assert got == [{"male": False, "one": 1, "n": 20}, {"male": True, "one": 1, "n": 20}]
-    # a rate (a count divided by another count) is a share, not a count
-    got = toolkit.read_only_query("SELECT COUNT(*) * 1.0 / (SELECT COUNT(*) FROM visit_occurrence) AS share FROM person")
-    assert got == [{"share": pytest.approx(0.1)}]
+    # a rate (a count divided by another count) is a share, not a count; shown when neither count is small
+    # (test_omcp_rate_classification.py covers shares of small counts)
+    got = toolkit.read_only_query("SELECT COUNT(*) FILTER (WHERE person_id IN (1, 2)) * 1.0 / COUNT(*) AS share FROM visit_occurrence")
+    assert got == [{"share": pytest.approx(0.5)}]
     # rounding a sum of values is not refused
     got = toolkit.read_only_query("SELECT ROUND(SUM(year_of_birth), 1) AS s FROM visit_occurrence JOIN person USING (person_id)")
     assert got == [{"s": 78600}]
