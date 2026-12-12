@@ -1,0 +1,204 @@
+# Statistical and clinical validation readiness checklist
+
+**Status: Proposed.** Nothing in this document says the package is statistically or clinically validated. It lists the evidence that
+must exist before an independent statistical or clinical reviewer is asked to sign off, and what the repository already holds toward it.
+
+A passing test suite alone is not statistical or clinical approval.
+
+These files live in `validation/` rather than `docs/validation/`: `docs/` is where pkgdown builds the website, and it is git-ignored and cleaned on every build.
+
+## Three levels of claim
+
+| Level | What may be claimed | Who signs |
+| --- | --- | --- |
+| Software validated | The code passes independent technical and numerical reference tests. | Package maintainer |
+| Statistically validated | The methods have been checked independently, including simulations, assumptions and uncertainty. | Independent statistician |
+| Clinically validated | The phenotypes and outcomes have clinical review and reference-standard evidence. | Independent clinical reviewer |
+
+No level has been reached for the package as a whole. Individual items below say where evidence exists.
+
+## How this is maintained
+
+This is an ongoing programme, not a one-off review.
+
+1. **Every pull request** that changes statistical, cohort, phenotype, privacy (OMCP, suppression) or ETL code adds or updates its tests
+   in [`TEST_REGISTER.md`](TEST_REGISTER.md) and the evidence column of the matching item here. A change that removes or weakens a
+   check says so in the PR and in [`KNOWN_LIMITATIONS.md`](KNOWN_LIMITATIONS.md).
+2. **Before each release** the maintainer reviews the milestone table below, updates *Last reviewed*, and records open critical or
+   high findings with their disposition in the release notes. A release does not claim any level of validation that the table does not support.
+3. **Sign-offs** are recorded only by the person who gives them, with date, release and source revision. None are recorded yet.
+
+### Milestone status
+
+| Milestone | Scope | Owner | Status | Evidence | Last reviewed |
+| --- | --- | --- | --- | --- | --- |
+| 1. Immediate correctness | OMCP share classification; survival `alpha`; competing risks with one event type absent; survival inputs and event-time edge cases; AUPRC and weighted-metric reference tests | Package maintainer | In review | Survival, metric and OMCP reference tests in the Milestone 1 PR; AUPRC ties and OMCP casts in PR 175 | 2026-12-12 |
+| 2. Statistical validation | Propensity scores, weights and overlap, matching, survival and competing-risk simulations, calibration and decision curves | Package maintainer, then independent statistician | Not started | — | — |
+| 3. Cohort and ETL validation | Cohort membership fixtures, phenotype concept sets, index dates and outcome windows, OMOP integrity and reconciliation, vocabulary mapping review | Package maintainer | Partly evidenced | Circe parity, DQD, key checks, cross-language parity (see sections 2 and 3) | — |
+| 4. Clinical validation | Phenotype specifications, independent clinical review, reference-standard validation, sensitivity and PPV, subgroup and external validation | Clinical reviewer (to be named) | Not started | — | — |
+| 5. Release governance | Enforced CI and coverage thresholds, mutation testing, validation dossier, statistical and clinical approval | Package maintainer | Partly evidenced | CI, coverage reporting, API freeze, environment pins (section 6) | — |
+
+Status values: Not started, Partly evidenced, In review, Evidence complete (awaiting sign-off), Signed off.
+
+## Evidence key
+
+The **Repository evidence** column names what exists today. "None" means no evidence yet. Evidence is not approval.
+
+## 1. Statistical methods and numerical correctness
+
+### 1.1 Survival (Kaplan-Meier)
+
+| Requirement | Repository evidence |
+| --- | --- |
+| KM estimates against an independent reference | `tests/test_survival_validation.py`, `tests/testthat/test-survival-validation.R`: values from `survival::survfit`; R test also compares live when `survival` is installed |
+| Greenwood standard errors and intervals (log-log, plain) | Same tests, to 1e-6 |
+| Requested `alpha` sets the critical value | Same tests (80% and 90% intervals); fixed in the Milestone 1 PR (Python ignored `alpha`) |
+| Median survival and survival at given times | Median = first time S ≤ 0.5; `predict_at_time()` exists. No reference test yet |
+| Events and censoring at the same time | Same tests (censored subjects stay in the risk set at that time) |
+| Events at time zero; negative times refused | Same tests; fixed in the Milestone 1 PR (time-0 rows were dropped) |
+| Status codes validated, unsupported codes refused | Same tests; fixed in the Milestone 1 PR |
+| All-censored, all-event, single-event data | All-censored and all-event tested; single-event not yet |
+| Sparse events, small risk sets, survival reaching 0 | Survival reaching 0 tested; sparse-event simulation not yet (Milestone 2) |
+| Numbers at risk and events correct | Same tests |
+| Federated survival (`consortium_survival_meta_analysis`) | Fixed 95% intervals, no `alpha`; no reference test (see KNOWN_LIMITATIONS) |
+
+### 1.2 Competing risks
+
+| Requirement | Repository evidence |
+| --- | --- |
+| Aalen-Johansen CIF against an independent implementation | Same tests, against `survfit` multi-state `pstate` |
+| Primary and competing event classification, custom codes | Same tests; fixed in the Milestone 1 PR (`event_code` / `competing_code` were ignored) |
+| Only primary events / only competing events / no events | Same tests; fixed in the Milestone 1 PR (competing-only data were counted as primary) |
+| Simultaneous primary and competing events | Covered by the reference data (time 2) |
+| Tie rule for same-day events documented | Events at the same time share one risk set; no ordering is applied (KNOWN_LIMITATIONS) |
+| CIFs non-decreasing; sum ≤ 1 | Same tests (sum equals 1 − all-cause KM) |
+| Cause-specific hazard vs Fine-Gray distinguished | `fine_gray_estimator()` is a one-step score approximation without censoring weights, not a Fine-Gray regression (KNOWN_LIMITATIONS). No comparison with `cmprsk::crr` yet |
+| CIF intervals | Approximate variance, not the Aalen or delta-method variance; not validated (KNOWN_LIMITATIONS, Milestone 2) |
+
+### 1.3 Propensity scores and matching
+
+| Requirement | Repository evidence |
+| --- | --- |
+| PS estimation, ATE/ATT/stabilised weights, SMD, matching | `tests/test_propensity.py`, AIPW (R `estimate_ate_aipw`, stratified) and `scripts/ohdsi_parity_cohortmethod.R`. No independent-package numerical comparison recorded yet |
+| Missing covariates, separation, poor overlap, extreme weights | None |
+| Weight distributions, effective sample size, trimming, estimand changes | None documented |
+| Matching with/without replacement, caliper, ratio, row-order invariance | None |
+
+### 1.4 Prediction and model performance
+
+| Requirement | Repository evidence |
+| --- | --- |
+| ROC-AUC against an independent reference | `tests/test_metric_reference.py`, `tests/testthat/test-metric-reference.R`: every package AUROC helper against scikit-learn, ties, any row order |
+| AUPRC including ties | Same tests; `model_ablation` fixed in PR 175 (`tests/test_auprc_ties.py`) |
+| Row-order invariance | Same tests |
+| Weighted metrics | `model_ablation` weighted bootstrap equals repeated rows (PR 175); study report uses scikit-learn `sample_weight`; pooled `auprc_weighted` is an n-weighted mean, not exact (documented in `telemetry`) |
+| Bootstrap intervals and resampling unit | Not documented |
+| Calibration-in-the-large, slope, Brier | Implemented (`telemetry.calibration_fit`, `transport`); no reference test yet |
+| Decision curves / net benefit | Implemented (`decision_curve_analysis`); no reference test yet |
+| Empty, single-class, imbalanced outcomes; non-finite predictions | Single-class tested for `transport`; others not yet |
+| Threshold selection and intended use documented | Not yet |
+
+### 1.5 Simulation
+
+None yet. Needed for Milestone 2: null and known effects, bias, coverage, type I error and power, sparse outcomes, censoring and
+competing events, confounding, missing data, misspecification and poor overlap, with seeds and parameters under version control.
+
+## 2. Cohort and phenotype validity
+
+| Requirement | Repository evidence |
+| --- | --- |
+| Cohort definitions run the same as the OHDSI reference | Native Circe compiler vs CirceR: 896 accepted definitions give the same people and dates on samples of real CDMs (`scripts/ohdsi_parity_circe_on_cdm.R`, `scripts/ohdsi_parity_circe_synthetic.R`) |
+| Inclusion/exclusion, index date, washout, observation period | Study decisions tested (`tests/test_study_decisions.py`); no expected-membership fixtures per cohort yet |
+| Features from vocabulary hierarchies, not hand lists | Project rule; Charlson from `concept_ancestor` checked against FeatureExtraction (`scripts/ohdsi_parity_charlson.R`) |
+| Versioned phenotype specifications and concept sets | Concept sets in `inst/`; no clinical specification documents yet |
+| Outcome ascertainment (readmission, death, transfers) | Documented in the study vignettes; no reviewer-approved classification rules |
+| Clinical review of phenotypes | None |
+
+## 3. OMOP CDM and ETL integrity
+
+| Requirement | Repository evidence |
+| --- | --- |
+| Supported CDM version | CDM 5.4 DDL shipped |
+| Keys and referential integrity | Key checks (`tests/test_schema_keys_numeric.py`, `test_v064b_integrity.py`) |
+| Data quality | DQD official workflow (`dqd-official.yml`) and concept-level checks (`tests/test_dqd_concept_level.py`) |
+| R and Python give the same results | `tests/cross_language`, `cross-language.yml`, `test_etl_parity.py`, `test_backend_parity.py` |
+| Source-to-target counts, idempotence, interrupted loads | Partly (reconciliation module); no reconciliation report yet |
+| Vocabulary mapping review, custom mappings justified | None |
+| Mechanical parity kept apart from clinical mapping accuracy | Parity tests are mechanical only; no clinical mapping review |
+
+## 4. Privacy and federated analysis
+
+| Requirement | Repository evidence |
+| --- | --- |
+| OMCP threat model | Module notes in `omcp_server.py` and the disclosure vignette; no separate threat-model document yet |
+| Minimum-cell policy | OMCP 5 for exploration; exported tables 11 |
+| Direct and aliased counts, casts, text, arithmetic, CTEs, subqueries | `tests/test_omcp_cast_suppression.py` (PR 175) |
+| Scalar subqueries and other aggregates as denominators; shares | `tests/test_omcp_rate_classification.py` (Milestone 1 PR) |
+| HAVING probes, differencing across queries | Not prevented; documented as residual risk |
+| Errors do not show protected values | Not tested yet |
+| Pooling refuses incompatible site bundles | `check_pooling_compatibility()` and run provenance (`tests/test_run_provenance_0490.py`) |
+| DataSHIELD path | dsOMOP local pilot (`scripts/dsomop/`) compares released numbers with plain SQL |
+
+Small-cell suppression is not differential privacy and must not be described as such.
+
+## 5. Clinical validation
+
+None of the following exists yet. Each needs a named clinical reviewer, and the results live where governance allows (aggregate
+summaries in the repository, patient-level adjudication at the site).
+
+- A clinical owner and a written specification for each phenotype and outcome intended for clinical use.
+- Independent review of inclusion and exclusion criteria, concept sets, index events, outcomes, windows and washout, with
+  disagreements and their resolution recorded.
+- A reference standard (chart review or equivalent) with sampling of algorithm-positive and algorithm-negative patients,
+  independent adjudicators and agreement measured.
+- Sensitivity and PPV with confidence intervals (specificity and NPV when the sampling supports them), by subgroup and over time,
+  with performance criteria agreed with clinicians before results are seen.
+
+## 6. Reproducibility and software quality
+
+| Requirement | Repository evidence |
+| --- | --- |
+| Coverage thresholds | Coverage reported to Codecov (Python about 90%, R about 84% at the last review); thresholds proposed, not enforced |
+| Mutation testing | None |
+| Required CI checks | CI on every PR; branch rulesets proposed |
+| OS and architectures | CI on Linux; arm64 image build (`dgx-build.yml`); Windows by hand only |
+| Pinned dependencies, versions recorded | `constraints/`, `renv.lock`, run manifests record package, DuckDB, CDM and vocabulary versions |
+| Examples run in CI | `vignette-code.yml` |
+| Public API stable | API freeze snapshot (`tests/test_api_freeze.py`) |
+| Known limitations published | [`KNOWN_LIMITATIONS.md`](KNOWN_LIMITATIONS.md) |
+| Versioned validation report | None yet |
+
+## 7. Sign-off artifacts
+
+Present: this checklist, [`TEST_REGISTER.md`](TEST_REGISTER.md) (skeleton), [`KNOWN_LIMITATIONS.md`](KNOWN_LIMITATIONS.md) (skeleton).
+
+Still to write: `VALIDATION_PLAN.md`, `STATISTICAL_VALIDATION_REPORT.md`, `CLINICAL_VALIDATION_REPORT.md`,
+`validation/OMCP_THREAT_MODEL.md`, phenotype specifications, simulation scripts and results, ETL reconciliation reports, and
+clinical review and adjudication records (kept where governance requires).
+
+## 8. Approval criteria
+
+**Statistical approval.** Critical statistical defects resolved or formally accepted; independent reference comparisons and
+simulations reviewed; intervals validated; assumptions and estimands documented; independent statistician's approval recorded.
+
+**Clinical approval.** Intended use documented; phenotype and outcome definitions reviewed and approved; reference-standard
+validation done where required; performance criteria met or limitations accepted; independent clinical reviewer's approval recorded.
+
+**Release approval.** Both approvals available; required CI passed; known limitations published; evidence tied to a release and
+source revision; no open critical or high finding without a recorded disposition.
+
+## Next work, in reviewable pieces
+
+Each item is meant to be one pull request.
+
+- **M2a** Propensity scores against an independent package (WeightIt / MatchIt or `CohortMethod`), with weight distributions,
+  effective sample size and extreme-overlap tests.
+- **M2b** Matching: with and without replacement, caliper, ratio, row-order invariance.
+- **M2c** Survival and competing-risk simulations (coverage of KM and CIF intervals); replace the CIF variance with the
+  Aalen-Johansen (delta-method) variance; compare `fine_gray_estimator()` with `cmprsk::crr` or rename it.
+- **M2d** Calibration, Brier and decision-curve reference tests; document bootstrap units.
+- **M3a** Expected-membership fixtures for each shipped cohort (index date, washout, repeated events, overlapping episodes).
+- **M3b** ETL reconciliation report (source-to-target counts, idempotence) and a vocabulary-mapping review template.
+- **M4** Phenotype specification template and clinical review record template (needs a named clinical reviewer; no records invented).
+- **M5a** Enforce coverage thresholds and required checks; **M5b** mutation testing on survival, metrics and OMCP.
+- **Security** `validation/OMCP_THREAT_MODEL.md` and a test that error messages carry no protected values.
