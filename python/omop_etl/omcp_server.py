@@ -12,7 +12,16 @@ OMOP CDM v5.4 databases:
 - Refuses ``SELECT *`` at any depth, whole-row references, columns taken by position and functions that collect values into
   one cell, since each would return blocked columns without naming them.
 - Caps every result at ``MAX_ROWS`` (1000) rows and says so when rows were left out.
-- Suppresses counts below ``min_cell_count`` (default 5; 1 turns this off), whatever the column is called.
+- Suppresses counts below ``min_cell_count`` (default 5; 1 turns this off), whatever the column is called, when a count is
+  returned as a number of any type (integer, decimal, float), aliased, cast to a numeric type, wrapped in ``COALESCE``, summed,
+  or passed up from a CTE or subquery. A count of 0 is shown as 0: it says nobody matched, which identifies no one.
+- Refuses a query whose select list (at any depth) turns a count into something else: text (``CAST(COUNT(*) AS VARCHAR)``,
+  ``||``, ``concat``, ``format``), arithmetic other than a share of another count (``-COUNT(*)``, ``COUNT(*) * 1000``,
+  ``COUNT(*) / 8``), comparisons, ``CASE`` or other functions. Each would return a small count in a form the suppression could
+  not recognise. Filtering on a count in ``WHERE`` / ``HAVING`` is allowed.
+
+Small-count suppression is a limited disclosure control. It does not stop differencing (two allowed queries subtracted), probing
+(``HAVING COUNT(*) = 3`` shows whether a group of 3 exists), or a share whose denominator is made to equal 1.
 
 Results with one row per person, stay or event (``GROUP BY person_id``) are allowed. Such rows are individual-level data even
 without names: whatever a query returns goes to the model that asked, so expose the server only to people and models that may
@@ -22,13 +31,17 @@ see the data, and do not publish those rows.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import decimal
 import json
+import math
+import numbers
 from pathlib import Path
 import re
 from typing import Any, Iterator
 import warnings
 
 import duckdb
+import numpy as np
 
 from ._duckdb_compat import fetchone
 
@@ -96,22 +109,97 @@ def _functions(x: Any, *, windows: bool = True) -> set[str]:
             if d.get("class") == "FUNCTION" or (windows and d.get("class") == "WINDOW")}
 
 
-def _count_columns(node: dict[str, Any]) -> list[bool]:
-    """For each output column, whether it holds a count (under any name, or passed up from a subquery)."""
+def _count_names(node: dict[str, Any]) -> set[str]:
+    """Every name under which a count is passed on: aliases of expressions with a counter, and columns renamed by position."""
     names = {str(d["alias"]).lower() for d in _walk(node) if d.get("alias") and d.get("class") and _functions(d) & _COUNTERS}
     for d in _walk(node):  # WITH a(g, k) AS ... and FROM (...) AS a(g, k) rename the columns by position: treat them all as counts
         for key in ("aliases", "column_name_alias"):
             names |= {str(v).lower() for v in d.get(key) or []}
+    return names
+
+
+def _has_count(e: Any, names: set[str]) -> bool:
+    refs = {str(d["column_names"][-1]).lower() for d in _walk(e) if d.get("class") == "COLUMN_REF" and d.get("column_names")}
+    return bool(_functions(e) & _COUNTERS or refs & names or any(r.split("(")[0] in _COUNTERS for r in refs))
+
+
+def _args(d: dict[str, Any]) -> list[Any]:
+    """The arguments of a function node (``children`` before DuckDB 2.0, ``arguments`` of ``{name, expression}`` after)."""
+    if d.get("children") is not None:
+        return list(d["children"])
+    return [a.get("expression", a) if isinstance(a, dict) else a for a in d.get("arguments") or []]
+
+
+def _is_rate(e: Any) -> bool:
+    """A count divided by something that is not a constant: a share, not a count. (A count divided by a constant is still a count.)"""
+    for d in _walk(e):
+        if d.get("class") == "FUNCTION" and str(d.get("function_name")).lower() in ("/", "//", "divide"):
+            args = _args(d)
+            den = args[1] if len(args) > 1 else None
+            while isinstance(den, dict) and den.get("class") == "CAST":
+                den = den.get("child")
+            if not (isinstance(den, dict) and den.get("class") == "CONSTANT"):
+                return True
+    return False
+
+
+# what may stand between a count and the result: casts, COALESCE, rounding and aggregates of counts (SUM of per-group counts, MAX,
+# ...). Each keeps a small count a small number, which the value check then suppresses.
+_KEEPS_COUNT = _COUNTERS | {"min", "max", "avg", "mean", "median", "coalesce", "ifnull", "round", "floor", "ceil", "ceiling", "trunc", "abs"}
+
+
+def _count_misuse(e: Any, names: set[str]) -> str | None:
+    """The first operation in ``e`` that turns a count into something else (text, arithmetic, a comparison, CASE, another function),
+    or None. A scalar subquery is judged on its own select list."""
+    if isinstance(e, list):
+        return next((m for m in (_count_misuse(v, names) for v in e) if m), None)
+    if not isinstance(e, dict):
+        return None
+    cls = e.get("class")
+    if cls == "SUBQUERY":
+        return None
+    if cls:
+        name = str(e.get("function_name") or "").lower()
+        keeps = (cls in ("CAST", "COLUMN_REF", "CONSTANT") or (cls == "OPERATOR" and e.get("type") == "OPERATOR_COALESCE")
+                 or (cls in ("FUNCTION", "WINDOW") and name in _KEEPS_COUNT))
+        if not keeps and _has_count(e, names):
+            return name or str(e.get("type") or cls).lower()
+    return next((m for m in (_count_misuse(v, names) for k, v in e.items() if k not in ("filter", "order_bys")) if m), None)
+
+
+def _check_count_expressions(node: dict[str, Any]) -> None:
+    """Refuse a query that returns a count, anywhere in its select lists, as anything but the count itself."""
+    names = _count_names(node)
+    for d in _walk(node):
+        if d.get("type") != "SELECT_NODE":
+            continue
+        for e in d.get("select_list") or []:
+            if _is_rate(e):
+                continue
+            bad = _count_misuse(e, names)
+            if bad:
+                raise OmcpSecurityError(f"A count may be returned only as a number, aliased, cast to a numeric type or summed; this query "
+                                        f"applies {bad!r} to a count, which would get around small-count suppression. Return the count "
+                                        f"itself (or filter on it in WHERE / HAVING).")
+
+
+def _count_columns(node: dict[str, Any]) -> list[bool]:
+    """For each output column, whether it holds a count (under any name, or passed up from a subquery)."""
+    names = _count_names(node)
     while node.get("type") in ("SET_OPERATION_NODE", "CTE_NODE"):
         node = node.get("child") or node.get("left") or (node.get("children") or [{}])[0]
+    return [_has_count(e, names) and not _is_rate(e) for e in node.get("select_list") or []]
 
-    def is_count(e: Any) -> bool:
-        if _functions(e) & {"/", "//", "divide"}:
-            return False  # a rate
-        refs = {str(d["column_names"][-1]).lower() for d in _walk(e) if d.get("class") == "COLUMN_REF" and d.get("column_names")}
-        return bool(_functions(e) & _COUNTERS or refs & names or any(r.split("(")[0] in _COUNTERS for r in refs))
 
-    return [is_count(e) for e in node.get("select_list") or []]
+def _small_count(v: Any, k: int) -> bool:
+    """Whether ``v`` is a whole number with 0 < v < k, whatever numeric type holds it (int, float, Decimal, numpy)."""
+    if isinstance(v, (bool, np.bool_)) or not isinstance(v, (numbers.Real, decimal.Decimal)):
+        return False
+    try:
+        x = float(v)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return math.isfinite(x) and x.is_integer() and 0 < x < k
 
 
 def validate_omcp_sql(sql: str) -> str:
@@ -132,6 +220,7 @@ def validate_omcp_sql(sql: str) -> str:
     if _FORBIDDEN_PHI_COLUMNS.search(cleaned):
         raise OmcpSecurityError("Query references forbidden *_source_value or PHI columns.")
     node = _parse(cleaned)
+    _check_count_expressions(node)
     tables: set[str] = set()
     for d in _walk(node):
         if d.get("class") == "STAR":
@@ -188,7 +277,7 @@ class OmcpToolkit:
         ]
 
     def safe_aggregate_query(self, sql: str, *, max_rows: int = 200) -> list[dict[str, Any]]:
-        """Execute a validated read-only query and suppress small integer counts.
+        """Execute a validated read-only query and suppress small counts (see the module notes for what counts as a count).
 
         At most ``max_rows`` rows come back, never more than 1000; a warning says when rows were left out. A result may have
         one row per person, stay or event. Those rows are individual-level data: use them for the analysis, do not publish them.
@@ -202,21 +291,20 @@ class OmcpToolkit:
             warnings.warn(f"only the first {limit} rows are returned: the query has more (the cap is {MAX_ROWS})", stacklevel=2)
 
         is_count = _count_columns(_parse(validated))
-        count_cols = {c for c, yes in zip(df.columns, is_count) if yes} if len(is_count) == len(df.columns) else set(df.columns)
+        known = len(is_count) == len(df.columns)
+        count_cols = {c for c, yes in zip(df.columns, is_count) if yes} if known else set(df.columns)
         records: list[dict[str, Any]] = []
         for row in df.to_dict(orient="records"):
             suppressed: dict[str, Any] = {}
             for k, v in row.items():
-                if (
-                    isinstance(v, (int, float))
-                    and not isinstance(v, bool)
-                    and 0 < v < self.min_cell_count
-                    and k in count_cols
-                    and float(v).is_integer()
-                ):
-                    suppressed[k] = f"<{self.min_cell_count}"
+                if k in count_cols and known and isinstance(v, (str, bytes)):
+                    raise OmcpSecurityError(f"Column {k!r} returns a count as text, which would get around small-count suppression; "
+                                            f"return it as a number.")
+                if k in count_cols and isinstance(v, str) and not known:
+                    small = bool(re.fullmatch(r"\s*\d+(\.0*)?\s*", v)) and 0 < float(v) < self.min_cell_count
                 else:
-                    suppressed[k] = v
+                    small = k in count_cols and _small_count(v, self.min_cell_count)
+                suppressed[k] = f"<{self.min_cell_count}" if small else v
             records.append(suppressed)
         return records
 

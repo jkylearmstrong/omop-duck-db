@@ -171,7 +171,8 @@ def test_omcp_cannot_reach_a_file_even_past_the_text_checks(toolkit):
     ("WITH a AS (SELECT gender_concept_id AS g, count(*) AS k FROM person GROUP BY 1) SELECT g, k AS z FROM a ORDER BY g",
      [{"g": 1, "z": "<5"}, {"g": 2, "z": 17}]),
     ("SELECT sum(CASE WHEN gender_concept_id = 1 THEN 1 ELSE 0 END) AS f FROM person", [{"f": "<5"}]),
-    ("SELECT count(*) / 8 AS ratio, avg(gender_concept_id) AS m FROM person", [{"ratio": 2.5, "m": 1.85}]),
+    # a share over another count is not a count (a count divided by a constant is, and is refused: tests/test_omcp_cast_suppression.py)
+    ("SELECT count(*) * 1.0 / (SELECT count(*) FROM person) AS share, avg(gender_concept_id) AS m FROM person", [{"share": 1.0, "m": 1.85}]),
 ])
 def test_omcp_suppresses_small_counts_under_any_name(toolkit, sql, want):
     assert toolkit.safe_aggregate_query(sql) == want
