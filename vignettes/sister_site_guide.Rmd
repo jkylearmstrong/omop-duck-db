@@ -210,7 +210,7 @@ print(result.data["pooled_estimate"], result.data["se"])
 print(result.data["compatibility"]["allowed"])  # the checks you chose to ignore: none here
 ```
 
-A difference, or a version that no site recorded, raises `PoolingCompatibilityError`, which names the check and the sites. If you decide that it does not matter, pass
+A difference, or a version or options that no site recorded, raises `PoolingCompatibilityError`, which names the check and the sites. If you decide that it does not matter, pass
 `allow_mismatch=["package_version"]` (the name of the check); the difference stays in `result.data["compatibility"]["allowed"]`.
 
 In R, `write_run_manifest()`, `check_pooling_compatibility()` and `federated_meta_analysis()` do the same, and manifests from R and Python can be pooled together.

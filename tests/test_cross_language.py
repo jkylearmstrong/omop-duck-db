@@ -67,6 +67,12 @@ def test_python_and_r_agree(tmp_path):
     (work / "r_copy").mkdir()
     # fixtures, saved to files; each language works on its own copy
     cons, dqd, target = cc._cdm(), dq._gap_cdm(), rc._cdm()
+    # versions on record, so that the manifests below can be pooled and both languages are seen to read the same ones
+    dqd.execute("INSERT INTO vocabulary (vocabulary_id, vocabulary_name, vocabulary_version, vocabulary_concept_id) "
+                "VALUES ('None', 'OMOP Standardized Vocabularies', 'v5.0 27-FEB-26', 0)")
+    dqd.execute("INSERT INTO cdm_source (cdm_source_name, cdm_source_abbreviation, cdm_holder, source_release_date, cdm_release_date, "
+                "cdm_version, cdm_version_concept_id, vocabulary_version) VALUES "
+                "('synthetic', 'syn', 'synthetic', DATE '2020-01-01', DATE '2020-01-01', '5.4', 756265, 'v5.0 27-FEB-26')")
     paths = {"cons.duckdb": cons, "dqd.duckdb": dqd, "target.duckdb": target}
     for name, con in paths.items():
         _save(con, work / name)

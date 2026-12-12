@@ -10,7 +10,7 @@ run_dqd_catalog(
   cdm_version = "5.4",
   tables = NULL,
   threshold_pct = 0,
-  value_completeness_threshold_pct = 100,
+  value_completeness_threshold_pct = NULL,
   zero_concept_threshold_pct = 10,
   death_grace_days = 60L,
   today = Sys.Date(),
@@ -33,7 +33,9 @@ run_dqd_catalog(
 
 \item{threshold_pct}{A conformance or plausibility check fails when its violating share exceeds this percentage (default 0).}
 
-\item{value_completeness_threshold_pct}{\code{measureValueCompleteness} fails a field at or above this NULL share (default 100, fully empty).}
+\item{value_completeness_threshold_pct}{\code{measureValueCompleteness} fails every field at or above this NULL share (100 flags each fully
+empty field). The default \code{NULL} fails only a required field that is fully empty: the CDM lets the others be empty, so an empty one
+passes with \code{pct_violated_rows} 100.}
 
 \item{zero_concept_threshold_pct}{\code{standardConceptRecordCompleteness} fails above this share of \verb{*_concept_id = 0} (default 10).}
 

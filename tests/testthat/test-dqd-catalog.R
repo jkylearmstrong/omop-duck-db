@@ -33,6 +33,12 @@ test_that("a clean CDM passes the structural checks", {
   expect_equal(dqd_by(res, "cdmTable", "visit_occurrence")$execution_status, "PASSED")
   expect_equal(dqd_by(res, "isRequired", "visit_occurrence", "person_id")$execution_status, "PASSED")
   expect_equal(dqd_by(res, "measureValueCompleteness", "death", "death_date")$execution_status, "NOT_APPLICABLE")
+  # the CDM lets provider_id be empty: reported, not failed, as in the official DQD; an explicit threshold flags it
+  empty <- dqd_by(res, "measureValueCompleteness", "person", "provider_id")
+  expect_equal(empty$pct_violated_rows, 100)
+  expect_false(empty$failed)
+  strict <- run_dqd_catalog(dqd_cdm(), today = dqd_today, tables = "person", value_completeness_threshold_pct = 100)
+  expect_true(dqd_by(strict, "measureValueCompleteness", "person", "provider_id")$failed)
 })
 
 test_that("planted defects are flagged, as the official DQD counts them", {

@@ -39,6 +39,11 @@ def test_clean_cdm_passes_structural_checks():
     assert _by(res, "isRequired", "visit_occurrence", "person_id")["execution_status"] == "PASSED"
     assert _by(res, "isPrimaryKey", "person", "person_id")["execution_status"] == "PASSED"
     assert _by(res, "measureValueCompleteness", "death", "death_date")["execution_status"] == "NOT_APPLICABLE"   # empty table
+    # the CDM lets provider_id be empty: reported, not failed, as in the official DQD; an explicit threshold flags it
+    empty = _by(res, "measureValueCompleteness", "person", "provider_id")
+    assert empty["pct_violated_rows"] == 100 and not empty["failed"]
+    strict = run_dqd_catalog(_con(), today=TODAY, tables=["person"], value_completeness_threshold_pct=100)
+    assert _by(strict, "measureValueCompleteness", "person", "provider_id")["failed"]
 
 
 def test_concept_checks_domain_and_standard_validity():

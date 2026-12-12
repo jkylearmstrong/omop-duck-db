@@ -103,15 +103,18 @@ def _q(name: str) -> str:
 
 def run_dqd_catalog(con: duckdb.DuckDBPyConnection, output_json: str | Path | None = None, *, cdm_version: str = "5.4",
                     tables: Sequence[str] | None = None, threshold_pct: float = 0.0,
-                    value_completeness_threshold_pct: float = 100.0, zero_concept_threshold_pct: float = 10.0,
+                    value_completeness_threshold_pct: float | None = None, zero_concept_threshold_pct: float = 10.0,
                     death_grace_days: int = 60, today: datetime.date | None = None,
                     strict_domains: bool = False, source_concept_threshold_pct: float = 100.0,
                     person_completeness_threshold_pct: float = 100.0, concept_level: bool = True,
                     concept_threshold_pct: float | None = None,
                     concept_level_file: str | Path | None = None) -> dict[str, Any]:
     """Generates and runs the catalog checks. A check fails when its violating share exceeds its threshold
-    (``threshold_pct`` for conformance and plausibility; ``value_completeness_threshold_pct`` fails a field at or above
-    that NULL share, so the default flags fully-empty fields; ``zero_concept_threshold_pct`` for unmapped concepts).
+    (``threshold_pct`` for conformance and plausibility; ``zero_concept_threshold_pct`` for unmapped concepts).
+
+    ``measureValueCompleteness`` reports the NULL share of every field. By default only a required field that is fully empty fails: the
+    CDM lets the others be empty (``person.provider_id``, ``visit_detail_id``), so an empty one passes with ``pct_violated_rows`` 100.
+    ``value_completeness_threshold_pct`` fails every field at or above that NULL share, optional ones too (100 flags each fully empty field).
 
     ``fkDomain``, ``fkClass`` and ``isStandardValidConcept`` need a populated ``concept`` table with ``domain_id`` /
     ``concept_class_id`` (and ``standard_concept`` / ``invalid_reason``); without them those checks are not generated.
@@ -192,8 +195,9 @@ def run_dqd_catalog(con: duckdb.DuckDBPyConnection, output_json: str | Path | No
             nulls, zeros = row[2 * i], row[2 * i + 1]
             if not c.nullable:
                 add("isRequired", tbl, c.name, f"{tbl}.{c.name} is NOT NULL in the CDM.", nulls, n, threshold_pct)
+            strict = value_completeness_threshold_pct is not None
             add("measureValueCompleteness", tbl, c.name, f"Share of NULL values in {tbl}.{c.name}.", nulls, n,
-                value_completeness_threshold_pct, cmp="ge")
+                value_completeness_threshold_pct if strict else 100.0, cmp="ge" if strict or not c.nullable else "gt")
             if c.name.endswith("_concept_id") and not c.name.endswith("source_concept_id"):
                 # like the official DQD, the denominator is the rows where the concept field is not NULL
                 add("standardConceptRecordCompleteness", tbl, c.name, f"Share of {tbl}.{c.name} = 0 (unmapped).", zeros, n - nulls,

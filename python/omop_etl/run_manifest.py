@@ -278,8 +278,8 @@ def check_pooling_compatibility(manifests: Mapping[str, Mapping[str, Any] | str 
     ``run_manifest.json`` from Python or R). Compared (``checks``, see :data:`POOLING_CHECKS`): ``package_version`` exactly,
     ``duckdb_version`` by major.minor, ``vocabulary_version`` exactly, ``cdm_version`` by major.minor, and ``options`` (the
     manifest's ``options`` dict) key by key. A value that is unknown at some sites but known at others is a difference too, and so
-    is a version that no site recorded, since nothing shows that the sites agree; it is also listed under ``unrecorded``.
-    ``options`` that no site recorded are only listed there. Each difference not named in ``allow`` raises :class:`PoolingCompatibilityError`, whose message lists the labels and values; otherwise returns the
+    is a version, or the ``options``, that no site recorded, since nothing shows that the sites agree; it is also listed under
+    ``unrecorded``. Each difference not named in ``allow`` raises :class:`PoolingCompatibilityError`, whose message lists the labels and values; otherwise returns the
     report ``{"sites", "values": {check: {value: [labels]}}, "differences": [...], "allowed": [...], "unrecorded": [...]}``.
     Labels must already be anonymous: the report goes into shareable run records. This is the one pooling check of the package:
     every entry point that pools site outputs should call it rather than compare versions itself.
@@ -302,6 +302,10 @@ def check_pooling_compatibility(manifests: Mapping[str, Mapping[str, Any] | str 
     values: dict[str, dict[str, list[str]]] = {}
     differences: list[dict[str, Any]] = []
     for check in checks:
+        if check == "options" and len(stamps) > 1 and all(s["options"] is None for s in stamps.values()):
+            values[check] = {"unknown": list(stamps)}
+            differences.append({"check": check, "values": values[check]})
+            continue
         if check == "options":
             keys = sorted({k for s in stamps.values() for k in (s["options"] or {})})
             diff_keys = [k for k in keys if len({_option_json((s["options"] or {}).get(k)) for s in stamps.values()}) > 1]
@@ -336,7 +340,7 @@ def check_pooling_compatibility(manifests: Mapping[str, Mapping[str, Any] | str 
             lines.append(f"  {d['check']}{extra} {what} -> {vals}\n    why it matters: {POOLING_CHECKS[d['check']]}")
         raise PoolingCompatibilityError(
             "the site outputs cannot be pooled as they are:\n" + "\n".join(lines) +
-            "\nRe-run the sites on the same release, DuckDB line, vocabulary and CDM version, or name the check(s) in allow=[...] "
+            "\nRe-run the sites on the same release, DuckDB line, vocabulary, CDM version and options, or name the check(s) in allow=[...] "
             "(allow_mismatch=[...] in the pooling functions) to pool anyway (the difference is then recorded).", report)
     return report
 

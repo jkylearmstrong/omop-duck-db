@@ -230,9 +230,8 @@ run_provenance <- function(con = NULL) {
 #'
 #' Compares the sites' manifests (from [write_run_manifest()], or Python's `RunManifest` / site summary packages):
 #' `package_version` exactly, `duckdb_version` by major.minor, `vocabulary_version` exactly, `cdm_version` by major.minor, and
-#' `options` key by key. A value known at some sites but unknown at others is a difference too, and so is a version that no site
-#' recorded, since nothing shows that the sites agree; it is also listed under `unrecorded`. `options` that no site recorded are
-#' only listed there. Version 1 manifests (before the provenance stamp) are
+#' `options` key by key. A value known at some sites but unknown at others is a difference too, and so is a version, or
+#' the `options`, that no site recorded, since nothing shows that the sites agree; it is also listed under `unrecorded`. Version 1 manifests (before the provenance stamp) are
 #' read from their `packages` and `vocabulary` entries, then from top-level or `extra` values. This is the package's one pooling
 #' check: every entry point that pools site outputs calls it. Mirror of Python's
 #' `omop_etl.run_manifest.check_pooling_compatibility()`.
@@ -253,6 +252,11 @@ check_pooling_compatibility <- function(manifests, allow = character(), checks =
   labs <- names(stamps)
   values <- list(); differences <- list()
   for (ck in checks) {
+    if (ck == "options" && length(stamps) > 1L && all(vapply(stamps, function(s) is.null(s$options), logical(1)))) {
+      values[[ck]] <- list(unknown = labs)
+      differences[[length(differences) + 1L]] <- list(check = ck, values = values[[ck]])
+      next
+    }
     if (ck == "options") {
       opts <- lapply(stamps, function(s) s$options)
       keys <- sort(unique(unlist(lapply(opts, names))))
@@ -287,7 +291,7 @@ check_pooling_compatibility <- function(manifests, allow = character(), checks =
     }, character(1))
     stop(structure(class = c("pooling_compatibility_error", "error", "condition"),
                    list(message = paste0("the site outputs cannot be pooled as they are:\n", paste(lines, collapse = "\n"),
-                                         "\nRe-run the sites on the same release, DuckDB line, vocabulary and CDM version, or name the check(s) in ",
+                                         "\nRe-run the sites on the same release, DuckDB line, vocabulary, CDM version and options, or name the check(s) in ",
                                          "allow = (allow_mismatch = in the pooling functions) to pool anyway (the difference is then recorded)."),
                         call = NULL, report = report)))
   }

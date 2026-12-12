@@ -47,7 +47,8 @@ vocabulary and CDM versions, run options); a difference is an error, and the rep
 \item{allow_mismatch}{Checks whose differences are accepted (recorded in the report), or \code{"all"}.}
 }
 \value{
-An object of class \code{federated_meta_analysis} containing pooled estimates and statistics.
+An object of class \code{federated_meta_analysis} containing pooled estimates and statistics. For \code{effect_type} \code{log_or} or \code{log_hr} it
+also holds the odds or hazard ratio: \code{pooled_exp_estimate}, \code{exp_ci_lower} and \code{exp_ci_upper}.
 }
 \description{
 Computes pooled effect estimates across federated DuckDB nodes using the
