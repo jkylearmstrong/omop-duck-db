@@ -173,3 +173,5 @@ ATTACH 'central_vocab.duckdb' AS central_vocab (READ_ONLY);   -- one line, on ev
 - **Production Consortium Deployments**: Automated validation against multi-hospital health network nodes (eDERRI study).
 - **Extended In-Database OHDSI Analytics**: Vectorized execution of Achilles characterization and DataQualityDashboard (DQD) directly inside DuckDB.
 - **Distributed Federated Learning**: Iterative horizontal federated logistic regression and Cox proportional hazards across consortium member nodes without patient-level data sharing.
+
+- **Deep-model comparison report**: a generated, aggregate-only report of the challenger models on the temporal hold-out, kept apart from the manuscript (spec in `testing/deep-model-report-spec.md`). A decision curve and feature attribution (TreeSHAP for trees, grouped permutation for networks) follow the first version.
