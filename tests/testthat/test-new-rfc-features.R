@@ -305,7 +305,7 @@ test_that("Native CIRCE compiler compiles and executes cohort JSON", {
   }'
 
   sql <- compile_circe_to_duckdb(circe_json, target_cohort_id = 10)
-  expect_true(grepl("WITH _cs_resolved AS", sql))
+  expect_true(grepl("_cs_resolved AS", sql))
   expect_true(grepl("10 AS cohort_definition_id", sql))
 
   cohort_res <- execute_circe_cohort(con, circe_json, target_cohort_id = 10)

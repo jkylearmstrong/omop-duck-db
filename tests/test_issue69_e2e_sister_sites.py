@@ -38,6 +38,8 @@ SISTER_NAMES = [
 def _build_central_vocab(vocab_path: Path) -> None:
     con = duckdb.connect(str(vocab_path))
     build_schema(con)
+    # the Athena release row: pooling stops when no site recorded its vocabulary
+    con.execute("INSERT INTO vocabulary (vocabulary_id, vocabulary_name, vocabulary_version, vocabulary_concept_id) VALUES ('None', 'OMOP Standardized Vocabularies', 'v5.0 01-JAN-26', 44819096)")
     con.execute("""
         INSERT INTO concept VALUES
         (201826, 'Type 2 diabetes mellitus', 'Condition', 'SNOMED', 'Clinical Finding', 'S', '44054006', DATE '1970-01-01', DATE '2099-12-31', NULL),

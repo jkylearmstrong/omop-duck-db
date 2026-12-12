@@ -25,7 +25,7 @@ run_bigquery_demo(
 
 \item{scratch_dataset}{A writable \code{"project.dataset"} (default \verb{<billing_project>.omop_duckdb_demo}).}
 
-\item{vocabulary_dataset}{Where \code{concept_ancestor} lives if not in \code{dataset}.}
+\item{vocabulary_dataset}{Where \code{concept} and \code{concept_ancestor} live if not in \code{dataset}.}
 
 \item{cohort_json}{Circe JSON; defaults to \code{inst/cohorts/diabetes_phenotype.circe.json} relative to the working directory (run from the repository root).}
 

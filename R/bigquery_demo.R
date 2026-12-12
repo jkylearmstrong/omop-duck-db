@@ -77,7 +77,7 @@ BIGQUERY_DEMO_UTILIZATION_NOTE <- paste(
 #'
 #' @param circe_json Circe JSON string or file path.
 #' @param cdm,scratch,vocabulary `"project.dataset"` strings: the OMOP CDM, a dataset you may write to, and where
-#'   `concept_ancestor` lives (default `cdm`).
+#'   `concept` and `concept_ancestor` live (default `cdm`).
 #' @param cohort_table,cohort_id Target cohort table (in `scratch`) and cohort definition id.
 #' @return A character vector of GoogleSQL statements, to run in order.
 #' @export
@@ -206,7 +206,7 @@ summarize_bigquery_demo <- function(features, availability = NULL) {
 #' @param output_dir Where the report and SQL are written.
 #' @param dataset Source CDM, `"project.dataset"`.
 #' @param scratch_dataset A writable `"project.dataset"` (default `<billing_project>.omop_duckdb_demo`).
-#' @param vocabulary_dataset Where `concept_ancestor` lives if not in `dataset`.
+#' @param vocabulary_dataset Where `concept` and `concept_ancestor` live if not in `dataset`.
 #' @param cohort_json Circe JSON; defaults to `inst/cohorts/diabetes_phenotype.circe.json` relative to the working directory (run from the repository root).
 #' @param cohort_id Cohort definition id.
 #' @param dry_run `TRUE` compiles and writes the SQL only (no BigQuery call, no credentials).
@@ -264,11 +264,11 @@ run_bigquery_demo <- function(billing_project = NULL, output_dir = "bigquery_dem
   parts <- strsplit(dataset, ".", fixed = TRUE)[[1]]
   present <- timed("preflight", runner$fetch(sprintf("SELECT table_name FROM `%s.%s.INFORMATION_SCHEMA.TABLES`", parts[[1]], parts[[2]])))$table_name
   needed <- c("person", "observation_period", "condition_occurrence", "drug_exposure",
-              if (is.null(vocabulary_dataset)) "concept_ancestor")
+              if (is.null(vocabulary_dataset)) c("concept", "concept_ancestor"))
   missing <- setdiff(needed, present)
   if (length(missing)) {
     stop(dataset, " is missing ", paste(missing, collapse = ", "), " (found: ", paste(sort(present), collapse = ", "),
-         "); pass vocabulary_dataset= if concept_ancestor lives elsewhere", call. = FALSE)
+         "); pass vocabulary_dataset= if concept and concept_ancestor live elsewhere", call. = FALSE)
   }
   stubs <- setdiff(names(.DEMO_OPTIONAL_TABLES), present)
   if (length(stubs)) {

@@ -130,18 +130,24 @@ extract_elixhauser_comorbidities <- function(con,
 #' `dm_uncomp` and `mets` supersedes `malignancy` in the index and in the condition count; the 0/1 category columns
 #' always stay the raw flags.
 #'
-#' Metastatic solid tumour has no standard-concept side and is detected from ICD source values only. Non-melanoma skin
+#' With `code_table = "quan"`, metastatic solid tumour has no standard-concept side and is detected from ICD source values only. Non-melanoma skin
 #' cancer cannot be excluded on the standard side. ICD-9-CM prefixes beginning with `V` can collide with ICD-10-CM
 #' transport-accident codes. All three caveats are described in `PROVENANCE.md`.
 #'
 #' @inheritParams extract_elixhauser_comorbidities
 #' @param hierarchy_adjusted Apply the hierarchy rules to the index and the condition count (default `TRUE`).
 #'   `FALSE` gives the plain weighted sum and the plain count of raw flags.
+#' @param code_table How the 17 categories are defined. `"quan"` (default) is the Quan et al. (2005) ICD code list plus a curated
+#'   set of SNOMED ancestors (`charlson_codes.csv`). `"hierarchy"` (`charlson_codes_hierarchy.csv`) has no code lists: each
+#'   category is one or a few vocabulary concepts and everything below them in `concept_ancestor`, the definition of OHDSI
+#'   FeatureExtraction's Charlson index ("Romano adaptation") with the current concept for metastasis added. It matches
+#'   `condition_concept_id` only, so unmapped records (concept 0) do not count, and it is an error without a vocabulary.
+#'   [compare_charlson_definitions()] shows how the two differ on your data. Same as Python `code_table`.
 #' @return A `data.frame` with the columns, in order: `person_col`, `index_date_col`, the 17 `cci_<category>` flags
 #'   (integer 0/1: mi, chf, pvd, cevd, dementia, copd, rheum, pud, mild_liver, dm_uncomp, dm_comp, plegia, renal,
 #'   malignancy, mod_severe_liver, mets, hiv), `charlson_index` (integer weighted sum) and `cci_total_conditions`
 #'   (integer count of flagged categories).
-#' @seealso [extract_elixhauser_comorbidities()]
+#' @seealso [extract_elixhauser_comorbidities()], [compare_charlson_definitions()]
 #' @examples
 #' con <- DBI::dbConnect(duckdb::duckdb())
 #' DBI::dbExecute(con, "CREATE TABLE condition_occurrence AS
@@ -164,11 +170,57 @@ extract_charlson_index <- function(con,
                                    exclude_index_diagnoses = TRUE,
                                    fallback_on_unmapped = FALSE,
                                    return_mapping_fidelity = FALSE,
-                                   end_inclusive = FALSE) {
-  .comorb_profile(con, .comorb_charlson, "extract_charlson_index", cohort_table, cohort_id, person_col,
+                                   end_inclusive = FALSE,
+                                   code_table = "quan") {
+  files <- c(quan = "charlson_codes.csv", hierarchy = "charlson_codes_hierarchy.csv")
+  if (length(code_table) != 1L || !code_table %in% names(files)) {
+    stop(sprintf("code_table must be one of %s, got '%s'.", paste(sprintf("'%s'", names(files)), collapse = ", "), paste(code_table, collapse = ", ")), call. = FALSE)
+  }
+  spec <- .comorb_charlson
+  spec$file <- files[[code_table]]
+  .comorb_profile(con, spec, "extract_charlson_index", cohort_table, cohort_id, person_col,
                   index_date_col, lookback_days, source_and_standard, hierarchy_adjusted, exclude_index_diagnoses,
                   fallback_on_unmapped = fallback_on_unmapped, return_mapping_fidelity = return_mapping_fidelity,
                   end_inclusive = end_inclusive)
+}
+
+#' Compare the vocabulary-hierarchy Charlson definition with the ICD code lists on one cohort
+#'
+#' Runs [extract_charlson_index()] with `code_table = "quan"` and `code_table = "hierarchy"` and counts, per category, the cohort
+#' rows each one flags. Use it before switching a study from one definition to the other. Mirror of Python
+#' `omop_etl.compare_charlson_definitions()`.
+#'
+#' @inheritParams extract_charlson_index
+#' @param source_and_standard For the `"quan"` side only: `FALSE` (default) compares with the plain ICD code lists, `TRUE` adds
+#'   its curated SNOMED ancestors.
+#' @return A `data.frame` with one row per category (raw flags), then one for `charlson_index` (rows with an index above 0):
+#'   `category`, `n_code_list`, `n_hierarchy`, `n_both`, `n_code_list_only`, `n_hierarchy_only` and `agreement`, the share of
+#'   cohort rows with the same value under both (for `charlson_index`, the same index). Small counts are not suppressed.
+#' @export
+compare_charlson_definitions <- function(con,
+                                         cohort_table = "cohort",
+                                         cohort_id = NULL,
+                                         person_col = "subject_id",
+                                         index_date_col = "cohort_start_date",
+                                         lookback_days = 365,
+                                         source_and_standard = FALSE,
+                                         exclude_index_diagnoses = TRUE,
+                                         end_inclusive = FALSE) {
+  run <- function(...) {
+    extract_charlson_index(con, cohort_table = cohort_table, cohort_id = cohort_id, person_col = person_col,
+                           index_date_col = index_date_col, lookback_days = lookback_days,
+                           exclude_index_diagnoses = exclude_index_diagnoses, end_inclusive = end_inclusive, ...)
+  }
+  old <- run(source_and_standard = source_and_standard)
+  new <- run(code_table = "hierarchy")
+  cols <- c(setdiff(grep("^cci_", names(old), value = TRUE), .comorb_charlson$total_col), .comorb_charlson$score_col)
+  rows <- lapply(cols, function(col) {
+    a <- old[[col]]; b <- new[[col]]  # both are ordered by person and index date
+    data.frame(category = sub("^cci_", "", col), n_code_list = sum(a > 0), n_hierarchy = sum(b > 0), n_both = sum(a > 0 & b > 0),
+               n_code_list_only = sum(a > 0 & b == 0), n_hierarchy_only = sum(a == 0 & b > 0),
+               agreement = if (length(a)) mean(a == b) else NA_real_)
+  })
+  do.call(rbind, rows)
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -247,7 +299,7 @@ extract_charlson_index <- function(con,
   same <- paste(df$domain, df$column, df$weight) == paste(domains$domain, domains$column, domains$weight)[match(df$domain, domains$domain)]
   if (!all(same)) fail(which(!same), "a domain has more than one column or weight")
   if (anyDuplicated(domains$column)) stop(path, ": two domains share a column name", call. = FALSE)
-  if (!any(!is_snomed)) stop(path, " contains no ICD prefixes", call. = FALSE)
+  if (!nrow(df)) stop(path, " contains no codes", call. = FALSE)
   for (rule in spec$hierarchy) {
     missing <- setdiff(rule, domains$domain)
     if (length(missing)) {
@@ -359,6 +411,8 @@ extract_charlson_index <- function(con,
                               fallback_on_unmapped = FALSE, return_mapping_fidelity = FALSE, end_inclusive = FALSE) {
   icd_values <- paste(sprintf("(%s, %s)", .comorb_qs(codes$icd$domain), .comorb_qs(codes$icd$code)),
                       collapse = ",\n      ")
+  # a hierarchy-only table: no source value matches
+  if (!nrow(codes$icd)) icd_values <- "(CAST(NULL AS VARCHAR), CAST(NULL AS VARCHAR))"
   ctes <- c(
     sprintf("icd AS (\n  SELECT domain, code, length(code) AS len FROM (VALUES\n      %s\n  ) AS v(domain, code)\n)",
             icd_values),
@@ -527,9 +581,16 @@ extract_charlson_index <- function(con,
   }
 
   concept_ancestor <- NULL
+  if (!nrow(codes$icd) && !source_and_standard) {
+    stop(spec$file, " has no ICD prefixes: source_and_standard = FALSE would match nothing", call. = FALSE)
+  }
   if (source_and_standard && nrow(codes$ancestors) > 0L) {
     resolved <- .comorb_resolve_concept_ancestor(con)
     concept_ancestor <- resolved$ref
+    if (is.null(concept_ancestor) && !nrow(codes$icd)) {
+      stop(fn, "(): code_table = \"hierarchy\" needs the vocabulary, but ", resolved$reason,
+           ". Load or attach it (e.g. omop_connect()).", call. = FALSE)
+    }
     if (is.null(concept_ancestor)) {
       warning(fn, "(): source_and_standard = TRUE but ", resolved$reason, ". Falling back to source-value (ICD prefix) ",
               "matching only; standard-concept (SNOMED descendant) matches are NOT included. Load or attach the ",

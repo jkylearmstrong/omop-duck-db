@@ -27,8 +27,8 @@ SQL character string.
 \description{
 Evaluates a SUBSET of Circe, in the ATLAS order: entry events of the Condition, Drug, Procedure, Visit, Measurement,
 Observation and Device domains (concept sets with descendants and exclusions, \code{ValueAsNumber}), the observation window,
-the primary limit, inclusion rules (windows, occurrence counts, age and gender), \code{DateOffset} or default end, era
-collapse and \code{ExpressionLimit}. Constructs that would change who is in the cohort (\code{AdditionalCriteria}, \code{includeMapped},
-nested groups, unevaluated criterion attributes, unknown operators) are an error; \code{CustomEra} and censoring criteria
-only change end dates and warn. For other definitions use CirceR + CohortGenerator.
+the primary limit, inclusion rules (windows, occurrence counts, age and gender), \code{ExpressionLimit}, the end
+(\code{DateOffset}, \code{CustomEra}, censoring events or the end of the observation period) and the era collapse. Constructs that would change who is in the cohort (\code{includeMapped},
+unevaluated criterion attributes, unknown operators) are an error; a censoring criterion that cannot be evaluated
+only changes end dates and warns. For other definitions use CirceR + CohortGenerator.
 }

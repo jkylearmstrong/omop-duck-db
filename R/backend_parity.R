@@ -6,7 +6,7 @@
 #'
 #' - [run_duckdb_demo()]: the cohort from the native Circe compiler and the features from
 #'   `inst/sql/duckdb_demo_features.sql`, the DuckDB twin of `bigquery_demo_features.sql`.
-#' - [copy_demo_sample_from_bigquery()]: copies every row of a fixed sample of persons (and the `concept_ancestor` rows
+#' - [copy_demo_sample_from_bigquery()]: copies every row of a fixed sample of persons (and the `concept` and `concept_ancestor` rows
 #'   their events need) from BigQuery into DuckDB, so the cohort and features can be rebuilt locally and compared with
 #'   the BigQuery tables for the same persons.
 #' - [compare_cohorts()], [compare_features()], [compare_column_types()], [check_id_precision()],
@@ -335,6 +335,8 @@ compare_demo_outputs <- function(left_dir, right_dir, tolerance = 0.051) {
   events <- c(sprintf("SELECT condition_concept_id FROM `%s.condition_occurrence` WHERE %s", dataset, where),
               sprintf("SELECT drug_concept_id FROM `%s.drug_exposure` WHERE %s", dataset, where),
               if ("measurement" %in% tables) sprintf("SELECT measurement_concept_id FROM `%s.measurement` WHERE %s", dataset, where))
+  # and their concept rows: the compiler leaves out retired descendants
+  sql[["concept"]] <- sprintf("SELECT c.* FROM `%s.concept` AS c WHERE c.concept_id IN (%s)", dataset, paste(events, collapse = " UNION DISTINCT "))
   sql[["concept_ancestor"]] <- sprintf("SELECT ca.* FROM `%s.concept_ancestor` AS ca WHERE ca.descendant_concept_id IN (%s)",
                                        dataset, paste(events, collapse = " UNION DISTINCT "))
   sql
@@ -344,7 +346,7 @@ compare_demo_outputs <- function(left_dir, right_dir, tolerance = 0.051) {
 #'
 #' Copies every row of the persons with `MOD(person_id, sample_modulus) = sample_remainder` from `person`,
 #' `observation_period`, `visit_occurrence`, `condition_occurrence`, `drug_exposure` and `measurement`, plus the
-#' `concept_ancestor` rows their events need. The database starts from the package's empty CDM schema ([build_schema()]),
+#' `concept` and `concept_ancestor` rows their events need. The database starts from the package's empty CDM schema ([build_schema()]),
 #' so a table the source lacks (SynPUF has no `visit_occurrence` or `measurement`) stays empty, as its stand-in does on
 #' BigQuery. The cohort and features are per person, so [run_duckdb_demo()] on the copy
 #' must give exactly the BigQuery `demo_cohort` / `demo_features` rows for the same persons. Each query scans its source

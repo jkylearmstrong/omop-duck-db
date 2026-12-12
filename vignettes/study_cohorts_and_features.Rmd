@@ -78,15 +78,21 @@ elix_df <- extract_elixhauser_comorbidities(con, cohort_table = "cohort", lookba
 
 # Extract 17 Quan-Charlson categories + Charlson Comorbidity Index
 cci_df <- extract_charlson_index(con, cohort_table = "cohort", lookback_days = 365)
+
+# The same index defined by the vocabulary hierarchy instead of ICD code lists, and where the two differ
+cci_vocab <- extract_charlson_index(con, cohort_table = "cohort", code_table = "hierarchy")
+compare_charlson_definitions(con, cohort_table = "cohort")
 ```
 
 In Python:
 
 ``` python
-from omop_etl import extract_elixhauser_comorbidities, extract_charlson_index
+from omop_etl import compare_charlson_definitions, extract_charlson_index, extract_elixhauser_comorbidities
 
 elix_df = extract_elixhauser_comorbidities(con, cohort_table="cohort", lookback_days=365)
 cci_df = extract_charlson_index(con, cohort_table="cohort", lookback_days=365)
+cci_vocab = extract_charlson_index(con, cohort_table="cohort", code_table="hierarchy")
+compare_charlson_definitions(con, cohort_table="cohort")
 ```
 
 ## 3. Physiologic Measurement Sanitization & Outlier Winsorization (`sanitize_measurements`)

@@ -230,8 +230,9 @@ run_provenance <- function(con = NULL) {
 #'
 #' Compares the sites' manifests (from [write_run_manifest()], or Python's `RunManifest` / site summary packages):
 #' `package_version` exactly, `duckdb_version` by major.minor, `vocabulary_version` exactly, `cdm_version` by major.minor, and
-#' `options` key by key. A value known at some sites but unknown at others is a difference too; a check unknown at every site
-#' cannot be compared and is listed under `unrecorded` (not an error). Version 1 manifests (before the provenance stamp) are
+#' `options` key by key. A value known at some sites but unknown at others is a difference too, and so is a version that no site
+#' recorded, since nothing shows that the sites agree; it is also listed under `unrecorded`. `options` that no site recorded are
+#' only listed there. Version 1 manifests (before the provenance stamp) are
 #' read from their `packages` and `vocabulary` entries, then from top-level or `extra` values. This is the package's one pooling
 #' check: every entry point that pools site outputs calls it. Mirror of Python's
 #' `omop_etl.run_manifest.check_pooling_compatibility()`.
@@ -267,7 +268,7 @@ check_pooling_compatibility <- function(manifests, allow = character(), checks =
     key <- vapply(stamps, function(s) if (is.null(s[[ck]])) "unknown" else as.character(s[[ck]]), character(1))
     by <- split(labs, key)
     values[[ck]] <- by
-    if (length(by) > 1L) differences[[length(differences) + 1L]] <- list(check = ck, values = by)
+    if (length(by) > 1L || (length(stamps) > 1L && "unknown" %in% names(by))) differences[[length(differences) + 1L]] <- list(check = ck, values = by)
   }
   is_allowed <- vapply(differences, function(d) "all" %in% allow || d$check %in% allow, logical(1))
   unrecorded <- Filter(function(ck) ck != "options" && identical(names(values[[ck]]), "unknown"), checks)
@@ -280,13 +281,14 @@ check_pooling_compatibility <- function(manifests, allow = character(), checks =
   if (length(failing)) {
     lines <- vapply(failing, function(d) {
       vals <- paste(vapply(sort(names(d$values)), function(v) paste0(v, ": ", paste(sort(d$values[[v]]), collapse = ", ")), character(1)), collapse = "; ")
-      sprintf("  %s%s differs across sites -> %s\n    why it matters: %s", d$check,
-              if (!is.null(d$keys)) paste0(" (keys: ", paste(d$keys, collapse = ", "), ")") else "", vals, .pooling_checks[[d$check]])
+      sprintf("  %s%s %s -> %s\n    why it matters: %s", d$check,
+              if (!is.null(d$keys)) paste0(" (keys: ", paste(d$keys, collapse = ", "), ")") else "",
+              if (identical(names(d$values), "unknown")) "was not recorded by any site" else "differs across sites", vals, .pooling_checks[[d$check]])
     }, character(1))
     stop(structure(class = c("pooling_compatibility_error", "error", "condition"),
                    list(message = paste0("the site outputs cannot be pooled as they are:\n", paste(lines, collapse = "\n"),
-                                         "\nRe-run the sites on the same release, DuckDB line, vocabulary and CDM version, or pass allow = naming the ",
-                                         "check(s) to pool anyway (the difference is then recorded)."),
+                                         "\nRe-run the sites on the same release, DuckDB line, vocabulary and CDM version, or name the check(s) in ",
+                                         "allow = (allow_mismatch = in the pooling functions) to pool anyway (the difference is then recorded)."),
                         call = NULL, report = report)))
   }
   invisible(report)

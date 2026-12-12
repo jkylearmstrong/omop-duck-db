@@ -30,7 +30,7 @@ Invisibly, a data frame of table names and copied row counts (tables missing fro
 \description{
 Copies every row of the persons with \code{MOD(person_id, sample_modulus) = sample_remainder} from \code{person},
 \code{observation_period}, \code{visit_occurrence}, \code{condition_occurrence}, \code{drug_exposure} and \code{measurement}, plus the
-\code{concept_ancestor} rows their events need. The database starts from the package's empty CDM schema (\code{\link[=build_schema]{build_schema()}}),
+\code{concept} and \code{concept_ancestor} rows their events need. The database starts from the package's empty CDM schema (\code{\link[=build_schema]{build_schema()}}),
 so a table the source lacks (SynPUF has no \code{visit_occurrence} or \code{measurement}) stays empty, as its stand-in does on
 BigQuery. The cohort and features are per person, so \code{\link[=run_duckdb_demo]{run_duckdb_demo()}} on the copy
 must give exactly the BigQuery \code{demo_cohort} / \code{demo_features} rows for the same persons. Each query scans its source

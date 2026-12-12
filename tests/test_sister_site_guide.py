@@ -20,8 +20,9 @@ def _blocks(section):
 def _run_site(folder, index, label, monkeypatch, release="v5.0 29-AUG-26"):
     (folder / "db").mkdir(parents=True)
     _build_central_vocab(folder / "db" / "central_vocabulary.duckdb")
-    if release:
-        with duckdb.connect(str(folder / "db" / "central_vocabulary.duckdb")) as con:
+    with duckdb.connect(str(folder / "db" / "central_vocabulary.duckdb")) as con:
+        con.execute("DELETE FROM vocabulary WHERE vocabulary_id = 'None'")
+        if release:
             con.execute("INSERT INTO vocabulary VALUES ('None', 'OMOP Standardized Vocabularies', '', ?, 0)", [release])
     _write_pcornet_sister_site(folder / "raw" / "site1", index, n_patients=120)
     monkeypatch.chdir(folder)

@@ -35,14 +35,16 @@ def test_excluded_concept_set_items_are_subtracted():
         "PrimaryCriteria": {"CriteriaList": [{"DrugExposure": {"CodesetId": 0}}], "ObservationWindow": {"PriorDays": 0, "PostDays": 0}}}
     c = duckdb.connect()
     c.execute("CREATE TABLE concept_ancestor (ancestor_concept_id BIGINT, descendant_concept_id BIGINT)")
-    c.execute("INSERT INTO concept_ancestor VALUES (10,10),(10,11),(10,12),(11,11),(11,13),(10,13)")
-    c.execute("CREATE TABLE drug_exposure (person_id BIGINT, drug_concept_id BIGINT, drug_exposure_start_date DATE, drug_exposure_end_date DATE)")
+    c.execute("INSERT INTO concept_ancestor VALUES (10,10),(10,11),(10,12),(11,11),(11,13),(10,13),(10,14)")
+    c.execute("CREATE TABLE concept (concept_id BIGINT, invalid_reason VARCHAR)")
+    c.execute("INSERT INTO concept VALUES (12, NULL), (14, 'U')")
+    c.execute("CREATE TABLE drug_exposure (drug_exposure_id BIGINT GENERATED ALWAYS AS (person_id), person_id BIGINT, drug_concept_id BIGINT, drug_exposure_start_date DATE, drug_exposure_end_date DATE, days_supply INT)")
     c.execute("CREATE TABLE observation_period (person_id BIGINT, observation_period_start_date DATE, observation_period_end_date DATE)")
-    c.execute("INSERT INTO observation_period SELECT unnest([1,2,3,4,5]), DATE '2015-01-01', DATE '2022-01-01'")
-    for pid, did in ((1, 10), (2, 11), (3, 12), (4, 13), (5, 99)):
-        c.execute(f"INSERT INTO drug_exposure VALUES ({pid}, {did}, DATE '2020-01-01', DATE '2020-01-02')")
+    c.execute("INSERT INTO observation_period SELECT unnest([1,2,3,4,5,6]), DATE '2015-01-01', DATE '2022-01-01'")
+    for pid, did in ((1, 10), (2, 11), (3, 12), (4, 13), (5, 99), (6, 14)):
+        c.execute(f"INSERT INTO drug_exposure VALUES ({pid}, {did}, DATE '2020-01-01', DATE '2020-01-02', NULL)")
     out = c.execute(compile_circe_to_duckdb(d, cdm_schema="main")).df()
-    assert sorted(out["subject_id"]) == [1, 3]                     # 11 and its descendant 13 are removed; 99 is not in the set
+    assert sorted(out["subject_id"]) == [1, 3]                     # 11 and its descendant 13 are removed; 99 is not in the set; 14 is retired
 
 
 def _observed(c):
@@ -130,9 +132,13 @@ def test_gestational_diabetes_is_excluded_from_the_diagnosis_arm_unless_asked():
 
 def _atlas_cdm():
     c = duckdb.connect()
+    c.execute("CREATE TABLE concept (concept_id BIGINT, invalid_reason VARCHAR)")
+    c.execute("CREATE TABLE visit_occurrence (visit_occurrence_id BIGINT GENERATED ALWAYS AS (person_id), person_id BIGINT, visit_concept_id BIGINT, visit_start_date DATE, visit_end_date DATE)")
+    c.execute("CREATE TABLE drug_exposure (drug_exposure_id BIGINT GENERATED ALWAYS AS (person_id), person_id BIGINT, drug_concept_id BIGINT, drug_source_concept_id BIGINT, "
+              "drug_exposure_start_date DATE, drug_exposure_end_date DATE, days_supply INT)")
     c.execute("CREATE TABLE concept_ancestor (ancestor_concept_id BIGINT, descendant_concept_id BIGINT)")
-    c.execute("CREATE TABLE condition_occurrence (person_id BIGINT, condition_concept_id BIGINT, condition_start_date DATE, condition_end_date DATE)")
-    c.execute("CREATE TABLE observation (person_id BIGINT, observation_concept_id BIGINT, observation_date DATE)")
+    c.execute("CREATE TABLE condition_occurrence (condition_occurrence_id BIGINT GENERATED ALWAYS AS (person_id), person_id BIGINT, condition_concept_id BIGINT, condition_start_date DATE, condition_end_date DATE)")
+    c.execute("CREATE TABLE observation (observation_id BIGINT GENERATED ALWAYS AS (person_id), person_id BIGINT, observation_concept_id BIGINT, observation_date DATE)")
     c.execute("CREATE TABLE observation_period (person_id BIGINT, observation_period_start_date DATE, observation_period_end_date DATE)")
     c.execute("CREATE TABLE person (person_id BIGINT, gender_concept_id INT, year_of_birth INT, month_of_birth INT, day_of_birth INT)")
     for pid in (1, 2, 3):
@@ -213,7 +219,7 @@ def test_constructs_that_would_change_the_cohort_are_refused_not_ignored(bad, ma
 
 def test_unknown_numeric_operator_is_refused_and_between_is_supported():
     c = _atlas_cdm()
-    c.execute("CREATE TABLE measurement (person_id BIGINT, measurement_concept_id BIGINT, measurement_date DATE, value_as_number DOUBLE)")
+    c.execute("CREATE TABLE measurement (measurement_id BIGINT GENERATED ALWAYS AS (person_id), person_id BIGINT, measurement_concept_id BIGINT, measurement_date DATE, value_as_number DOUBLE)")
     c.execute("INSERT INTO measurement VALUES (1, 100, DATE '2015-01-01', 5.0), (2, 100, DATE '2015-01-01', 9.0)")
     def mdef(op):
         return _atlas_def(primary=[{"Measurement": {"CodesetId": 0, "ValueAsNumber": {"Value": 4, "Extent": 6, "Op": op}}}])
@@ -223,6 +229,76 @@ def test_unknown_numeric_operator_is_refused_and_between_is_supported():
         compile_circe_to_duckdb(mdef("between-ish"))
 
 
-def test_custom_era_end_strategy_warns():
-    with pytest.warns(UserWarning, match="CustomEra"):
-        compile_circe_to_duckdb(_atlas_def(end={"CustomEra": {"DrugCodesetId": 1, "GapDays": 0, "Offset": 0}}))
+def _periods(out):
+    return [(int(p), str(s)[:10], str(e)[:10]) for p, s, e in zip(out["subject_id"], out["cohort_start_date"], out["cohort_end_date"])]
+
+
+def test_custom_era_ends_the_entry_with_its_drug_era(recwarn):
+    c = _atlas_cdm()
+    c.execute("""INSERT INTO drug_exposure VALUES
+        (1, 100, 0, DATE '2015-01-01', DATE '2015-01-31', NULL),
+        (1, 100, 0, DATE '2015-02-20', NULL, 10),              -- 20 days later; no end date, so 10 days of supply
+        (1, 0, 100, DATE '2015-03-20', DATE '2015-03-25', NULL),  -- found by its source concept: extends the era, is not an entry
+        (1, 100, 0, DATE '2015-09-01', NULL, NULL),            -- a new era; no supply, so it ends the next day
+        (2, 100, 0, DATE '2022-12-20', DATE '2022-12-31', NULL)""")
+    entry = [{"DrugExposure": {"CodesetId": 0}}]
+    era = lambda **kw: _atlas_def(primary=entry, end={"CustomEra": {"DrugCodesetId": 0, "GapDays": 30, "Offset": 0, **kw}})
+    assert _periods(_run(c, era())) == [(1, "2015-01-01", "2015-03-25"), (1, "2015-09-01", "2015-09-02"), (2, "2022-12-20", "2022-12-31")]
+    # the offset moves the end, not past the end of the observation period
+    assert _periods(_run(c, era(Offset=5))) == [(1, "2015-01-01", "2015-03-30"), (1, "2015-09-01", "2015-09-07"), (2, "2022-12-20", "2023-01-01")]
+    assert _periods(_run(c, era(DaysSupplyOverride=3, GapDays=0)))[0] == (1, "2015-01-01", "2015-01-04")
+    assert not [w for w in recwarn if "Circe" in str(w.message)]
+    with pytest.raises(ValueError, match="DrugCodesetId"):
+        compile_circe_to_duckdb(_atlas_def(end={"CustomEra": {"GapDays": 0, "Offset": 0}}))
+
+
+def test_an_end_before_the_entry_drops_it_with_an_offset_and_not_with_a_custom_era():
+    c = _atlas_cdm()
+    c.execute("INSERT INTO visit_occurrence VALUES (1, 100, DATE '2015-01-05', DATE '2015-01-01'), (2, 100, DATE '2015-01-05', NULL), "
+              "(3, 100, DATE '2015-01-05', DATE '2015-01-08')")
+    out = _run(c, _atlas_def(primary=[{"VisitOccurrence": {"CodesetId": 0}}], end={"DateOffset": {"DateField": "EndDate", "Offset": 0}}))
+    assert _periods(out) == [(3, "2015-01-05", "2015-01-08")]          # as CirceR does
+    c.execute("INSERT INTO drug_exposure VALUES (1, 100, 0, DATE '2015-01-05', DATE '2015-01-01', NULL)")
+    drug = _atlas_def(primary=[{"DrugExposure": {"CodesetId": 0}}], end={"CustomEra": {"DrugCodesetId": 0, "GapDays": 0, "Offset": 0}})
+    assert _periods(_run(c, drug)) == [(1, "2015-01-05", "2023-01-01")]
+
+
+def test_a_censoring_event_ends_the_cohort_period(recwarn):
+    c = _atlas_cdm()
+    c.execute("INSERT INTO condition_occurrence VALUES (1, 200, DATE '2014-01-01', NULL), (1, 100, DATE '2015-01-01', NULL), "
+              "(1, 200, DATE '2016-01-01', NULL), (1, 200, DATE '2017-01-01', NULL), (2, 100, DATE '2015-01-01', NULL)")
+    d = _atlas_def(end={}, extra={"CensoringCriteria": [{"ConditionOccurrence": {"CodesetId": 1}}]})
+    assert _periods(_run(c, d)) == [(1, "2015-01-01", "2016-01-01"), (2, "2015-01-01", "2023-01-01")]
+    assert not [w for w in recwarn if "Circe" in str(w.message)]
+    d["CensoringCriteria"] = [{"DrugEra": {"CodesetId": 1}}]           # not evaluated: still said
+    with pytest.warns(UserWarning, match="CensoringCriteria"):
+        compile_circe_to_duckdb(d)
+
+
+def test_a_censor_window_is_refused():
+    with pytest.raises(NotImplementedError, match="CensorWindow"):
+        compile_circe_to_duckdb(_atlas_def(extra={"CensorWindow": {"StartDate": "2015-01-01"}}))
+
+
+def test_same_day_ties_go_to_the_lower_record_id_and_the_expression_limit_comes_before_the_collapse():
+    c = _atlas_cdm()
+    c.execute("DROP TABLE condition_occurrence")
+    c.execute("CREATE TABLE condition_occurrence (condition_occurrence_id BIGINT, person_id BIGINT, condition_concept_id BIGINT, "
+              "condition_start_date DATE, condition_end_date DATE)")
+    c.execute("INSERT INTO condition_occurrence VALUES (9, 1, 100, DATE '2015-01-01', DATE '2015-01-03'), "
+              "(5, 1, 100, DATE '2015-01-01', DATE '2015-01-20'), (6, 1, 100, DATE '2015-01-10', DATE '2015-03-01')")
+    end = {"DateOffset": {"DateField": "EndDate", "Offset": 0}}
+    want = [(1, "2015-01-01", "2015-01-20")]                           # record 5; the overlapping later event does not extend it
+    assert _periods(_run(c, _atlas_def(end=end, primary_limit="First"))) == want
+    assert _periods(_run(c, _atlas_def(end=end, expression_limit="First"))) == want
+    assert _periods(_run(c, _atlas_def(end=end))) == [(1, "2015-01-01", "2015-03-01")]
+
+
+def test_identical_exposures_on_one_day_stay_in_one_custom_era():
+    """Duplicates that start an era must not be counted in the era before it."""
+    c = _atlas_cdm()
+    c.execute("INSERT INTO drug_exposure SELECT p, 100, 0, DATE '2015-01-01' + CAST(k * 60 AS INTEGER), DATE '2015-01-01' + CAST(k * 60 AS INTEGER), NULL "
+              "FROM range(1, 4) t(p), range(6) u(k), range(500) v(i)")
+    d = _atlas_def(primary=[{"DrugExposure": {"CodesetId": 0}}], end={"CustomEra": {"DrugCodesetId": 0, "GapDays": 0, "Offset": 20}})
+    out = _run(c, d)
+    assert len(out) == 18 and set((out["cohort_end_date"] - out["cohort_start_date"]).dt.days) == {20}

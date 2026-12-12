@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from omop_etl.run_manifest import check_pooling_compatibility, run_provenance
+from omop_etl.run_manifest import PoolingCompatibilityError, check_pooling_compatibility, run_provenance
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -23,7 +23,10 @@ def _man(vocab="v5.0 29-AUG-26", **options):
 
 
 def test_unknown_vocabulary_is_unrecorded_not_a_shared_release():
-    rep = check_pooling_compatibility({"A": _man("Unknown"), "B": _man("unknown ")})
+    with pytest.raises(PoolingCompatibilityError, match="vocabulary_version was not recorded by any site"):
+        check_pooling_compatibility({"A": _man("Unknown"), "B": _man("unknown ")})
+    rep = check_pooling_compatibility({"A": _man("Unknown"), "B": _man("unknown ")}, allow=["vocabulary_version"])
+    assert rep["allowed"] == ["vocabulary_version"]
     assert rep["unrecorded"] == ["vocabulary_version"]
     with pytest.raises(ValueError, match="vocabulary_version"):
         check_pooling_compatibility({"A": _man("Unknown"), "B": _man()})
@@ -144,17 +147,13 @@ def toolkit(tmp_path):
     "SELECT COLUMNS('.*') FROM person",
     "SELECT p FROM person p",
     "SELECT max(p) FROM person p",
-    "SELECT (SELECT person_id FROM person LIMIT 1) AS x",
-    "SELECT count(*) AS n FROM person UNION ALL SELECT person_id FROM person",
-    "WITH a AS (SELECT person_id FROM person) SELECT person_id FROM a",
-    "SELECT count(*) OVER () AS n, person_id FROM person",
     "SELECT list(person_id) FROM person",
     "SELECT string_agg(person_id::VARCHAR) FROM person",
     "SELECT max(location_id) FROM person",
     "SELECT max(provider_id) FROM person",
     "SELECT count(*) FROM read_csv_auto/**/('x.csv')",
 ])
-def test_omcp_refuses_patient_rows(toolkit, sql):
+def test_omcp_refuses_blocked_columns_and_collected_rows(toolkit, sql):
     from omop_etl.omcp_server import OmcpSecurityError
 
     with pytest.raises(OmcpSecurityError):

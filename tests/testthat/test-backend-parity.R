@@ -182,7 +182,7 @@ test_that("the BigQuery sample copy reads one person sample and keeps ids exact 
   skip_if_not_installed("bit64")
   sql <- omopduckdb:::.demo_sample_sql("bigquery-public-data.cms_synthetic_patient_data_omop", 1000L, 7L)
   expect_setequal(names(sql), c("person", "observation_period", "visit_occurrence", "condition_occurrence", "drug_exposure",
-                                "measurement", "concept_ancestor"))
+                                "measurement", "concept", "concept_ancestor"))
   expect_true(all(grepl("MOD(person_id, 1000) = 7", sql, fixed = TRUE)))
   expect_true(all(grepl("`bigquery-public-data.cms_synthetic_patient_data_omop.", sql, fixed = TRUE)))
   expect_error(omopduckdb:::.demo_sample_sql("x.y", 10L, 10L), "sample_remainder")
@@ -196,8 +196,8 @@ test_that("the BigQuery sample copy reads one person sample and keeps ids exact 
   })
   db <- tempfile(fileext = ".duckdb")
   n <- copy_demo_sample_from_bigquery("my-proj", db_path = db, runner = runner)
-  expect_equal(length(seen), 6L)  # the table listing, then five copies
-  expect_setequal(n$table, c("person", "observation_period", "condition_occurrence", "drug_exposure", "concept_ancestor"))
+  expect_equal(length(seen), 7L)  # the table listing, then six copies
+  expect_setequal(n$table, c("person", "observation_period", "condition_occurrence", "drug_exposure", "concept", "concept_ancestor"))
   expect_false(any(grepl("measurement|visit_occurrence", seen)))
   con <- DBI::dbConnect(duckdb::duckdb(), dbdir = db, read_only = TRUE)
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))

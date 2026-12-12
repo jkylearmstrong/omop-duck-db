@@ -33,7 +33,7 @@ def test_gestational_exclusion_is_in_the_sql():
 
 def test_vocabulary_dataset_is_used_for_concept_ancestor():
     sql = compile_cohort_bigquery("inst/cohorts/diabetes_phenotype.circe.json", CDM, SCRATCH, vocabulary="my-proj.vocab")
-    assert "`my-proj.vocab.concept_ancestor`" in sql and f"`{CDM}.concept_ancestor`" not in sql
+    assert "`my-proj.vocab.concept_ancestor`" in sql and "`my-proj.vocab.concept`" in sql and f"`{CDM}.concept" not in sql
 
 
 @pytest.mark.parametrize("name", ["features", "availability"])
@@ -99,7 +99,7 @@ class _FakeClient:
         return _Result(None)
 
 
-ALL = ["person", "visit_occurrence", "observation_period", "concept_ancestor", "condition_occurrence", "drug_exposure", "measurement"]
+ALL = ["person", "visit_occurrence", "observation_period", "concept", "concept_ancestor", "condition_occurrence", "drug_exposure", "measurement"]
 
 
 @pytest.mark.parametrize("fail_measurement", [False, True])

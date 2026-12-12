@@ -24,7 +24,7 @@ BEYOND_DOUBLE = 2 ** 53 + 1      # a float64 rounds this to 2^53
 BEYOND_INT32 = 2 ** 31 + 5
 #: the tables the demo reads on BigQuery (SynPUF) and copies into DuckDB
 DEMO_TABLES = ("person", "observation_period", "visit_occurrence", "condition_occurrence", "drug_exposure", "measurement",
-               "concept_ancestor")
+               "concept", "concept_ancestor")
 
 
 def _cdm():
@@ -295,7 +295,7 @@ def test_synpuf_shaped_cdm_without_visits_or_labs():
     con.execute("DROP TABLE visit_occurrence")
     con.execute("DROP TABLE measurement")
     con.execute("CREATE SCHEMA synpuf")
-    for t in ("person", "observation_period", "condition_occurrence", "drug_exposure", "concept_ancestor"):
+    for t in ("person", "observation_period", "condition_occurrence", "drug_exposure", "concept", "concept_ancestor"):
         con.execute(f"CREATE TABLE synpuf.{t} AS SELECT * FROM main.{t}")
     bq_cohort, bq_feats = emulate_bigquery_demo(con, cdm_schema="synpuf")
     con.execute("CREATE TABLE visit_occurrence AS SELECT * FROM bq_scratch.stub_visit_occurrence")

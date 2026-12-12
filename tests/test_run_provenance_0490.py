@@ -26,8 +26,8 @@ def _cdm(vocab="v5.0 01-JAN-26", rows=3):
     con.execute(f"INSERT INTO person SELECT range, 8507 FROM range({rows})")
     con.execute("CREATE TABLE vocabulary (vocabulary_id VARCHAR, vocabulary_name VARCHAR, vocabulary_version VARCHAR)")
     con.execute("INSERT INTO vocabulary VALUES ('None', 'OMOP Standardized Vocabularies', ?), ('LOINC', 'LOINC', '2.80')", [vocab])
-    con.execute("CREATE TABLE cdm_source (cdm_source_name VARCHAR, vocabulary_version VARCHAR)")
-    con.execute("INSERT INTO cdm_source VALUES ('synthetic', 'from cdm_source')")
+    con.execute("CREATE TABLE cdm_source (cdm_source_name VARCHAR, vocabulary_version VARCHAR, cdm_version VARCHAR)")
+    con.execute("INSERT INTO cdm_source VALUES ('synthetic', 'from cdm_source', 'v5.4')")
     return con
 
 
@@ -36,7 +36,7 @@ def test_run_provenance_stamps_versions_vocabulary_and_the_dqd_fingerprint():
     p = run_provenance(con)
     assert set(p) == {"package", "package_version", "language", "language_version", "duckdb_version", "vocabulary_version",
                       "cdm_version", "database_fingerprint", "database_tables"}
-    assert p["cdm_version"] is None                               # no cdm_version column in this cdm_source
+    assert p["cdm_version"] == "v5.4"
     assert p["package"] == "omop-duck-db" and p["language"] == "python" and p["duckdb_version"] == duckdb.__version__
     assert p["vocabulary_version"] == "v5.0 01-JAN-26"            # the Athena release row wins over cdm_source
     assert p["database_fingerprint"] == dqd_provenance(con)["database_fingerprint"] == database_fingerprint(con)["database_fingerprint"]
@@ -64,7 +64,7 @@ def test_run_manifest_carries_provenance_and_options(tmp_path):
 
 
 def _man(pkg="0.49.0", duck="2.0.1", vocab="v5.0 01-JAN-26", options=None):
-    return {"provenance": {"package_version": pkg, "duckdb_version": duck, "vocabulary_version": vocab}, "options": options}
+    return {"provenance": {"package_version": pkg, "duckdb_version": duck, "vocabulary_version": vocab, "cdm_version": "5.4"}, "options": options}
 
 
 def test_pooling_check_passes_alike_sites_and_names_every_difference():
@@ -261,13 +261,17 @@ def test_run_study_refuses_to_pool_sites_on_different_vocabulary_releases(tmp_pa
     rec = json.loads((tmp_path / "o2" / "Study_run.json").read_text())
     assert rec["pooling_compatibility"]["differences"] == ["vocabulary_version"]
     assert rec["provenance"]["vocabulary_versions"] == ["v5.0 01-JAN-26", "v5.0 01-JUL-26"]
+    for s in sites:   # no site says which release or CDM version it used
+        with duckdb.connect(str(db / f"omop_{s}.duckdb")) as con:
+            con.execute("DROP TABLE vocabulary; DROP TABLE cdm_source")
+    with pytest.raises(DataGapError, match="vocabulary_version was not recorded by any site"):
+        run_study(db, tmp_path / "o3", **kw)
 
 
 def test_cdm_version_is_stamped_and_compared_by_major_minor():
     con = _cdm()
-    con.execute("ALTER TABLE cdm_source ADD COLUMN cdm_version VARCHAR")
-    con.execute("UPDATE cdm_source SET cdm_version = 'v5.4'")
-    assert run_provenance(con)["cdm_version"] == "v5.4"
+    con.execute("ALTER TABLE cdm_source DROP COLUMN cdm_version")
+    assert run_provenance(con)["cdm_version"] is None
     base = {"package_version": "0.49.0", "duckdb_version": "2.0.1", "vocabulary_version": "v5.0 01-JAN-26"}
     same = check_pooling_compatibility({"Site A": {"provenance": {**base, "cdm_version": "v5.4"}},
                                         "Site B": {"provenance": {**base, "cdm_version": "5.4.0"}}})
@@ -283,8 +287,11 @@ def test_top_level_and_extra_keys_are_read_and_unrecorded_checks_are_listed():
     """Hand-made or federated manifests may carry the versions at top level or under ``extra``; none may pass silently."""
     a = {"package_version": "0.49.0", "extra": {"vocabulary_version": "v5.0 01-JAN-26", "cdm_version": "5.4"}}
     b = {"package_version": "0.49.0", "vocabulary_version": "v5.0 01-JAN-26", "cdm_version": "v5.4"}
-    rep = check_pooling_compatibility({"Site A": a, "Site B": b})
-    assert rep["differences"] == [] and rep["values"]["vocabulary_version"] == {"v5.0 01-JAN-26": ["Site A", "Site B"]}
+    with pytest.raises(PoolingCompatibilityError, match="duckdb_version was not recorded by any site -> unknown: Site A, Site B"):
+        check_pooling_compatibility({"Site A": a, "Site B": b})
+    assert check_pooling_compatibility({"Site A": a})["differences"] == []   # one site: nothing is pooled
+    rep = check_pooling_compatibility({"Site A": a, "Site B": b}, allow=["duckdb_version"])
+    assert rep["allowed"] == ["duckdb_version"] and rep["values"]["vocabulary_version"] == {"v5.0 01-JAN-26": ["Site A", "Site B"]}
     assert rep["unrecorded"] == ["duckdb_version", "options"]
     with pytest.raises(PoolingCompatibilityError, match="vocabulary_version"):
         check_pooling_compatibility({"Site A": a, "Site B": {**b, "vocabulary_version": "v5.0 30-AUG-25"}})
@@ -293,7 +300,8 @@ def test_top_level_and_extra_keys_are_read_and_unrecorded_checks_are_listed():
 def test_federated_meta_analysis_checks_manifests_before_pooling():
     from omop_etl.federation import federated_meta_analysis
 
-    base = {"provenance": {"package_version": "0.49.0", "duckdb_version": "2.0.1", "vocabulary_version": "v5.0 01-JAN-26"}}
+    base = {"provenance": {"package_version": "0.49.0", "duckdb_version": "2.0.1", "vocabulary_version": "v5.0 01-JAN-26",
+                           "cdm_version": "5.4"}}
     kw = dict(estimates=[0.2, 0.3], std_errors=[0.1, 0.1], sites=["Site A", "Site B"])
     assert "compatibility" not in federated_meta_analysis(**kw).data
     res = federated_meta_analysis(**kw, manifests={"Site A": base, "Site B": base})

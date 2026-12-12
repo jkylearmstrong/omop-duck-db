@@ -17,7 +17,7 @@ compile_cohort_bigquery(
 \item{circe_json}{Circe JSON string or file path.}
 
 \item{cdm, scratch, vocabulary}{\code{"project.dataset"} strings: the OMOP CDM, a dataset you may write to, and where
-\code{concept_ancestor} lives (default \code{cdm}).}
+\code{concept} and \code{concept_ancestor} live (default \code{cdm}).}
 
 \item{cohort_table, cohort_id}{Target cohort table (in \code{scratch}) and cohort definition id.}
 }

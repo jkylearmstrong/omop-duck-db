@@ -9,23 +9,24 @@ OMOP CDM v5.4 databases:
 - Blocks DuckDB file-reading and network table functions (``read_csv``,
   ``read_parquet``, ``read_json``, ``glob``, ``httpfs``, ``duckdb_secrets``).
   The database is also opened with external access off, so no query can reach a file or the network.
-- Accepts aggregate queries only: a query whose rows are patient rows, or that has one row per person, stay or event
-  (``GROUP BY person_id``), is refused. A per-person subquery under an outer aggregate is fine. Also refused are ``SELECT *`` at any depth,
-  whole-row references and functions that collect values into one cell.
-- Suppresses counts below ``min_cell_count`` (default 5), whatever the column is called.
+- Refuses ``SELECT *`` at any depth, whole-row references, columns taken by position and functions that collect values into
+  one cell, since each would return blocked columns without naming them.
+- Caps every result at ``MAX_ROWS`` (1000) rows and says so when rows were left out.
+- Suppresses counts below ``min_cell_count`` (default 5; 1 turns this off), whatever the column is called.
 
-These checks stop accidental disclosure, not a determined user: two allowed queries can be subtracted from each other, and a
-group of one person still shows as a row with a suppressed count. Expose the server only to people who may see the data.
+Results with one row per person, stay or event (``GROUP BY person_id``) are allowed. Such rows are individual-level data even
+without names: whatever a query returns goes to the model that asked, so expose the server only to people and models that may
+see the data, and do not publish those rows.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import lru_cache
 import json
 from pathlib import Path
 import re
 from typing import Any, Iterator
+import warnings
 
 import duckdb
 
@@ -60,25 +61,12 @@ _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 _COLLECTORS = re.compile(r"list|agg$|group_concat|histogram|^(arg_)?(max|min)_by$|^arg_(max|min)|^(first|last|any_value|arbitrary)$|"
                          r"approx_top_k|json|struct_pack|^row$|^map", re.I)
-# one value per person, stay or event: may be counted, joined and filtered on, but not returned or grouped by in the result
-_ROW_IDS = re.compile(r"^(rowid|(person|subject|patient|visit_detail|measurement|observation|observation_period|note|note_nlp|specimen|"
-                      r"episode|cost|payer_plan_period|\w+_era|\w+_occurrence|\w+_exposure)_id)$", re.I)
-_ID_SAFE = {"count", "count_star", "count_if", "countif", "approx_count_distinct"}
+MAX_ROWS = 1000  # of any result, whatever max_rows asks for
 _COUNTERS = {"count", "count_star", "count_if", "countif", "approx_count_distinct", "sum", "sum_no_overflow"}
 
 
 class OmcpSecurityError(ValueError):
     """Raised when a query violates OMCP read-only or privacy guardrails."""
-
-
-@lru_cache(maxsize=1)
-def _aggregate_functions() -> frozenset[str]:
-    con = duckdb.connect()
-    try:
-        rows = con.execute("SELECT DISTINCT lower(function_name) FROM duckdb_functions() WHERE function_type = 'aggregate'").fetchall()
-    finally:
-        con.close()
-    return frozenset(str(r[0]) for r in rows) | {"count_star"}
 
 
 def _parse(sql: str) -> dict[str, Any]:
@@ -106,93 +94,6 @@ def _walk(x: Any) -> Iterator[dict[str, Any]]:
 def _functions(x: Any, *, windows: bool = True) -> set[str]:
     return {str(d["function_name"]).lower() for d in _walk(x)
             if d.get("class") == "FUNCTION" or (windows and d.get("class") == "WINDOW")}
-
-
-def _uses(x: Any, ids: set[str]) -> bool:
-    """Whether an expression carries a row identifier, other than inside a count."""
-    if isinstance(x, list):
-        return any(_uses(v, ids) for v in x)
-    if not isinstance(x, dict):
-        return False
-    if x.get("class") == "FUNCTION" and str(x["function_name"]).lower() in _ID_SAFE:
-        return False
-    if x.get("class") == "COLUMN_REF":
-        name = str((x.get("column_names") or [""])[-1])
-        return bool(_ROW_IDS.match(name)) or name.lower() in ids
-    return any(_uses(v, ids) for v in x.values())
-
-
-def _branches(node: Any) -> list[list[Any]]:
-    """The select lists of a query node, one per branch of a UNION."""
-    if not isinstance(node, dict):
-        return []
-    if node.get("type") == "CTE_NODE":
-        return _branches(node.get("child"))
-    if node.get("type") == "SET_OPERATION_NODE":
-        return [b for p in node.get("children") or [node.get("left"), node.get("right")] for b in _branches(p)]
-    return [node.get("select_list") or []]
-
-
-def _renamed_ids(node: Any) -> set[str]:
-    """Every other name a row identifier goes by in the query: ``person_id AS p``, ``WITH a(p) AS ...``, ``(...) AS t(p)``."""
-    ids: set[str] = set()
-    while True:
-        new: set[str] = set()
-        for d in _walk(node):
-            if d.get("class") and d.get("alias") and _uses(d, ids):
-                new.add(str(d["alias"]).lower())
-            renamed = [str(v).lower() for v in d.get("aliases") or d.get("column_name_alias") or []]
-            if renamed:
-                inner = d.get("query_node") or ((d.get("query") or d.get("subquery")) or {}).get("node") or d.get("query")
-                branches = _branches(inner)
-                if not branches or any(len(b) < len(renamed) for b in branches):
-                    new |= set(renamed)  # a renamed table: which name is the identifier is not known
-                else:
-                    new |= {v for i, v in enumerate(renamed) if any(_uses(b[i], ids) for b in branches)}
-        if new <= ids:
-            return ids
-        ids |= new
-
-
-def _returns_aggregates(node: Any, ctes: dict[str, bool], ids: set[str]) -> bool:
-    """Whether every row of a query node is an aggregate over people, or comes from a subquery or CTE whose rows are."""
-    if not isinstance(node, dict):
-        return False
-    ctes = dict(ctes)
-    for entry in (node.get("cte_map") or {}).get("map") or []:
-        value = entry["value"]
-        inner = value.get("query_node") or (value.get("query") or {}).get("node")
-        ctes[str(entry["key"]).lower()] = _returns_aggregates(inner, ctes, ids)
-    kind = node.get("type")
-    if kind == "CTE_NODE":  # some parser versions nest the WITH clause
-        ctes[str(node.get("cte_name", "")).lower()] = _returns_aggregates(node.get("query"), ctes, ids)
-        return _returns_aggregates(node.get("child"), ctes, ids)
-    if kind == "SET_OPERATION_NODE":
-        return all(_returns_aggregates(p, ctes, ids) for p in node.get("children") or [node.get("left"), node.get("right")])
-    if kind != "SELECT_NODE":
-        return False
-    selected = node.get("select_list") or []
-    if _uses(selected, ids) or _uses(node.get("group_expressions"), ids):
-        return False
-    # a subquery in the select list returns its own rows, aggregated or not
-    nested = [e for e in selected if any(d.get("class") == "SUBQUERY" for d in _walk(e))]
-    for d in _walk(nested):
-        if d.get("class") == "SUBQUERY" and not _returns_aggregates((d.get("subquery") or {}).get("node"), ctes, ids):
-            return False
-    if _functions([e for e in selected if e not in nested], windows=False) & _aggregate_functions():
-        return True
-
-    def aggregated(t: Any) -> bool:
-        kind = t.get("type") if isinstance(t, dict) else None
-        if kind == "BASE_TABLE":
-            return ctes.get(str(t.get("table_name", "")).lower(), False)
-        if kind == "SUBQUERY":
-            return _returns_aggregates((t.get("subquery") or {}).get("node"), ctes, ids)
-        if kind == "JOIN":
-            return aggregated(t.get("left")) and aggregated(t.get("right"))
-        return kind == "EMPTY"
-
-    return aggregated(node.get("from_table"))
 
 
 def _count_columns(node: dict[str, Any]) -> list[bool]:
@@ -237,17 +138,16 @@ def validate_omcp_sql(sql: str) -> str:
             raise OmcpSecurityError("SELECT * is forbidden in OMCP; name explicit non-PHI columns.")
         if d.get("type") == "TABLE_FUNCTION":
             raise OmcpSecurityError("Table functions are forbidden in OMCP.")
+        if d.get("class") == "POSITIONAL_REFERENCE" or (d.get("type") == "BASE_TABLE" and d.get("column_name_alias")):
+            raise OmcpSecurityError("Columns taken by position (#1, or person AS t(a, b)) are forbidden in OMCP; name the columns.")
         if d.get("type") in ("BASE_TABLE", "SUBQUERY") and not d.get("class"):
             tables |= {str(d[k]).lower() for k in ("alias", "table_name") if d.get(k)}
     for d in _walk(node):
-        if d.get("class") == "COLUMN_REF" and len(d.get("column_names") or []) == 1 and str(d["column_names"][0]).lower() in tables:
+        if d.get("class") == "COLUMN_REF" and d.get("column_names") and str(d["column_names"][-1]).lower() in tables:
             raise OmcpSecurityError("A table name used as a column returns whole rows; name explicit non-PHI columns.")
     collectors = sorted(f for f in _functions(node) if _COLLECTORS.search(f))
     if collectors:
         raise OmcpSecurityError(f"Functions that collect row values are forbidden in OMCP: {collectors}.")
-    if not _returns_aggregates(node, {}, _renamed_ids(node)):
-        raise OmcpSecurityError("Only aggregate queries are allowed in OMCP: this one returns patient rows, or one row per person, "
-                                "stay or event. Use COUNT, AVG, ... over groups of people.")
     return cleaned
 
 
@@ -288,10 +188,18 @@ class OmcpToolkit:
         ]
 
     def safe_aggregate_query(self, sql: str, *, max_rows: int = 200) -> list[dict[str, Any]]:
-        """Execute a validated read-only query and suppress small integer counts."""
+        """Execute a validated read-only query and suppress small integer counts.
+
+        At most ``max_rows`` rows come back, never more than 1000; a warning says when rows were left out. A result may have
+        one row per person, stay or event. Those rows are individual-level data: use them for the analysis, do not publish them.
+        """
         validated = validate_omcp_sql(sql)
+        limit = min(int(max_rows), MAX_ROWS)
         with self._connect() as con:
-            df = con.execute(f"SELECT * FROM ({validated}) AS _omcp LIMIT {int(max_rows)}").df()
+            df = con.execute(f"SELECT * FROM ({validated}) AS _omcp LIMIT {limit + 1}").df()
+        if len(df) > limit:
+            df = df.head(limit)
+            warnings.warn(f"only the first {limit} rows are returned: the query has more (the cap is {MAX_ROWS})", stacklevel=2)
 
         is_count = _count_columns(_parse(validated))
         count_cols = {c for c, yes in zip(df.columns, is_count) if yes} if len(is_count) == len(df.columns) else set(df.columns)
@@ -352,6 +260,14 @@ def build_fastmcp_server(db_path: str | Path, *, min_cell_count: int = 5) -> Any
     mcp = fastmcp_cls("omop-duck-db-omcp")
     mcp.tool()(toolkit.list_omop_tables)
     mcp.tool()(toolkit.describe_omop_table)
-    mcp.tool()(toolkit.safe_aggregate_query)
+
+    def safe_aggregate_query(sql: str, max_rows: int = 200) -> dict[str, Any]:
+        with warnings.catch_warnings(record=True) as caught:  # the client sees the result, not Python warnings
+            warnings.simplefilter("always")
+            rows = toolkit.safe_aggregate_query(sql, max_rows=max_rows)
+        return {"rows": rows, "notes": [str(w.message) for w in caught if w.category is UserWarning]}
+
+    safe_aggregate_query.__doc__ = OmcpToolkit.safe_aggregate_query.__doc__
+    mcp.tool()(safe_aggregate_query)
     mcp.tool()(toolkit.site_missingness_summary)
     return mcp

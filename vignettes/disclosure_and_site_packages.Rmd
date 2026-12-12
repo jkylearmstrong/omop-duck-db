@@ -63,7 +63,7 @@ audit_matrix_parity(legacy_df, omop_df, "person_id")$ledger
   versions and a database fingerprint; R: `run_manifest(con = con)`).
 - **Version check before pooling.** `check_pooling_compatibility({"Site A": manifest_a, "Site B": manifest_b})` (R and Python)
   refuses to pool outputs made with another package version, DuckDB line, vocabulary release or set of run `options`
-  (`export_site_summary(options=...)`); `pool_site_packages()` and `run_study()` run it before pooling. Name a check in
+  (`export_site_summary(options=...)`), or when no site recorded one of the versions; `pool_site_packages()` and `run_study()` run it before pooling. Name a check in
   `allow_mismatch=` (`--allow-data-gaps pooling_compatibility` for a study run) to pool anyway; the difference is recorded.
 - `run_bigquery_demo()` (Python and R) is the entry point of the CMS SynPUF smoke test (`vignettes/bigquery_synthetic_demo.Rmd`).
 - The Achilles-style checks (missingness, plausibility, orphaned foreign keys) are `run_dqd()`; `sanitize_measurements()` screens implausible values.

@@ -277,9 +277,9 @@ def check_pooling_compatibility(manifests: Mapping[str, Mapping[str, Any] | str 
     ``manifests`` maps an anonymous site label to its manifest (a dict, or the path of a ``manifest.json`` /
     ``run_manifest.json`` from Python or R). Compared (``checks``, see :data:`POOLING_CHECKS`): ``package_version`` exactly,
     ``duckdb_version`` by major.minor, ``vocabulary_version`` exactly, ``cdm_version`` by major.minor, and ``options`` (the
-    manifest's ``options`` dict) key by key. A value that is unknown at some sites but known at others is a difference too; a
-    check unknown at every site cannot be compared and is listed under ``unrecorded`` (not an error). Each difference not named
-    in ``allow`` raises :class:`PoolingCompatibilityError`, whose message lists the labels and values; otherwise returns the
+    manifest's ``options`` dict) key by key. A value that is unknown at some sites but known at others is a difference too, and so
+    is a version that no site recorded, since nothing shows that the sites agree; it is also listed under ``unrecorded``.
+    ``options`` that no site recorded are only listed there. Each difference not named in ``allow`` raises :class:`PoolingCompatibilityError`, whose message lists the labels and values; otherwise returns the
     report ``{"sites", "values": {check: {value: [labels]}}, "differences": [...], "allowed": [...], "unrecorded": [...]}``.
     Labels must already be anonymous: the report goes into shareable run records. This is the one pooling check of the package:
     every entry point that pools site outputs should call it rather than compare versions itself.
@@ -318,7 +318,7 @@ def check_pooling_compatibility(manifests: Mapping[str, Mapping[str, Any] | str 
         for lab, s in stamps.items():
             by.setdefault(str(s[check]) if s[check] is not None else "unknown", []).append(lab)
         values[check] = by
-        if len(by) > 1:
+        if len(by) > 1 or (len(stamps) > 1 and "unknown" in by):
             differences.append({"check": check, "values": by})
     allowed = [d for d in differences if "all" in allow_set or d["check"] in allow_set]
     failing = [d for d in differences if d not in allowed]
@@ -332,11 +332,12 @@ def check_pooling_compatibility(manifests: Mapping[str, Mapping[str, Any] | str 
         for d in failing:
             vals = "; ".join(f"{v}: {', '.join(sorted(labs))}" for v, labs in sorted(d["values"].items()))
             extra = f" (keys: {', '.join(d['keys'])})" if d.get("keys") else ""
-            lines.append(f"  {d['check']}{extra} differs across sites -> {vals}\n    why it matters: {POOLING_CHECKS[d['check']]}")
+            what = "was not recorded by any site" if set(d["values"]) == {"unknown"} else "differs across sites"
+            lines.append(f"  {d['check']}{extra} {what} -> {vals}\n    why it matters: {POOLING_CHECKS[d['check']]}")
         raise PoolingCompatibilityError(
             "the site outputs cannot be pooled as they are:\n" + "\n".join(lines) +
-            "\nRe-run the sites on the same release, DuckDB line, vocabulary and CDM version, or pass allow=[...] naming the check(s) to "
-            "pool anyway (the difference is then recorded).", report)
+            "\nRe-run the sites on the same release, DuckDB line, vocabulary and CDM version, or name the check(s) in allow=[...] "
+            "(allow_mismatch=[...] in the pooling functions) to pool anyway (the difference is then recorded).", report)
     return report
 
 

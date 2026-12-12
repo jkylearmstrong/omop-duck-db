@@ -24,8 +24,9 @@ The report, invisibly, when nothing fails: \code{sites}, \code{values} (per chec
 \description{
 Compares the sites' manifests (from \code{\link[=write_run_manifest]{write_run_manifest()}}, or Python's \code{RunManifest} / site summary packages):
 \code{package_version} exactly, \code{duckdb_version} by major.minor, \code{vocabulary_version} exactly, \code{cdm_version} by major.minor, and
-\code{options} key by key. A value known at some sites but unknown at others is a difference too; a check unknown at every site
-cannot be compared and is listed under \code{unrecorded} (not an error). Version 1 manifests (before the provenance stamp) are
+\code{options} key by key. A value known at some sites but unknown at others is a difference too, and so is a version that no site
+recorded, since nothing shows that the sites agree; it is also listed under \code{unrecorded}. \code{options} that no site recorded are
+only listed there. Version 1 manifests (before the provenance stamp) are
 read from their \code{packages} and \code{vocabulary} entries, then from top-level or \code{extra} values. This is the package's one pooling
 check: every entry point that pools site outputs calls it. Mirror of Python's
 \code{omop_etl.run_manifest.check_pooling_compatibility()}.

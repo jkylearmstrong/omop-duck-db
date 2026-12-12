@@ -170,6 +170,7 @@ cohort_from_index_stays
 cohort_from_parquet
 cohort_overlap
 combine_cohorts
+compare_charlson_definitions
 compare_cohort_definitions
 compare_feature_tables
 compare_model_runs

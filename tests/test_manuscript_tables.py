@@ -157,6 +157,7 @@ def _fake_study(tmp_path, monkeypatch, feats):
         con.register("p", pd.DataFrame({"visit_occurrence_id": part.visit_occurrence_id, "person_id": part.subject_id,
                                         "discharged_to_source_value": "IP", "discharged_to_concept_id": 0}))
         con.execute("CREATE TABLE visit_occurrence AS SELECT * FROM p")
+        con.execute("CREATE TABLE cdm_source AS SELECT 'v5.4' AS cdm_version, 'v5.0 01-JAN-26' AS vocabulary_version")
         con.close()
     by_id = feats.set_index("visit_occurrence_id")
 

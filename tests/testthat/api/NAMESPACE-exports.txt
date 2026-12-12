@@ -130,6 +130,7 @@ cohort_flow
 cohort_from_index_stays
 cohort_overlap
 combine_cohorts
+compare_charlson_definitions
 compare_cohort_definitions
 compare_cohorts
 compare_column_types

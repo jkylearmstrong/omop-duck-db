@@ -362,7 +362,11 @@ def test_export_and_pool_site_packages(tmp_path):
     assert str(tmp_path) not in files_a["manifest"].read_text()           # no local paths in the package
     att = pd.read_csv(files_a["attrition"])
     assert att["subjects_dropped"].isna().iloc[3]                          # the 6 who died are suppressed at the site
-    pooled = pool_site_packages({"a": tmp_path / "a", "b": tmp_path / "b"}, group_order=["No", "Yes"])
+    # exported without a database connection, so neither package has a vocabulary or CDM version: pooling needs the override
+    with pytest.raises(Exception, match="was not recorded by any site"):
+        pool_site_packages({"a": tmp_path / "a", "b": tmp_path / "b"}, group_order=["No", "Yes"])
+    pooled = pool_site_packages({"a": tmp_path / "a", "b": tmp_path / "b"}, group_order=["No", "Yes"],
+                                allow_mismatch=["vocabulary_version", "cdm_version"])
     assert pooled["sites"] == ["site_a", "site_b"]
     assert pooled["attrition"]["subjects_retained"].iloc[0] == 1400
     assert pooled["table1"].iloc[0]["variable"] == "N"
