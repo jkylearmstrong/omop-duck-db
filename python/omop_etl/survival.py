@@ -7,6 +7,7 @@ intervals, and non-parametric Aalen-Johansen / Fine-Gray CIF for competing risks
 
 from __future__ import annotations
 
+from statistics import NormalDist
 from typing import Any, Sequence
 import numpy as np
 import pandas as pd
@@ -136,6 +137,40 @@ class SurvivalResult:
         return fig
 
 
+def _z_critical(alpha: float) -> float:
+    """Two-sided standard-normal critical value for a (1 - alpha) confidence interval."""
+    try:
+        a = float(alpha)
+    except (TypeError, ValueError):
+        raise ValueError(f"alpha must be a number strictly between 0 and 1, not {alpha!r}.") from None
+    if not (0.0 < a < 1.0):
+        raise ValueError(f"alpha must be strictly between 0 and 1, not {alpha!r}.")
+    return float(NormalDist().inv_cdf(1.0 - a / 2.0))
+
+
+def _validated_time_status(df: pd.DataFrame, time_col: str, status_col: str, allowed: tuple[int, ...]) -> tuple[np.ndarray, np.ndarray]:
+    """Follow-up times and status codes, refusing what would otherwise be dropped or miscounted without a word:
+    missing or non-finite times, negative times, missing or non-integer status, and status codes outside ``allowed``."""
+    for c in (time_col, status_col):
+        if c not in df.columns:
+            raise ValueError(f"Column {c!r} not found. Available columns: {list(df.columns)}")
+    times = pd.to_numeric(df[time_col], errors="coerce").to_numpy(dtype=np.float64)
+    bad = ~np.isfinite(times)
+    if bad.any():
+        raise ValueError(f"{int(bad.sum())} row(s) have a missing or non-finite follow-up time in {time_col!r}.")
+    if (times < 0).any():
+        raise ValueError(f"{int((times < 0).sum())} row(s) have a negative follow-up time in {time_col!r}; "
+                         f"follow-up must start at 0 (time zero) or later.")
+    raw = pd.to_numeric(df[status_col], errors="coerce").to_numpy(dtype=np.float64)
+    if (~np.isfinite(raw)).any() or (raw != np.round(raw)).any():
+        raise ValueError(f"Status column {status_col!r} must hold whole-number codes with no missing values.")
+    statuses = raw.astype(np.int64)
+    other = sorted(set(statuses.tolist()) - set(allowed))
+    if other:
+        raise ValueError(f"Status column {status_col!r} has unsupported code(s) {other}; allowed: {sorted(set(allowed))}.")
+    return times, statuses
+
+
 def estimate_km_survival(
     df_or_tuple: Any,
     time_col: str | None = None,
@@ -203,34 +238,37 @@ def estimate_km_survival(
         if status_col is None:
             raise ValueError(f"Could not auto-detect status column. Available columns: {list(df.columns)}")
 
-    times = df[time_col].to_numpy(dtype=np.float64)
-    statuses = df[status_col].to_numpy(dtype=np.int64)
+    if ci_type not in ("log-log", "linear"):
+        raise ValueError(f"ci_type must be 'log-log' or 'linear', not {ci_type!r}.")
+    times, statuses = _validated_time_status(df, time_col, status_col, (0, 1, 2))
 
-    unique_statuses = set(statuses)
-    has_competing = 2 in unique_statuses and 1 in unique_statuses
+    # Competing-risk columns whenever a competing event (2) is observed, with or without primary events (1).
+    # With no 2s, the primary CIF is 1 - KM (estimate_cif fills it in).
+    has_competing = bool(np.any(statuses == 2))
 
     n_total = len(times)
     unique_times = np.sort(np.unique(times))
 
-    # Critical z-score for (1 - alpha) CI
-    z_crit = 1.959963984540054  # 95% standard normal
+    z_crit = _z_critical(alpha)
 
-    # Initialize at t = 0
-    t_list = [0.0]
-    at_risk_list = [n_total]
-    events_list = [0]
-    censored_list = [0]
-    surv_list = [1.0]
-    se_list = [0.0]
-    ci_lower_list = [1.0]
-    ci_upper_list = [1.0]
+    # The row before any follow-up (S = 1) is shown at time 0 unless someone has time 0, whose own row then is time 0:
+    # events at time 0 count, as in survival::survfit.
+    start = 0 if np.any(times == 0) else 1
+    t_list = [0.0][:start]
+    at_risk_list = [n_total][:start]
+    events_list = [0][:start]
+    censored_list = [0][:start]
+    surv_list = [1.0][:start]
+    se_list = [0.0][:start]
+    ci_lower_list = [1.0][:start]
+    ci_upper_list = [1.0][:start]
 
     # For competing risks:
-    events_1_list = [0]
-    events_2_list = [0]
-    cif_1_list = [0.0]
-    cif_2_list = [0.0]
-    naive_km_1_list = [0.0]
+    events_1_list = [0][:start]
+    events_2_list = [0][:start]
+    cif_1_list = [0.0][:start]
+    cif_2_list = [0.0][:start]
+    naive_km_1_list = [0.0][:start]
 
     current_surv = 1.0
     greenwood_sum = 0.0
@@ -242,9 +280,6 @@ def estimate_km_survival(
     naive_greenwood_1 = 0.0
 
     for t in unique_times:
-        if t <= 0:
-            continue
-
         # Risk set at time t: individuals with time >= t
         n_at_risk = int(np.sum(times >= t))
         if n_at_risk <= 0:
@@ -449,6 +484,23 @@ class CIFResult:
         )
 
 
+def _as_frame(data: Any) -> pd.DataFrame:
+    if isinstance(data, tuple):
+        return data[0]
+    if isinstance(data, dict) and "data" in data:
+        return data["data"]
+    if isinstance(data, pd.DataFrame):
+        return data
+    raise TypeError(f"Unsupported input type: {type(data)}")
+
+
+def _detect(df: pd.DataFrame, candidates: list[str], what: str) -> str:
+    for c in candidates:
+        if c in df.columns:
+            return c
+    raise ValueError(f"Could not auto-detect {what} column. Available columns: {list(df.columns)}")
+
+
 def estimate_cif(
     data: Any,
     time_col: str | None = None,
@@ -476,10 +528,19 @@ def estimate_cif(
     Returns:
         CIFResult: Encapsulates CIF table, 30-day point estimates, and plotting hooks.
     """
+    df = _as_frame(data)
+    time_col = time_col or _detect(df, ["time_days", "time", "followup_days", "duration", "days"], "time")
+    status_col = status_col or _detect(df, ["status", "event", "composite_event", "outcome"], "status")
+    if int(event_code) == int(competing_code) or 0 in (int(event_code), int(competing_code)):
+        raise ValueError("event_code and competing_code must differ from each other and from 0 (censored).")
+    _, raw = _validated_time_status(df, time_col, status_col, (0, int(event_code), int(competing_code)))
+    # Recode to 0 / 1 (primary) / 2 (competing) so the codes the caller named are the ones counted.
+    coded = df[[time_col]].copy()
+    coded["status"] = np.select([raw == int(event_code), raw == int(competing_code)], [1, 2], 0)
     surv_res = estimate_km_survival(
-        data,
+        coded,
         time_col=time_col,
-        status_col=status_col,
+        status_col="status",
         alpha=alpha,
     )
     tl = surv_res.timeline.copy()
@@ -491,10 +552,12 @@ def estimate_cif(
         tl["cif_primary_ci_lower"] = 1.0 - tl["ci_upper"]
         tl["cif_primary_ci_upper"] = 1.0 - tl["ci_lower"]
         tl["naive_km_primary"] = tl["cif_primary"]
+        tl["events_primary"] = tl["n_events"]
+        tl["events_competing"] = 0
     else:
         # Approximate Greenwood variance for CIF: Var(CIF) ~ (1 - S)^2 * sum(d_1 / (n * (n - d_1)))
         # Standard Choudhury formula
-        z_crit = 1.959963984540054
+        z_crit = _z_critical(alpha)
         cif_1 = tl["cif_primary"].to_numpy()
         var_est = (cif_1 ** 2) * np.cumsum(
             np.where(tl["n_at_risk"] > tl["events_primary"],
@@ -546,7 +609,9 @@ class FineGrayResult:
         n_events: int,
         n_competing: int,
         group_name: str,
+        conf_level: float = 0.95,
     ):
+        self.conf_level = conf_level
         self.shr = shr
         self.log_shr = log_shr
         self.std_err = std_err
@@ -567,6 +632,7 @@ class FineGrayResult:
             "std_err": self.std_err,
             "ci_lower_95": self.ci_lower,
             "ci_upper_95": self.ci_upper,
+            "conf_level": self.conf_level,
             "z_statistic": self.z_stat,
             "p_value": self.p_value,
             "n_samples": self.n_samples,
@@ -580,7 +646,7 @@ class FineGrayResult:
     def __repr__(self) -> str:
         return (
             f"<FineGrayResult: {self.group_name} sHR = {self.shr:.3f} "
-            f"(95% CI: [{self.ci_lower:.3f}, {self.ci_upper:.3f}]), p = {self.p_value:.4e}>"
+            f"({self.conf_level:.0%} CI: [{self.ci_lower:.3f}, {self.ci_upper:.3f}]), p = {self.p_value:.4e}>"
         )
 
 
@@ -591,6 +657,7 @@ def fine_gray_estimator(
     group_col: str | None = None,
     event_code: int = 1,
     competing_code: int = 2,
+    alpha: float = 0.05,
 ) -> FineGrayResult:
     """Estimates Fine-Gray Subdistribution Hazard Ratio (sHR) under competing risks.
 
@@ -607,9 +674,10 @@ def fine_gray_estimator(
         group_col: Binary exposure or group column (0 vs 1, or string/factor).
         event_code: Integer indicator for primary event (default 1).
         competing_code: Integer indicator for competing risk (default 2).
+        alpha: Significance level for the confidence interval (default 0.05 for a 95% CI).
 
     Returns:
-        FineGrayResult: Object holding sHR, standard error, 95% CI, and p-value.
+        FineGrayResult: Object holding sHR, standard error, (1 - alpha) CI, and p-value.
     """
     if isinstance(data, tuple):
         df = data[0]
@@ -636,8 +704,12 @@ def fine_gray_estimator(
                 status_col = c
                 break
 
-    times = df[time_col].to_numpy(dtype=float)
-    statuses = df[status_col].to_numpy(dtype=int)
+    if time_col is None or status_col is None:
+        raise ValueError(f"Could not auto-detect the time and status columns. Available columns: {list(df.columns)}")
+    if int(event_code) == int(competing_code) or 0 in (int(event_code), int(competing_code)):
+        raise ValueError("event_code and competing_code must differ from each other and from 0 (censored).")
+    z_crit = _z_critical(alpha)
+    times, statuses = _validated_time_status(df, time_col, status_col, (0, int(event_code), int(competing_code)))
 
     n_samples = len(times)
     n_events = int(np.sum(statuses == event_code))
@@ -701,8 +773,8 @@ def fine_gray_estimator(
     p_val = float(math.erfc(abs(z_stat) / math.sqrt(2.0)))
 
     shr = float(np.exp(log_shr))
-    ci_low = float(np.exp(log_shr - 1.959963984540054 * se_beta))
-    ci_high = float(np.exp(log_shr + 1.959963984540054 * se_beta))
+    ci_low = float(np.exp(log_shr - z_crit * se_beta))
+    ci_high = float(np.exp(log_shr + z_crit * se_beta))
 
     return FineGrayResult(
         shr=shr,
@@ -716,6 +788,7 @@ def fine_gray_estimator(
         n_events=n_events,
         n_competing=n_competing,
         group_name=group_name,
+        conf_level=1.0 - float(alpha),
     )
 
 

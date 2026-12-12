@@ -87,7 +87,7 @@ disclosure). The rules that hold today:
 ## The query tool for AI assistants
 
 `omop_etl.omcp_server` lets an AI assistant query a site's database. It is read-only, blocks source values, identifying columns, free
-text and files, returns at most 1,000 rows and hides counts below 5. It does **not** make results anonymous: a query may return one row
+text and files, returns at most 1,000 rows and hides counts below 5 and shares built on them. It does **not** make results anonymous: a query may return one row
 per person, and that is individual-level data even without names.
 
 - Whatever it returns goes to the model and its provider. Connect only a model that your data use agreement and your IRB or privacy

@@ -17,11 +17,16 @@ anonymous and does not check that they are aggregates:
   or passed up from a CTE or subquery. A count of 0 is shown as 0: it says nobody matched, which identifies no one.
 - Refuses a query whose select list (at any depth) turns a count into something else: text (``CAST(COUNT(*) AS VARCHAR)``,
   ``||``, ``concat``, ``format``), arithmetic other than a share of another count (``-COUNT(*)``, ``COUNT(*) * 1000``,
-  ``COUNT(*) / 8``), comparisons, ``CASE`` or other functions. Each would return a small count in a form the suppression could
-  not recognise. Filtering on a count in ``WHERE`` / ``HAVING`` is allowed.
+  ``COUNT(*) / 8``, ``COUNT(*) / (SELECT 1)``, ``COUNT(*) / MAX(1)``), comparisons, ``CASE`` or other functions. Each would
+  return a small count in a form the suppression could not recognise. Filtering on a count in ``WHERE`` / ``HAVING`` is allowed.
+- Allows a share (one count divided by another count, which may be cast, rounded or multiplied by a constant:
+  ``ROUND(100.0 * COUNT(*) / (SELECT COUNT(*) FROM person), 1)``) only in the outermost ``SELECT``, and shows it only when
+  neither its numerator nor its denominator is below ``min_cell_count``. The server runs the query with both counts added as
+  hidden columns, checks them row by row, and drops them. This also covers a denominator made to equal 1.
 
-Small-count suppression is a limited disclosure control. It does not stop differencing (two allowed queries subtracted), probing
-(``HAVING COUNT(*) = 3`` shows whether a group of 3 exists), or a share whose denominator is made to equal 1.
+Small-count suppression is a limited disclosure control, not differential privacy. It does not stop differencing (two allowed
+queries subtracted), probing (``HAVING COUNT(*) = 3`` shows whether a group of 3 exists), or a mean of a 0/1 indicator
+(``AVG(CASE WHEN ... THEN 1 ELSE 0 END)``), which is not a count and is returned as it is.
 
 Results with one row per person, stay or event (``GROUP BY person_id``) are allowed. Such rows are individual-level data even
 without names. Governance is the site's job, not this server's:
@@ -35,6 +40,7 @@ without names. Governance is the site's job, not this server's:
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 import decimal
 import json
@@ -135,17 +141,67 @@ def _args(d: dict[str, Any]) -> list[Any]:
     return [a.get("expression", a) if isinstance(a, dict) else a for a in d.get("arguments") or []]
 
 
-def _is_rate(e: Any) -> bool:
-    """A count divided by something that is not a constant: a share, not a count. (A count divided by a constant is still a count.)"""
-    for d in _walk(e):
-        if d.get("class") == "FUNCTION" and str(d.get("function_name")).lower() in ("/", "//", "divide"):
-            args = _args(d)
-            den = args[1] if len(args) > 1 else None
-            while isinstance(den, dict) and den.get("class") == "CAST":
-                den = den.get("child")
-            if not (isinstance(den, dict) and den.get("class") == "CONSTANT"):
-                return True
-    return False
+def _is_const(e: Any) -> bool:
+    while isinstance(e, dict) and e.get("class") == "CAST":
+        e = e.get("child")
+    return isinstance(e, dict) and e.get("class") == "CONSTANT"
+
+
+# wrappers whose first argument carries the value when every other argument is a constant
+_VALUE_WRAPPERS = {"round", "coalesce", "ifnull", "nullif", "abs", "floor", "ceil", "ceiling", "trunc"}
+
+
+def _peel(e: Any) -> Any:
+    """``e`` without casts, value-keeping wrappers (ROUND(x, 1), NULLIF(x, 0), ...) and multiplication by a constant
+    (``100.0 * x``): what is left decides whether ``e`` is a share."""
+    while isinstance(e, dict):
+        if e.get("class") == "CAST":
+            e = e.get("child")
+            continue
+        if e.get("class") == "FUNCTION":
+            name, args = str(e.get("function_name")).lower(), _args(e)
+            if name in _VALUE_WRAPPERS and args and all(_is_const(a) for a in args[1:]):
+                e = args[0]
+                continue
+            if name == "*" and len(args) == 2 and (_is_const(args[0]) or _is_const(args[1])):
+                e = args[1] if _is_const(args[0]) else args[0]
+                continue
+        break
+    return e
+
+
+def _clean_count(e: Any, names: set[str]) -> bool:
+    """A count returned as itself, with nothing around it but casts: a counter, a column holding a count, or a scalar subquery
+    returning one."""
+    while isinstance(e, dict) and e.get("class") == "CAST":
+        e = e.get("child")
+    if isinstance(e, dict) and e.get("class") == "SUBQUERY":
+        sub = (e.get("subquery") or {}).get("node") or {}
+        sel = sub.get("select_list") or []
+        return sub.get("type") == "SELECT_NODE" and len(sel) == 1 and _clean_count(sel[0], names | _count_names(sub))
+    return _has_count(e, names) and _count_misuse(e, names) is None
+
+
+def _rate_parts(e: Any, names: set[str]) -> tuple[Any, Any] | None:
+    """``(numerator, denominator)`` when ``e`` is a share: one count divided by another count, possibly cast, rounded or
+    multiplied by a constant (``100.0 * COUNT(*) FILTER (...) / COUNT(*)``). Anything else that divides a count is not a share.
+    Dividing by a constant, by a non-count or by arithmetic on counts would give a count back in a form the value check cannot
+    recognise (``COUNT(*) / (SELECT 1)``, ``COUNT(*) / MAX(1)``), so such queries are refused, not treated as shares."""
+    core = _peel(e)
+    if not (isinstance(core, dict) and core.get("class") == "FUNCTION"
+            and str(core.get("function_name")).lower() in ("/", "//", "divide")):
+        return None
+    args = [_peel(a) for a in _args(core)]
+    if len(args) != 2 or not _clean_count(args[0], names) or not _clean_count(args[1], names):
+        return None
+    return args[0], args[1]  # the counts themselves, without the constants that scale them
+
+
+def _top_select(node: dict[str, Any]) -> dict[str, Any] | None:
+    """The outermost SELECT whose select list is the result, or None (a UNION and the like)."""
+    while node.get("type") == "CTE_NODE":
+        node = node.get("child") or {}
+    return node if node.get("type") == "SELECT_NODE" else None
 
 
 # what may stand between a count and the result: casts, COALESCE, rounding and aggregates of counts (SUM of per-group counts, MAX,
@@ -173,19 +229,28 @@ def _count_misuse(e: Any, names: set[str]) -> str | None:
 
 
 def _check_count_expressions(node: dict[str, Any]) -> None:
-    """Refuse a query that returns a count, anywhere in its select lists, as anything but the count itself."""
+    """Refuse a query that returns a count, anywhere in its select lists, as anything but the count itself or a share of
+    another count in the outermost SELECT (where the server can check the share's numerator and denominator)."""
     names = _count_names(node)
+    top = _top_select(node)
     for d in _walk(node):
         if d.get("type") != "SELECT_NODE":
             continue
         for e in d.get("select_list") or []:
-            if _is_rate(e):
+            if _rate_parts(e, names):
+                if d is not top:
+                    raise OmcpSecurityError("A share of counts (COUNT / COUNT) is allowed only in the outermost SELECT, where its "
+                                            "numerator and denominator can be checked for small counts; compute it there.")
+                if any(m.get("type") == "DISTINCT_MODIFIER" for m in d.get("modifiers") or []):
+                    raise OmcpSecurityError("A share of counts cannot be combined with SELECT DISTINCT; drop DISTINCT or return "
+                                            "the two counts.")
                 continue
             bad = _count_misuse(e, names)
             if bad:
-                raise OmcpSecurityError(f"A count may be returned only as a number, aliased, cast to a numeric type or summed; this query "
-                                        f"applies {bad!r} to a count, which would get around small-count suppression. Return the count "
-                                        f"itself (or filter on it in WHERE / HAVING).")
+                raise OmcpSecurityError(f"A count may be returned only as a number, aliased, cast to a numeric type, summed or "
+                                        f"divided by another count in the outermost SELECT; this query applies {bad!r} to a "
+                                        f"count, which would get around small-count suppression. Return the count itself (or "
+                                        f"filter on it in WHERE / HAVING).")
 
 
 def _count_columns(node: dict[str, Any]) -> list[bool]:
@@ -193,7 +258,39 @@ def _count_columns(node: dict[str, Any]) -> list[bool]:
     names = _count_names(node)
     while node.get("type") in ("SET_OPERATION_NODE", "CTE_NODE"):
         node = node.get("child") or node.get("left") or (node.get("children") or [{}])[0]
-    return [_has_count(e, names) and not _is_rate(e) for e in node.get("select_list") or []]
+    return [_has_count(e, names) and not _rate_parts(e, names) for e in node.get("select_list") or []]
+
+
+def _with_rate_parts(node: dict[str, Any]) -> tuple[str, list[tuple[int, str, str]]]:
+    """The query with each share's numerator and denominator added as hidden columns at the end of the outermost SELECT,
+    and ``(column index, numerator column, denominator column)`` for each share. Returns the query unchanged when there is
+    no share."""
+    names = _count_names(node)
+    top = _top_select(node)
+    if top is None:
+        return "", []
+    sel = top.get("select_list") or []
+    parts = [(i, _rate_parts(e, names)) for i, e in enumerate(sel)]
+    parts = [(i, rp) for i, rp in parts if rp]
+    if not parts:
+        return "", []
+    root = copy.deepcopy(node)
+    rtop = _top_select(root)
+    hidden: list[tuple[int, str, str]] = []
+    for i, (num, den) in parts:
+        cols = (f"__omcp_num_{i}", f"__omcp_den_{i}")
+        for expr, alias in zip((num, den), cols):
+            x = copy.deepcopy(expr)
+            x["alias"] = alias
+            rtop["select_list"].append(x)
+        hidden.append((i, *cols))
+    con = duckdb.connect()
+    try:
+        sql = fetchone(con.execute("SELECT json_deserialize_sql(?::JSON)",
+                                   [json.dumps({"error": False, "statements": [{"node": root}]})]))[0]
+    finally:
+        con.close()
+    return str(sql), hidden
 
 
 def _small_count(v: Any, k: int) -> bool:
@@ -289,19 +386,32 @@ class OmcpToolkit:
         """
         validated = validate_omcp_sql(sql)
         limit = min(int(max_rows), MAX_ROWS)
+        node = _parse(validated)
+        # a share is shown only when neither its numerator nor its denominator is a small count: the server runs the query with
+        # both added as hidden columns, checks them, and drops them.
+        with_parts, hidden = _with_rate_parts(node)
         with self._connect() as con:
-            df = con.execute(f"SELECT * FROM ({validated}) AS _omcp LIMIT {limit + 1}").df()
+            df = con.execute(f"SELECT * FROM ({with_parts or validated}) AS _omcp LIMIT {limit + 1}").df()
         if len(df) > limit:
             df = df.head(limit)
             warnings.warn(f"only the first {limit} rows are returned: the query has more (the cap is {MAX_ROWS})", stacklevel=2)
+        hidden_cols = [c for _, *cols in hidden for c in cols]
+        rate_parts = {df.columns[i]: (n, d) for i, n, d in hidden}
+        parts_df = df[hidden_cols] if hidden_cols else None
+        df = df.drop(columns=hidden_cols) if hidden_cols else df
 
-        is_count = _count_columns(_parse(validated))
+        is_count = _count_columns(node)
         known = len(is_count) == len(df.columns)
         count_cols = {c for c, yes in zip(df.columns, is_count) if yes} if known else set(df.columns)
         records: list[dict[str, Any]] = []
-        for row in df.to_dict(orient="records"):
+        for r, row in enumerate(df.to_dict(orient="records")):
             suppressed: dict[str, Any] = {}
             for k, v in row.items():
+                if k in rate_parts and parts_df is not None:
+                    n, d = (parts_df.iloc[r][c] for c in rate_parts[k])
+                    small = _small_count(n, self.min_cell_count) or _small_count(d, self.min_cell_count)
+                    suppressed[k] = f"<{self.min_cell_count}" if small else v
+                    continue
                 if k in count_cols and known and isinstance(v, (str, bytes)):
                     raise OmcpSecurityError(f"Column {k!r} returns a count as text, which would get around small-count suppression; "
                                             f"return it as a number.")
