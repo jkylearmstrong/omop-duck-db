@@ -160,6 +160,89 @@ def test_run_study_stamps_every_output_and_refuses_a_changed_database_on_reuse(t
     assert run_study(db, tmp_path / "o", reuse_features=True, private_dir=r["private_dir"], **kw)["data"] is not None
 
 
+def _site_with_vocabulary_views(path, vocab_path, release="v5.0 01-JAN-26"):
+    """A site database whose vocabulary tables are views over a separate central vocabulary file."""
+    if not vocab_path.exists():
+        v = duckdb.connect(str(vocab_path))
+        v.execute("CREATE TABLE vocabulary (vocabulary_id VARCHAR, vocabulary_version VARCHAR)")
+        v.execute("INSERT INTO vocabulary VALUES ('None', ?)", [release])
+        v.execute("CREATE TABLE concept_ancestor (ancestor_concept_id BIGINT, descendant_concept_id BIGINT)")
+        v.close()
+    con = duckdb.connect(str(path))
+    con.execute(f"ATTACH '{vocab_path.as_posix()}' AS central_vocab (READ_ONLY)")
+    con.execute("CREATE OR REPLACE VIEW vocabulary AS SELECT * FROM central_vocab.vocabulary")
+    con.execute("CREATE OR REPLACE VIEW concept_ancestor AS SELECT * FROM central_vocab.concept_ancestor")
+    return con
+
+
+def test_a_database_with_central_vocabulary_views_is_fingerprinted_alone_and_attached(tmp_path):
+    site, vocab = tmp_path / "site.duckdb", tmp_path / "central_vocabulary.duckdb"
+    con = _site_with_vocabulary_views(site, vocab)
+    con.execute("CREATE TABLE person (person_id BIGINT)")
+    con.execute("CREATE TABLE cdm_source (vocabulary_version VARCHAR)")
+    con.execute("INSERT INTO cdm_source VALUES ('free text')")
+    attached = run_provenance(con)
+    assert attached["vocabulary_version"] == "v5.0 01-JAN-26"
+    # a temporary view over a table of the site changes nothing: the stored table is counted
+    con.execute("INSERT INTO person VALUES (1), (2)")
+    two = database_fingerprint(con)
+    con.execute("CREATE TEMP VIEW person AS SELECT 1 AS person_id")
+    assert database_fingerprint(con) == two != {k: attached[k] for k in two}
+    con.close()
+    con = duckdb.connect(str(site), read_only=True)       # the file alone: the views cannot be read
+    alone = run_provenance(con)
+    assert {k: alone[k] for k in two} == two and alone["database_tables"] == 4
+    assert alone["vocabulary_version"] == "free text"
+    con.execute(f"ATTACH '{vocab.as_posix()}' AS central_vocab (READ_ONLY)")
+    assert run_provenance(con)["vocabulary_version"] == "v5.0 01-JAN-26"
+    con.close()
+    # a site file with no vocabulary table at all takes the release from the attached file too
+    con = duckdb.connect()
+    con.execute(f"ATTACH '{vocab.as_posix()}' AS central_vocab (READ_ONLY)")
+    assert run_provenance(con)["vocabulary_version"] == "v5.0 01-JAN-26"
+
+
+def test_a_database_that_cannot_be_fingerprinted_is_reported():
+    class NotDuckDB:
+        def execute(self, *a):
+            raise RuntimeError("C:/private/site_name.duckdb")
+
+    with pytest.warns(UserWarning, match="could not be fingerprinted") as w:
+        assert run_provenance(NotDuckDB())["database_fingerprint"] is None
+    assert "site_name" not in str(w[0].message)
+
+
+def test_run_study_fingerprints_sites_with_vocabulary_views_and_catches_a_change(tmp_path, monkeypatch):
+    from test_data_gaps import _gapped_study
+
+    from omop_etl.study_run import run_study
+
+    db, sites = _gapped_study(tmp_path, monkeypatch)
+    for s in sites:
+        _site_with_vocabulary_views(db / f"omop_{s}.duckdb", db / "central_vocabulary.duckdb").close()
+    kw = dict(sites=sites, n_bootstraps=3, loso=False, figures=False, profile=None, document=False)
+    r = run_study(db, tmp_path / "o", **kw)
+    prov = json.loads((tmp_path / "o" / "Study_run.json").read_text())["provenance"]
+    assert prov["n_fingerprinted"] == prov["n_databases"] == 3
+    assert prov["vocabulary_versions"] == ["v5.0 01-JAN-26"]
+    reuse = dict(reuse_features=True, private_dir=r["private_dir"], **kw)
+    run_study(db, tmp_path / "o", **reuse)
+    con = duckdb.connect(str(db / f"omop_{sites[1]}.duckdb"))
+    con.execute("CREATE TABLE note (note_id BIGINT)")
+    con.close()
+    with pytest.raises(DataGapError, match=r"\[Site B\] pooling_compatibility: the site database changed"):
+        run_study(db, tmp_path / "o", **reuse)
+    # features saved by a release that left the fingerprint empty: unknown, so a warning and not a change
+    for s in sites:
+        m = r["private_dir"] / f"features_{s}.meta.json"
+        meta = json.loads(m.read_text())
+        meta["provenance"]["database_fingerprint"] = None
+        m.write_text(json.dumps(meta))
+    run_study(db, tmp_path / "o", **reuse)
+    found = json.loads((tmp_path / "o" / "Study_run.json").read_text())["data_checks"]["findings"]
+    assert [f["severity"] for f in found if "no database fingerprint" in f["message"]] == ["warning"] * 3
+
+
 def test_run_study_refuses_to_pool_sites_on_different_vocabulary_releases(tmp_path, monkeypatch):
     from test_data_gaps import _gapped_study
 

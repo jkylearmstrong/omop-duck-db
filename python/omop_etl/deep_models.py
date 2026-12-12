@@ -269,16 +269,20 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
                     dt_np[:, t, :] = (dt_np[:, t - 1, :] + 1.0) * (1.0 - m_np[:, t - 1, :]) + m_np[:, t - 1, :]
             else:
                 dt_np = np.ascontiguousarray(dt_arr, dtype="float32")
-            obs_count = m_np.sum(axis=(0, 1)).clip(min=1.0)
-            emp_mean = (x_np * m_np).sum(axis=(0, 1)) / obs_count
             self.register_buffer("x_obs", torch.from_numpy(x_np))
             self.register_buffer("m_obs", torch.from_numpy(m_np))
             self.register_buffer("dt", torch.from_numpy(dt_np))
-            self.register_buffer("x_mean", torch.from_numpy(emp_mean.astype("float32")))
+            self.register_buffer("x_mean", torch.zeros(n_chan))
             self.decay_x = nn.Linear(n_chan, n_chan)
             self.decay_h = nn.Linear(n_chan, int(d_model))
             self.cell = nn.GRUCell(2 * n_chan, int(d_model))
             self.out_dim = int(d_model)
+
+        def set_means(self, rows: np.ndarray) -> None:
+            """Channel means over the given stays: the training ones, so that nothing of a validation or test stay is used."""
+            i = torch.from_numpy(np.unique(rows.astype("int64")))
+            x, m = self.x_obs[i], self.m_obs[i]
+            self.x_mean.copy_((x * m).sum(dim=(0, 1)) / m.sum(dim=(0, 1)).clamp(min=1.0))
 
         def forward(self, rows):
             x = self.x_obs[rows]
@@ -439,7 +443,10 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
             teacher = _teacher_probs(dense, row_tr[:, 0] if row_arch else None, arrays if row_arch else [], ytr.astype(int), tr, teacher_c,
                                      random_state)
         torch.manual_seed(random_state)
-        net = _build(xtr.shape[1]).to(dev)
+        net = _build(xtr.shape[1])
+        if arch == "grud":
+            net.grud.set_means(row_tr[tr, 0])
+        net = net.to(dev)
         gen = torch.Generator().manual_seed(random_state)
         if pretrain_epochs:
             _pretrain(net.seq, row_tr[tr, 0], dev, gen)

@@ -1,7 +1,8 @@
 test_that("Version is 0.6.5 or later and commit detection works in R", {
   expect_true(utils::packageVersion("omopduckdb") >= "0.6.5")
-  prov <- provenance()
-  expect_true(nchar(prov$git_commit) >= 7)
+  expect_no_warning(prov <- provenance())
+  if (!is.null(prov$git_commit)) expect_match(prov$git_commit, "^[0-9a-f]{40}$")
+  withr::with_dir(withr::local_tempdir(), expect_null(provenance()$git_commit))   # outside a checkout: no commit, not an old one
   expect_true(package_version(prov$package_version) >= "0.6.5")
 })
 

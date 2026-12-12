@@ -88,7 +88,7 @@ write_run_manifest <- function(m, path = "run_manifest.json") {
 
 #' Verify the inputs recorded in a run manifest
 #'
-#' Re-hashes every recorded input (and the feature spec) and optionally compares attrition counts, so a changed input
+#' Re-hashes every recorded input and output (and the feature spec) and optionally compares attrition counts, so a changed input
 #' file fails before scoring. Mirror of `omop_etl.run_manifest.verify_manifest`.
 #'
 #' @param path Path to `run_manifest.json`.
@@ -99,7 +99,7 @@ write_run_manifest <- function(m, path = "run_manifest.json") {
 verify_manifest <- function(path, base_dir = getwd(), attrition = NULL) {
   m <- jsonlite::fromJSON(path, simplifyVector = FALSE)
   problems <- character()
-  entries <- m$inputs
+  entries <- utils::modifyList(as.list(m$inputs), as.list(m$outputs))  # Python manifests also list the files the run wrote
   if (!is.null(m$feature_spec)) entries[[m$feature_spec$path]] <- m$feature_spec$sha256
   for (nm in names(entries)) {
     f <- if (grepl("^([A-Za-z]:|/|\\\\)", nm)) nm else file.path(base_dir, nm)
@@ -126,16 +126,24 @@ verify_manifest <- function(path, base_dir = getwd(), attrition = NULL) {
 #' file name or count (a path can name a site). The same value as Python's `omop_etl.run_manifest.database_fingerprint()`
 #' and as the fingerprint in [dqd_provenance()].
 #'
+#' A view counts by name only: the vocabulary tables of a site database can be views over an attached `central_vocab`, which
+#' cannot be read when the file is opened alone, and the fingerprint must be the same with and without the vocabulary file.
+#'
 #' @param con A DBI connection to a DuckDB database.
 #' @return A named list: `database_fingerprint` (`"sha256:..."`) and `database_tables`.
 #' @export
 database_fingerprint <- function(con) {
+  where <- "WHERE table_catalog = current_database() AND table_schema = current_schema()"
+  here <- DBI::dbGetQuery(con, "SELECT current_database() AS db, current_schema() AS sch")
+  views <- DBI::dbGetQuery(con, paste("SELECT lower(table_name) AS t FROM information_schema.tables", where, "AND table_type = 'VIEW'"))$t
   cols <- DBI::dbGetQuery(con, paste(
     "SELECT lower(table_name) AS t, lower(column_name) AS c, upper(data_type) AS d FROM information_schema.columns",
-    "WHERE table_catalog = current_database() AND table_schema = current_schema() ORDER BY 1, ordinal_position"))
-  tabs <- sort(unique(cols$t), method = "radix")
+    where, "ORDER BY 1, ordinal_position"))
+  tabs <- sort(unique(c(cols$t, views)), method = "radix")
   lines <- vapply(tabs, function(t) {
-    n <- as.numeric(DBI::dbGetQuery(con, sprintf("SELECT count(*) FROM %s", .dqd_q(t)))[[1]][[1]])
+    if (t %in% views) return(sprintf("%s|view\n", t))
+    # the full name: a temporary view of the same name must not be counted instead
+    n <- as.numeric(DBI::dbGetQuery(con, sprintf("SELECT count(*) FROM %s.%s.%s", .dqd_q(here$db), .dqd_q(here$sch), .dqd_q(t)))[[1]][[1]])
     sel <- cols$t == t
     sprintf("%s|%s|%.0f\n", t, paste0(cols$c[sel], ":", cols$d[sel], collapse = ","), n)
   }, character(1))
@@ -147,7 +155,8 @@ database_fingerprint <- function(con) {
 #'
 #' What every output of a run carries, so results from several sites can be checked before they are pooled
 #' ([check_pooling_compatibility()]). `vocabulary_version` is the Athena release row of the `vocabulary` table
-#' (`vocabulary_id = 'None'`), else `cdm_source.vocabulary_version`; `cdm_version` is `cdm_source.cdm_version`. Nothing in it
+#' (`vocabulary_id = 'None'`), else that row in an attached `central_vocab`, else `cdm_source.vocabulary_version` (free text a
+#' site wrote, so attach the vocabulary file first when there is one); `cdm_version` is `cdm_source.cdm_version`. Nothing in it
 #' names a site, a path or a count. Mirror of
 #' Python's `omop_etl.run_manifest.run_provenance()` (same keys; `language` is `"R"` here).
 #'
@@ -161,14 +170,19 @@ run_provenance <- function(con = NULL) {
               language_version = paste(R.version$major, R.version$minor, sep = "."), duckdb_version = ver("duckdb"),
               vocabulary_version = NULL, cdm_version = NULL, database_fingerprint = NULL, database_tables = NULL)
   if (is.null(con)) return(out)
-  fp <- tryCatch(database_fingerprint(con), error = function(e) NULL)
+  fp <- tryCatch(database_fingerprint(con), error = function(e) {
+    warning("the database could not be fingerprinted: a later change to it will not be detected", call. = FALSE)
+    NULL
+  })
   if (!is.null(fp)) out[names(fp)] <- fp
   one <- function(sql) {
     v <- tryCatch(DBI::dbGetQuery(con, sql)[[1]], error = function(e) NULL)
     if (length(v) && !is.na(v[[1]])) as.character(v[[1]]) else NULL
   }
   vocab <- one("SELECT vocabulary_version FROM vocabulary WHERE vocabulary_id = 'None' AND vocabulary_version IS NOT NULL LIMIT 1")
-  if (is.null(vocab)) vocab <- one("SELECT max(vocabulary_version) FROM cdm_source")
+  if (is.null(vocab)) vocab <- one("SELECT max(vocabulary_version) FROM central_vocab.main.vocabulary WHERE vocabulary_id = 'None'")
+  # the ETL writes 'Unknown' there when it found no release row: not a release
+  if (is.null(vocab)) vocab <- one("SELECT max(vocabulary_version) FROM cdm_source WHERE lower(trim(vocabulary_version)) NOT IN ('', 'unknown')")
   out["vocabulary_version"] <- list(vocab)
   out["cdm_version"] <- list(one("SELECT max(cdm_version) FROM cdm_source"))
   out
@@ -192,6 +206,8 @@ run_provenance <- function(con = NULL) {
 # Version 2 provenance first, then version 1 keys (packages, vocabulary), then a top-level or extra value (hand-made or
 # federated manifests). Same order as Python's run_manifest._stamp().
 .manifest_stamp <- function(man) {
+  # the ETL writes "Unknown" when it found no release row: not a release two sites can share
+  release <- function(v) if (is.null(v) || tolower(trimws(as.character(v))) %in% c("", "unknown")) NULL else v
   # [[ ]] (exact names), not $: `man$vocabulary` would partially match a top-level `vocabulary_version`
   g <- function(x, k) if (is.list(x)) x[[k, exact = TRUE]] else NULL
   prov <- g(man, "provenance"); pk <- g(man, "packages"); voc <- g(man, "vocabulary"); ext <- g(man, "extra")
@@ -199,8 +215,8 @@ run_provenance <- function(con = NULL) {
   list(package_version = first(g(prov, "package_version"), g(pk, "omop-duck-db"), g(pk, "omopduckdb"), g(man, "package_version"),
                                g(ext, "package_version")),
        duckdb_version = .major_minor(first(g(prov, "duckdb_version"), g(pk, "duckdb"), g(man, "duckdb_version"), g(ext, "duckdb_version"))),
-       vocabulary_version = first(g(prov, "vocabulary_version"), g(voc, "vocabulary_version"), g(man, "vocabulary_version"),
-                                  g(ext, "vocabulary_version")),
+       vocabulary_version = first(release(g(prov, "vocabulary_version")), release(g(voc, "vocabulary_version")),
+                                  release(g(man, "vocabulary_version")), release(g(ext, "vocabulary_version"))),
        cdm_version = .cdm_major_minor(first(g(prov, "cdm_version"), g(man, "cdm_version"), g(ext, "cdm_version"))),
        options = g(man, "options"))
 }

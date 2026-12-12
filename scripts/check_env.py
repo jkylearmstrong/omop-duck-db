@@ -10,15 +10,16 @@ Examples:
     python scripts/check_env.py --paper --policy pinned           # the paper's reproduction environment (duckdb 1.5.6)
 
 Components listed under "optional" in reference_env.json (torch) may be absent: a site environment without the [deep] extra
-still passes; when present they must be in range. --dgx compares against the "dgx" block (the NGC PyTorch build).
+still passes; when present they must be in range. --dgx compares against the "dgx" block (what the NGC PyTorch base brings).
+
+R's duckdb package is reported as "duckdb (R)" when it is installed, and must be on the same major version as Python's: a
+database written by DuckDB 2.x cannot be opened by 1.x.
 """
 from __future__ import annotations
 
 import argparse
-import importlib
 import json
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -26,16 +27,6 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_REF = REPO_ROOT / "config" / "reference_env.json"
-
-_PY_MODULES = {
-    "duckdb": "duckdb",
-    "pandas": "pandas",
-    "pyarrow": "pyarrow",
-    "scikit-learn": "sklearn",
-    "xgboost": "xgboost",
-    "numpy": "numpy",
-    "torch": "torch",
-}
 
 _PROBE_SNIPPET = r"""
 import importlib, json, platform, re, shutil, subprocess
@@ -60,6 +51,16 @@ for cmd, key, pat in ((["R", "--version"], "R", r"R version ([0-9]+\.[0-9]+\.[0-
         out[key] = m.group(1) if m else txt.splitlines()[0].strip()
     except Exception:
         out[key] = None
+out["duckdb (R)"] = None
+rscript = shutil.which("Rscript")
+if rscript:
+    try:  # --no-init-file: a project .Rprofile (renv) must not swap the library that is checked
+        txt = subprocess.check_output([rscript, "--no-init-file", "-e", "cat('duckdb-r', as.character(packageVersion('duckdb')))"],
+                                      stderr=subprocess.DEVNULL, text=True, timeout=60)
+        m = re.search(r"duckdb-r ([0-9][0-9.]*)", txt)
+        out["duckdb (R)"] = m.group(1) if m else None
+    except Exception:
+        pass
 print(json.dumps(out))
 """
 
@@ -104,26 +105,9 @@ def _in_range(version: str | None, spec: str | None) -> bool:
 
 
 def probe_local() -> dict[str, str | None]:
-    out: dict[str, str | None] = {"python": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"}
-    for name, mod in _PY_MODULES.items():
-        try:
-            m = importlib.import_module(mod)
-            out[name] = str(getattr(m, "__version__", "unknown"))
-        except Exception:
-            out[name] = None
-    for cmd, key, pat in ((["R", "--version"], "R", r"R version ([0-9]+\.[0-9]+\.[0-9]+)"),
-                          (["quarto", "--version"], "quarto", r"([0-9]+\.[0-9]+\.[0-9]+)")):
-        exe = shutil.which(cmd[0])
-        if not exe:
-            out[key] = None
-            continue
-        try:
-            txt = subprocess.check_output([exe, cmd[1]], stderr=subprocess.STDOUT, text=True, timeout=30)
-            m = re.search(pat, txt)
-            out[key] = m.group(1) if m else txt.splitlines()[0].strip()
-        except Exception:
-            out[key] = None
-    return out
+    """The same probe as :func:`probe_image`, run with this interpreter."""
+    out = subprocess.check_output([sys.executable, "-c", _PROBE_SNIPPET], text=True, timeout=300)
+    return json.loads(out.strip().splitlines()[-1])
 
 
 def probe_image(image: str, docker_bin: str = "docker") -> dict[str, str | None]:
@@ -145,8 +129,8 @@ def compare_environment(
     paper: bool = False,
 ) -> list[dict[str, Any]]:
     versions: dict[str, str] = dict(ref_data.get("versions", {}))
-    if dgx:
-        versions.update(ref_data.get("dgx", {}).get("versions", {}))
+    dgx_versions: dict[str, str] = ref_data.get("dgx", {}).get("versions", {}) if dgx else {}
+    versions.update(dgx_versions)
     optional = set(ref_data.get("optional", []))
     pinned = set(ref_data.get("pinned", []))
     if paper:  # the paper's reproduction path: its own versions (duckdb 1.5.6), held exactly
@@ -163,6 +147,8 @@ def compare_environment(
         got = actual.get(name)
         clean_got = got.split("+")[0] if isinstance(got, str) else None
         exact = clean_got == ref_ver
+        if dgx and name in dgx_versions:  # NGC's torch calls itself 2.6.0a0+<commit>: compare the release number
+            exact = _ver_tuple(got) is not None and _ver_tuple(got) == _ver_tuple(ref_ver)
         is_pinned = name in pinned
         rng = ranges.get(name)
         compatible = exact if is_pinned else _in_range(clean_got, rng)
@@ -179,6 +165,19 @@ def compare_environment(
             "compatible": compatible,
             "status": status,
         })
+    r_duckdb, py_duckdb = _ver_tuple(actual.get("duckdb (R)")), _ver_tuple(actual.get("duckdb"))
+    if r_duckdb and py_duckdb and not skip_r:
+        same_line, same_major = r_duckdb[:2] == py_duckdb[:2], r_duckdb[0] == py_duckdb[0]
+        rows.append({
+            "component": "duckdb (R)",
+            "reference": f"{py_duckdb[0]}.x",
+            "actual": actual["duckdb (R)"],
+            "pinned": False,
+            "range": f"the major version of Python's duckdb ({actual['duckdb']})",
+            "exact": same_line,
+            "compatible": same_major,
+            "status": "match" if same_line else ("compatible_drift" if same_major else "incompatible"),
+        })
     return rows
 
 
@@ -190,7 +189,7 @@ def main(argv: list[str] | None = None) -> int:
                    help="Exit policy: 'report' prints diffs and exits 0; 'pinned' enforces exact pinned tools + library ranges; "
                         "'compatible' enforces library ranges + quarto (allows base-image Python on DGX); 'exact' enforces all exact.")
     p.add_argument("--skip-r", action="store_true", help="Skip R check (for Python-only environments)")
-    p.add_argument("--dgx", action="store_true", help="Compare torch against the reference's 'dgx' block (NGC PyTorch build)")
+    p.add_argument("--dgx", action="store_true", help="Compare against the reference's 'dgx' block (the versions the NGC PyTorch base image brings)")
     p.add_argument("--paper", action="store_true",
                    help="Compare against the reference's 'paper' block: the DuckDB the paper's runs used (1.5.6), held exactly")
     p.add_argument("--json", action="store_true", help="Emit JSON report")

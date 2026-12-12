@@ -1,7 +1,8 @@
 """Federated PyTorch training with Flower (``flwr``) and local FedAvg/FedProx fallback.
 
 Addresses federated deep-model training across OMOP sites:
-- Enforces manifest compatibility before training when manifests are supplied.
+- Checks the sites' run manifests before training when ``manifests`` is given
+  (:func:`omop_etl.run_manifest.check_pooling_compatibility`).
 - Provides ``OmopFlowerClient`` (subclassing ``flwr.client.NumPyClient`` when
   ``flwr`` is installed) for networked or simulated Flower runs.
 - Provides ``run_flower_simulation`` supporting ``backend="flower"`` (via
@@ -107,9 +108,9 @@ def _binary_auroc(y_true: np.ndarray, y_prob: np.ndarray) -> float | None:
     neg = y == 0
     if not pos.any() or not neg.any():
         return None
-    order = np.argsort(p, kind="mergesort")
-    ranks = np.empty_like(order, dtype=float)
-    ranks[order] = np.arange(1, len(p) + 1, dtype=float)
+    from scipy.stats import rankdata
+
+    ranks = rankdata(p)  # tied scores share their mean rank, so the value does not depend on the row order
     n_pos = float(pos.sum())
     n_neg = float(neg.sum())
     return float((ranks[pos].sum() - n_pos * (n_pos + 1.0) / 2.0) / (n_pos * n_neg))
@@ -132,8 +133,9 @@ def _train_local_epoch(
     y_t = torch.from_numpy(np.asarray(y, dtype=np.float32)).view(-1, 1)
     opt = torch.optim.Adam(model.parameters(), lr=lr)
     loss_fn = nn.BCEWithLogitsLoss()
+    # by name: global_params follows state_dict(), which also holds buffers (batch norm) that parameters() leaves out
     ref_tensors = (
-        [torch.tensor(p, dtype=torch.float32) for p in global_params]
+        {k: torch.tensor(p) for k, p in zip(model.state_dict().keys(), global_params)}
         if proximal_mu > 0.0 and global_params is not None
         else None
     )
@@ -154,8 +156,8 @@ def _train_local_epoch(
             loss = loss_fn(logits, y_t[idx])
             if ref_tensors is not None:
                 prox = sum(
-                    ((p - r) ** 2).sum()
-                    for p, r in zip(model.parameters(), ref_tensors)
+                    ((p - ref_tensors[k]) ** 2).sum()
+                    for k, p in model.named_parameters()
                 )
                 loss = loss + 0.5 * float(proximal_mu) * prox
             loss.backward()
@@ -245,6 +247,8 @@ def run_flower_simulation(
     proximal_mu: float = 0.0,
     backend: str = "auto",
     random_state: int = 42,
+    manifests: Mapping[str, Any] | None = None,
+    allow_mismatch: Sequence[str] = (),
 ) -> FlowerSimulationResult:
     """Run multi-site federated PyTorch training (FedAvg / FedProx).
 
@@ -252,9 +256,19 @@ def run_flower_simulation(
     Uses Flower simulation when ``backend="flower"`` (or ``"auto"`` with ``flwr``
     installed), falling back cleanly to an identical in-process FedAvg/FedProx
     PyTorch loop when ``flwr`` is absent or ``backend="local"``.
+
+    ``manifests`` (``{site: run manifest or its path}``, one per site) are compared before training; a difference not named in
+    ``allow_mismatch`` raises :class:`omop_etl.run_manifest.PoolingCompatibilityError`.
     """
     if not site_datasets:
         raise ValueError("site_datasets must contain at least one site.")
+    if manifests is not None:
+        from .run_manifest import check_pooling_compatibility
+
+        missing = sorted(set(site_datasets) - set(manifests))
+        if missing:
+            raise ValueError(f"manifests: no manifest for site(s) {missing}")
+        check_pooling_compatibility(manifests, allow=allow_mismatch)
     torch = _torch()
     torch.manual_seed(int(random_state))
 
@@ -291,12 +305,14 @@ def run_flower_simulation(
 
         captured_weights: list[np.ndarray] = list(global_weights)
         fit_round_stats: dict[int, tuple[float, int]] = {}
+        aggregated: list[int] = []
 
         class _CaptureFedAvg(flwr.server.strategy.FedAvg):
             def aggregate_fit(self, server_round, results, failures):
                 agg_params, metrics = super().aggregate_fit(server_round, results, failures)
                 if agg_params is not None:
                     captured_weights[:] = flwr.common.parameters_to_ndarrays(agg_params)
+                    aggregated.append(int(server_round))
                 tr_loss = (
                     float(metrics.get("train_loss", float("nan")))
                     if isinstance(metrics, Mapping)
@@ -348,6 +364,8 @@ def run_flower_simulation(
             config=flwr.server.ServerConfig(num_rounds=int(num_rounds)),
             strategy=strategy,
         )
+        if not aggregated:
+            raise RuntimeError("Flower finished without aggregating any client update: no trained weights to return.")
         return FlowerSimulationResult(
             backend="flower",
             global_weights=captured_weights,
@@ -385,7 +403,7 @@ def run_flower_simulation(
 
         avg_tr_loss = sum(l * (n / total_n) for _, n, l in client_updates)
         val_losses: list[float] = []
-        val_aurocs: list[float] = []
+        val_aurocs: list[tuple[int, dict[str, float]]] = []
         val_ns: list[int] = []
         for name in site_names:
             _, _, x_va, y_va = site_datasets[name]
@@ -393,10 +411,10 @@ def run_flower_simulation(
             val_losses.append(v_loss)
             val_ns.append(len(x_va))
             if v_auc is not None:
-                val_aurocs.append(v_auc)
+                val_aurocs.append((len(x_va), {"val_auroc": v_auc}))
         tot_val = max(sum(val_ns), 1)
         avg_val_loss = sum(l * (n / tot_val) for l, n in zip(val_losses, val_ns))
-        mean_auc = float(np.mean(val_aurocs)) if val_aurocs else None
+        mean_auc = _weighted_metrics(val_aurocs).get("val_auroc")  # weighted by site size, as in the Flower backend
 
         history.append(
             FederatedRoundMetric(

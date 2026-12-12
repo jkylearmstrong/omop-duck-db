@@ -43,6 +43,8 @@ def run_dqd(
 ) -> dict[str, Any]:
     """Runs native vectorized OHDSI DataQualityDashboard checks in DuckDB.
 
+    A hand-picked subset for a quick pass or fail; :func:`omop_etl.dqd_catalog.run_dqd_full` runs the whole catalog.
+
     The FIELD level includes ``plausibleDateRange`` on every ``*_date`` column of the clinical tables (visits,
     conditions, procedures, drugs, measurements, observations, death, observation periods, eras): values before
     ``plausible_date_range[0]`` (default 1950-01-01) or after ``plausible_date_range[1]`` (default: the extraction
@@ -411,6 +413,25 @@ def run_dqd(
                     "execution_status": "PASSED" if pre_birth_cnt == 0 else "FAILED",
                     "failed": pre_birth_cnt > 0,
                 })
+
+    # 2a. plausible year of birth: 1850 to this year, the bounds of the catalog's plausibleValueLow / High
+    if "FIELD" in check_levels_set and _get_row_count("person") > 0:
+        this_year = datetime.date.today().year
+        n_total, n_bad = fetchone(con.execute(
+            f"SELECT count(year_of_birth), count(*) FILTER (WHERE year_of_birth < 1850 OR year_of_birth > {this_year}) FROM person"))
+        results.append({
+            "check_id": "FIELD_PLAUSIBLE_YEAR_OF_BIRTH_PERSON",
+            "check_name": "plausibleYearOfBirth",
+            "check_level": "FIELD",
+            "cdm_table_name": "person",
+            "cdm_field_name": "year_of_birth",
+            "check_description": f"person.year_of_birth lies within [1850, {this_year}].",
+            "num_violated_rows": int(n_bad),
+            "pct_violated_rows": round(100.0 * n_bad / n_total, 4) if n_total else 0.0,
+            "num_denominator_rows": int(n_total),
+            "execution_status": "FAILED" if n_bad else "PASSED",
+            "failed": n_bad > 0,
+        })
 
     # 2b. plausibleDateRange on every *_date column of the clinical tables
     if "FIELD" in check_levels_set:

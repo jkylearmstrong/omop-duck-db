@@ -32,7 +32,7 @@ import json
 import re
 from collections import namedtuple
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 import duckdb
 import numpy as np

@@ -393,8 +393,6 @@ from omop_etl.table1 import (
     DEFAULT_LAB_LOINCS,
     DEFAULT_MEDICATION_CONCEPTS,
     DEFAULT_VITAL_LOINCS,
-    export_table1,
-    generate_table1,
     validate_table1_reconciliation,
 )
 from omop_etl.vocabulary import (
@@ -583,8 +581,6 @@ __all__ = [
     "cohort_from_parquet",
     "cohort_frame_from_parquet",
     # Table 1 & Reconciliation
-    "generate_table1",
-    "export_table1",
     "validate_table1_reconciliation",
     "DEFAULT_LAB_LOINCS",
     "DEFAULT_VITAL_LOINCS",
@@ -820,7 +816,6 @@ __all__ = [
 ]
 
 __version__ = "0.49.0"
-__commit__ = "c072171c3c33098101ba7eeff99d3b466abf1da9"
 
 
 from omop_etl.benchmark_features import DEFAULT_DISPOSITION_MAP, extract_benchmark_features  # noqa: E402

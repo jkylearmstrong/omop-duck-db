@@ -243,6 +243,28 @@ run_dqd <- function(con,
     }
   }
 
+  # 2a. plausible year of birth: 1850 to this year, the bounds of the catalog's plausibleValueLow / High
+  if ("FIELD" %in% check_levels && get_row_count("person") > 0L) {
+    this_year <- as.integer(format(Sys.Date(), "%Y"))
+    yob <- DBI::dbGetQuery(con, sprintf(
+      "SELECT count(year_of_birth) AS n, count(*) FILTER (WHERE year_of_birth < 1850 OR year_of_birth > %d) AS bad FROM person", this_year))
+    n_bad <- as.integer(yob$bad[1])
+    n_yob <- as.integer(yob$n[1])
+    results[[length(results) + 1]] <- list(
+      check_id = "FIELD_PLAUSIBLE_YEAR_OF_BIRTH_PERSON",
+      check_name = "plausibleYearOfBirth",
+      check_level = "FIELD",
+      cdm_table_name = "person",
+      cdm_field_name = "year_of_birth",
+      check_description = sprintf("person.year_of_birth lies within [1850, %d].", this_year),
+      num_violated_rows = n_bad,
+      pct_violated_rows = if (n_yob > 0L) round(100 * n_bad / n_yob, 4) else 0,
+      num_denominator_rows = n_yob,
+      execution_status = if (n_bad > 0L) "FAILED" else "PASSED",
+      failed = n_bad > 0L
+    )
+  }
+
   # 3. CONCEPT CHECKS
   if ("CONCEPT" %in% check_levels && has_table("concept") && get_row_count("concept") > 0L) {
     concept_fields <- list(

@@ -80,6 +80,8 @@ def fit_predict_deepsurv(
     order = np.argsort(-t_tr, kind="mergesort")
     x_ord = torch.from_numpy(x_tr_s[order])
     e_ord = torch.from_numpy(e_tr[order])
+    # Breslow ties: everyone with the same time is in the risk set, so use the cumulative sum at the last row of each tied time
+    risk_end = torch.from_numpy(np.searchsorted(-t_tr[order], -t_tr[order], side="right").astype(np.int64) - 1)
 
     layers: list = []
     in_dim = x_tr_s.shape[1]
@@ -98,7 +100,7 @@ def fit_predict_deepsurv(
         log_risk = net(x_ord).squeeze(-1)
         log_risk = torch.clamp(log_risk, -20.0, 20.0)
         exp_risk = torch.exp(log_risk)
-        cum_exp = torch.cumsum(exp_risk, dim=0)
+        cum_exp = torch.cumsum(exp_risk, dim=0)[risk_end]
         log_cum_exp = torch.log(cum_exp.clamp(min=1e-8))
         n_events = e_ord.sum().clamp(min=1.0)
         loss = -((log_risk - log_cum_exp) * e_ord).sum() / n_events

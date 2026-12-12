@@ -293,11 +293,9 @@ def test_as_plp_arrow_subprocess_worker(mock_cdm):
     })
     # Verify both standard and defensive subprocess worker flags are accepted and produce PLP data
     plp_data = as_plp_arrow(con, df, outcome_col="outcome", subprocess_worker=False)
-    assert plp_data.cohorts is not None
-    assert plp_data.covariates is not None
-    assert plp_data.outcomes is not None
+    assert plp_data.cohorts.num_rows == 3 and plp_data.covariates.num_rows > 0
+    assert plp_data.outcomes.to_pydict() == {"rowId": [1, 2, 3], "outcomeCount": [0, 1, 0]}
 
     plp_data_sub = as_plp_arrow(con, df, outcome_col="outcome", subprocess_worker=True)
-    assert plp_data_sub.cohorts is not None
-    assert plp_data_sub.covariates is not None
-    assert plp_data_sub.outcomes is not None
+    for part in ("cohorts", "covariates", "outcomes"):
+        assert getattr(plp_data_sub, part).to_pylist() == getattr(plp_data, part).to_pylist()

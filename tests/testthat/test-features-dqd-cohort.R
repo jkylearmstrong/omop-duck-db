@@ -152,6 +152,33 @@ test_that("native DQD engine executes checks and writes standard output", {
   expect_true(any(grepl("TEMPORAL_START_BEFORE_END_VISIT_OCCURRENCE", sapply(failed_checks, `[[`, "check_id"))))
 })
 
+test_that("a patient without a birth date is counted, not fatal, and run_dqd checks the year of birth", {
+  db_path <- withr::local_tempfile(fileext = ".duckdb")
+  build_schema(db_path)
+  con <- DBI::dbConnect(duckdb::duckdb(), dbdir = db_path)
+  on.exit(DBI::dbDisconnect(con, shutdown = TRUE), add = TRUE)
+  omopduckdb:::load_mapping_macros(con)
+  DBI::dbExecute(con, "SET autoload_known_extensions = false")  # an offline site cannot download one (icu, for CURRENT_DATE)
+  src <- withr::local_tempdir()
+  writeLines(c("PATID,SEX,BIRTH_DATE,RACE,HISPANIC,PROVIDERID", "p1,F,1970-01-02,05,N,", "p2,M,,03,N,", "p3,M,not-a-date,03,N,",
+               "p4,X,1980-01-01,99,Q,", "p5,F,2999-01-01,05,N,"), file.path(src, "demographic.csv"))
+  expect_warning(omopduckdb:::.load_person(con, src),
+                 "2 patient.*BIRTH_DATE not loaded.*1 patient.*in the future.*SEX=1, RACE=1, HISPANIC=1")
+  expect_equal(DBI::dbGetQuery(con, "SELECT person_source_value AS p FROM person ORDER BY 1")$p, c("p1", "p4", "p5"))
+
+  checks <- run_dqd(con, check_levels = "FIELD")$CheckResults
+  yob <- Filter(function(r) r$check_id == "FIELD_PLAUSIBLE_YEAR_OF_BIRTH_PERSON", checks)[[1]]
+  expect_true(yob$failed)
+  expect_equal(yob$num_violated_rows, 1L)
+})
+
+test_that("create_cohort keeps an exact duplicate once", {
+  con <- DBI::dbConnect(duckdb::duckdb())
+  on.exit(DBI::dbDisconnect(con, shutdown = TRUE), add = TRUE)
+  create_cohort(con, 1, "dup", entry_sql = "SELECT 1 AS person_id, DATE '2021-06-01' AS start_date FROM range(2)")
+  expect_equal(as.integer(DBI::dbGetQuery(con, "SELECT count(*) AS n FROM cohort")$n), 1L)
+})
+
 test_that("extract_patient_features produces ML-ready matrices", {
   db_path <- tempfile(fileext = ".duckdb")
   build_schema(db_path)

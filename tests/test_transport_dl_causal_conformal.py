@@ -63,16 +63,18 @@ def test_synthetic_benchmark_and_domain_adaptation():
 
 def test_mondrian_conformal_and_concept_graph():
     rng = np.random.default_rng(13)
-    n = 200
-    probs_cal = rng.uniform(0.05, 0.95, size=n)
-    y_cal = (probs_cal > 0.5).astype(int)
-    sites_cal = np.array(["site_a"] * 100 + ["site_b"] * 100)
+    n = 4000
+    probs = rng.uniform(0.05, 0.95, size=n)
+    y = (rng.random(n) < probs).astype(int)
+    sites = np.array(["site_a", "site_b"] * (n // 2))
+    cal = np.arange(n) < n // 2  # coverage is checked on stays the thresholds have not seen
 
-    cp = MondrianConformalClassifier(alpha=0.10, min_site_n=20).fit(probs_cal, y_cal, sites_cal)
-    res = cp.predict_sets(probs_cal, sites_cal)
-    cov = res.evaluate_coverage(y_cal, sites_cal)
+    cp = MondrianConformalClassifier(alpha=0.10, min_site_n=20).fit(probs[cal], y[cal], sites[cal])
+    res = cp.predict_sets(probs[~cal], sites[~cal])
+    cov = res.evaluate_coverage(y[~cal], sites[~cal])
     assert len(cov) == 2
-    assert (cov["coverage"] >= 0.85).all()
+    assert cov[["coverage", "coverage_y0", "coverage_y1"]].to_numpy() == pytest.approx(0.90, abs=0.05)
+    assert res.abstention_rate < 1  # sets that always hold both labels would cover too
 
     patient_concepts = pd.DataFrame(
         {"person_id": [1, 1, 2], "concept_id": [201826, 443767, 201826]}

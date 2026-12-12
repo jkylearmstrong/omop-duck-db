@@ -73,6 +73,14 @@ class ConformalPredictionResult:
         return pd.DataFrame(rows)
 
 
+def _finite_probs(probs: Any) -> np.ndarray:
+    """A NaN would make the threshold NaN and every later prediction set empty, which reads as out of distribution."""
+    p = np.asarray(probs, dtype=float)
+    if not np.isfinite(p).all():
+        raise ValueError(f"{int((~np.isfinite(p)).sum())} of {p.size} probabilities are missing or infinite")
+    return np.clip(p, 1e-7, 1.0 - 1e-7)
+
+
 class MondrianConformalClassifier:
     """Split Mondrian conformal predictor calibrated separately per site."""
 
@@ -104,7 +112,7 @@ class MondrianConformalClassifier:
         y_cal: np.ndarray,
         sites_cal: Sequence[str] | np.ndarray | None = None,
     ) -> "MondrianConformalClassifier":
-        p = np.clip(np.asarray(probs_cal, dtype=float), 1e-7, 1.0 - 1e-7)
+        p = _finite_probs(probs_cal)
         y = np.asarray(y_cal, dtype=int)
         scores = np.where(y == 1, 1.0 - p, p)
         self.global_qhat_ = self._finite_sample_quantile(scores, self.alpha)
@@ -136,7 +144,7 @@ class MondrianConformalClassifier:
         probs: np.ndarray,
         sites: Sequence[str] | np.ndarray | None = None,
     ) -> ConformalPredictionResult:
-        p = np.clip(np.asarray(probs, dtype=float), 1e-7, 1.0 - 1e-7)
+        p = _finite_probs(probs)
         if sites is None:
             q = np.full(len(p), self.global_qhat_, dtype=float)
         else:

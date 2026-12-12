@@ -50,6 +50,7 @@ WORKDIR /workspace/ederri
 #   oracle  -> sqlalchemy>=2 + oracledb (thin mode: no Oracle Instant Client needed)
 #   bundle / zarr -> model bundles and zarr output of extract_multimodal_deep_dataset
 #   sklearn -> downstream modelling
+#   gbm     -> LightGBM and CatBoost challengers (scripts/run_challenger.py)
 #   postgres-embedded -> PostgreSQL inside Python (omop_etl.embedded_postgres); it refuses to run as root, so use the omop user:
 #                        docker run --user omop ... (the user is created below)
 # The constraint file keeps pip from replacing the NGC build with a CPU wheel, and pins NumPy to the base image's version: the NGC torch is
@@ -65,7 +66,7 @@ COPY scripts /workspace/ederri/omop-duck-db/scripts
 COPY DESCRIPTION NAMESPACE /workspace/ederri/omop-duck-db/
 COPY R /workspace/ederri/omop-duck-db/R
 COPY man /workspace/ederri/omop-duck-db/man
-RUN pip install -c /tmp/torch-constraint.txt -e "/workspace/ederri/omop-duck-db[deep,oracle,bundle,zarr,sklearn,ml,plot,shap,delta,postgres-embedded]" \
+RUN pip install -c /tmp/torch-constraint.txt -e "/workspace/ederri/omop-duck-db[deep,oracle,bundle,zarr,sklearn,ml,plot,shap,delta,postgres-embedded,gbm]" \
     && pip install -c /tmp/torch-constraint.txt statsmodels openpyxl
 
 # Quarto CLI (arm64 on the Spark; bundles Pandoc and Typst, so no LaTeX) renders the study manuscript DOCX / PDF.
@@ -128,7 +129,7 @@ ENV PYTHONPATH=/workspace/ederri:/workspace/ederri/omop-learn-repo/src:/workspac
 
 # Build-time smoke test: imports only (no GPU is visible during `docker build`).
 RUN python - <<'EOF'
-import torch, duckdb, oracledb, sqlalchemy, shap, matplotlib, openpyxl, xgboost, deltalake, pypdf, pg0, psycopg2, grateful_py
+import torch, duckdb, oracledb, sqlalchemy, shap, matplotlib, openpyxl, xgboost, lightgbm, catboost, deltalake, pypdf, pg0, psycopg2, grateful_py
 import omop_etl
 from omop_etl import extract_sard_visit_tensors, extract_benchmark_features
 from omop_etl.deep_dataset import extract_multimodal_deep_dataset

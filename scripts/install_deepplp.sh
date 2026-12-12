@@ -34,7 +34,9 @@ options(repos = c(OHDSI = "https://ohdsi.r-universe.dev", CRAN = "${CRAN_URL}"),
         HTTPUserAgent = sprintf("R/%s R (%s)", getRversion(), paste(getRversion(), R.version["platform"], R.version["arch"], R.version["os"])))
 had_duckdb <- requireNamespace("duckdb", lib.loc = lib, quietly = TRUE)
 install.packages(c("rJava", "reticulate", "remotes", "Andromeda", "FeatureExtraction", "PatientLevelPrediction"), lib = lib)
-remotes::install_github("OHDSI/DeepPatientLevelPrediction@v${DEEPPLP_VERSION}", upgrade = "never", lib = lib)
+# The release archive, not install_github(): that asks api.github.com, which allows 60 anonymous requests an hour per address, and shared
+# CI runners often have none left.
+remotes::install_url("https://github.com/OHDSI/DeepPatientLevelPrediction/archive/refs/tags/v${DEEPPLP_VERSION}.tar.gz", upgrade = "never", lib = lib)
 .libPaths(c(lib, .libPaths()))
 stopifnot(packageVersion("DeepPatientLevelPrediction") >= "${DEEPPLP_VERSION}",
           packageVersion("PatientLevelPrediction") >= "6.5.0",

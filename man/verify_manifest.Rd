@@ -17,6 +17,6 @@ verify_manifest(path, base_dir = getwd(), attrition = NULL)
 The manifest (a list), invisibly, when everything matches; otherwise a \code{manifest_verification_error}.
 }
 \description{
-Re-hashes every recorded input (and the feature spec) and optionally compares attrition counts, so a changed input
+Re-hashes every recorded input and output (and the feature spec) and optionally compares attrition counts, so a changed input
 file fails before scoring. Mirror of \code{omop_etl.run_manifest.verify_manifest}.
 }

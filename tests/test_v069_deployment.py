@@ -115,10 +115,6 @@ def test_score_validates_contract_and_imputes(bundle_dir):
     assert rep.n_clipped == 1 and out["prob"].notna().all()
 
 
-def test_xgboost_and_onnx_optional():
-    pytest.importorskip("xgboost")  # round trip is exercised wherever the bundle extras are installed
-
-
 # ---- A3 -------------------------------------------------------------------------------------------------
 
 def test_validate_report_fields_and_policies():

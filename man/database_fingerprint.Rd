@@ -18,3 +18,7 @@ the same CDM give the same value and a reloaded or changed CDM gives another. It
 file name or count (a path can name a site). The same value as Python's \code{omop_etl.run_manifest.database_fingerprint()}
 and as the fingerprint in \code{\link[=dqd_provenance]{dqd_provenance()}}.
 }
+\details{
+A view counts by name only: the vocabulary tables of a site database can be views over an attached \code{central_vocab}, which
+cannot be read when the file is opened alone, and the fingerprint must be the same with and without the vocabulary file.
+}

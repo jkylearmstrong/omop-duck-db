@@ -384,6 +384,33 @@ load_care_site <- function(con, source_dir, site_id = NULL, site_anon = NULL, si
   DBI::dbExecute(con, "DROP VIEW IF EXISTS _temp_provider;")
 }
 
+# Counts the DEMOGRAPHIC patients that cannot be loaded, or load with a value worth a look, and warns about them.
+.audit_person <- function(con) {
+  n <- as.integer(unlist(DBI::dbGetQuery(con, sprintf("
+        SELECT count(*) FILTER (WHERE bd IS NULL),
+               count(*) FILTER (WHERE bd > %s),
+               count(*) FILTER (WHERE bad_sex), count(*) FILTER (WHERE bad_race), count(*) FILTER (WHERE bad_hisp)
+        FROM (SELECT min(parse_omop_date(BIRTH_DATE)) AS bd,
+                     bool_or(upper(SEX) NOT IN ('M', 'F', 'OT', 'UN', 'NI', '')) AS bad_sex,
+                     bool_or(upper(RACE) NOT IN ('01', '02', '03', '04', '05', '06', '07', 'OT', 'UN', 'NI', '')) AS bad_race,
+                     bool_or(upper(HISPANIC) NOT IN ('Y', 'N', 'R', 'OT', 'UN', 'NI', '')) AS bad_hisp
+              FROM _temp_demographic WHERE PATID IS NOT NULL GROUP BY PATID)
+  ", .today_sql()))[1, ]))
+  notes <- character()
+  if (n[[1]] > 0L) notes <- c(notes, sprintf("%d patient(s) without a usable BIRTH_DATE not loaded (person.year_of_birth is required)", n[[1]]))
+  if (n[[2]] > 0L) notes <- c(notes, sprintf("%d patient(s) with a BIRTH_DATE in the future", n[[2]]))
+  bad <- stats::setNames(n[3:5], c("SEX", "RACE", "HISPANIC"))
+  bad <- bad[bad > 0L]
+  if (length(bad)) {
+    notes <- c(notes, paste0("patients with a code outside the PCORnet value set, loaded as concept 0: ",
+                             paste(sprintf("%s=%d", names(bad), bad), collapse = ", ")))
+  }
+  for (note in notes) cat(sprintf("  -> [DEMOGRAPHIC] audit: %s\n", note))
+  if (length(notes)) warning("DEMOGRAPHIC: ", paste(notes, collapse = "; "), call. = FALSE)
+  invisible(n)
+}
+
+# A patient without a usable birth date is skipped and counted, like an undated event.
 .load_person <- function(con, source_dir, site_id = NULL, disambiguate_patids = FALSE) {
   path <- find_source_file(source_dir, "demographic")
   if (is.null(path)) {
@@ -446,9 +473,10 @@ load_care_site <- function(con, source_dir, site_id = NULL, site_anon = NULL, si
     FROM _temp_demographic src
     LEFT JOIN provider pr
       ON pr.provider_source_value = src.PROVIDERID
-    WHERE src.PATID IS NOT NULL
-    QUALIFY ROW_NUMBER() OVER (PARTITION BY src.PATID ORDER BY parse_omop_date(src.BIRTH_DATE) NULLS LAST) = 1;
+    WHERE src.PATID IS NOT NULL AND parse_omop_date(src.BIRTH_DATE) IS NOT NULL
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY src.PATID ORDER BY parse_omop_date(src.BIRTH_DATE)) = 1;
   ", person_id_expr, care_site_id_expr, person_src_expr))
+  .audit_person(con)
   DBI::dbExecute(con, "DROP VIEW IF EXISTS _temp_demographic;")
 }
 
