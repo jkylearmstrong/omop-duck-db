@@ -1,5 +1,7 @@
 # Compare feature sets and model runs without sharing patient rows (the R twin of python/omop_etl/model_ablation.py; same metrics,
 # same paired bootstrap, same tests).
+# AUPRC is average precision over distinct score thresholds, each group of tied scores one threshold (as sklearn's
+# average_precision_score), so it does not depend on the order of the rows.
 
 .ABLATION_METRICS <- c("auroc", "auprc", "brier")
 
@@ -10,12 +12,16 @@
   (sum(r[y == 1]) - n1 * (n1 + 1) / 2) / (n1 * n0)
 }
 
-# average precision: the mean precision at each positive when patients are ranked by score (ties broken by order)
+# average precision over distinct score thresholds: sum_t (R_t - R_{t-1}) * P_t, each group of tied scores being one threshold, so the
+# value does not depend on row order (the definition of sklearn.metrics.average_precision_score and of average_precision())
 .m_auprc <- function(y, p) {
   n1 <- sum(y == 1)
   if (n1 == 0 || n1 == length(y)) return(NA_real_)
-  ys <- y[order(-p)]
-  sum((cumsum(ys) / seq_along(ys))[ys == 1]) / n1
+  o <- order(-p)
+  ys <- y[o]; ps <- p[o]
+  last <- c(ps[-1] != ps[-length(ps)], TRUE)                # last row of each group of tied scores
+  tp <- cumsum(ys)[last]
+  sum(diff(c(0, tp)) * tp / which(last)) / n1
 }
 
 .m_brier <- function(y, p) mean((p - y)^2)
@@ -78,16 +84,9 @@ ridge_logistic_fit_predict <- function(x_train, y_train, x_test, l2 = 1, max_ite
   out
 }
 
-# H[m + 1] = 1 + 1/2 + ... + 1/m (H[1] = 0), cached for the last size used
-.harmonic_env <- new.env(parent = emptyenv())
-.harmonic <- function(n) {
-  if (is.null(.harmonic_env$n) || .harmonic_env$n != n) { .harmonic_env$h <- c(0, cumsum(1 / seq_len(n))); .harmonic_env$n <- n }
-  .harmonic_env$h
-}
-
 # Sort order and tie groups of one score vector, fixed once, for AUROC / AUPRC / Brier under integer row weights. A bootstrap draw is the
-# number of times each row appears; metrics from those counts equal the metrics on the rows repeated that many times (ties and average
-# precision included, which a test checks) without a sort per resample.
+# number of times each row appears; metrics from those counts equal the metrics on the rows repeated that many times (tied scores form
+# one threshold group; a test checks) without a sort per resample.
 .weighted_prepare <- function(y, p) {
   ord <- order(-p)
   ps <- p[ord]; ys <- as.numeric(y[ord])
@@ -104,12 +103,10 @@ ridge_logistic_fit_predict <- function(x_train, y_train, x_test, l2 = 1, max_ite
   gp <- diff(c(0, cumsum(pos)[ends])); gn <- diff(c(0, cumsum(neg)[ends]))
   below <- wn - cumsum(gn)                                   # negatives with a lower score than each tie group
   auroc <- sum(gp * (below + 0.5 * gn)) / (wp * wn)
-  # average precision of the repeated rows: a block of k copies of a positive row adds k - (T - P) * (H[T + k] - H[T])
-  before_all <- cumsum(w) - w; before_pos <- cumsum(pos) - pos
-  h <- .harmonic(as.integer(sum(w)))
-  has <- pos > 0
-  t0 <- before_all[has]; t1 <- t0 + w[has]
-  auprc <- sum(w[has] - (t0 - before_pos[has]) * (h[t1 + 1] - h[t0 + 1])) / wp
+  # average precision over the tie groups (one threshold each), as .m_auprc on the repeated rows
+  tp <- cumsum(gp); n_at <- cumsum(gp + gn)
+  has <- gp > 0                                              # a group with no positive drawn adds nothing (and may have no rows)
+  auprc <- sum(gp[has] * tp[has] / n_at[has]) / wp
   list(auroc = auroc, auprc = auprc, brier = sum(w * prep$sq) / sum(w))
 }
 

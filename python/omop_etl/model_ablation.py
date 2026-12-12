@@ -12,10 +12,12 @@ removed, by more than noise?), and are two model runs really different (0.706 ag
 Both return aggregate tables only (metrics, counts, intervals), so a site can send the result back. The model is whatever
 ``fit_predict(X_train, y_train, X_test) -> probabilities`` you give it (scikit-learn, xgboost, a PLP model); the default is a small
 ridge-regularised logistic regression that needs nothing beyond numpy.
+
+AUPRC is average precision over distinct score thresholds, ``sum_t (R_t - R_{t-1}) * P_t``, with each group of tied scores one
+threshold (the definition of ``sklearn.metrics.average_precision_score``), so it does not depend on the order of the rows.
 """
 from __future__ import annotations
 
-from functools import lru_cache
 from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
@@ -36,14 +38,18 @@ def _auroc(y: np.ndarray, p: np.ndarray) -> float:
 
 
 def _auprc(y: np.ndarray, p: np.ndarray) -> float:
-    """Average precision: the mean precision at each positive when patients are ranked by score (ties broken by order)."""
+    """Average precision over distinct score thresholds: ``sum_t (R_t - R_{t-1}) * P_t``, where each group of tied scores is one
+    threshold. Rows with the same score enter together, so the value does not depend on row order; it equals
+    ``sklearn.metrics.average_precision_score``. Returns NaN when every row has the same outcome."""
     n1 = int(y.sum())
     if n1 == 0 or n1 == len(y):
         return float("nan")
     order = np.argsort(-p, kind="stable")
-    ys = y[order]
-    precision = np.cumsum(ys) / np.arange(1, len(ys) + 1)
-    return float(precision[ys == 1].sum() / n1)
+    ys, ps = y[order], p[order]
+    last = np.r_[ps[1:] != ps[:-1], True]  # last row of each group of tied scores
+    tp = np.cumsum(ys)[last]
+    n_at = np.flatnonzero(last) + 1.0
+    return float((np.diff(np.r_[0.0, tp]) * (tp / n_at)).sum() / n1)
 
 
 def _brier(y: np.ndarray, p: np.ndarray) -> float:
@@ -102,17 +108,11 @@ def _oof(x: np.ndarray, y: np.ndarray, fold: np.ndarray, fit_predict: Callable) 
     return out
 
 
-@lru_cache(maxsize=4)
-def _harmonic(n: int) -> np.ndarray:
-    """H[m] = 1 + 1/2 + ... + 1/m, with H[0] = 0."""
-    return np.concatenate([[0.0], np.cumsum(1.0 / np.arange(1, n + 1))])
-
-
 class _WeightedMetrics:
     """AUROC, AUPRC and Brier score of one score vector under integer row weights.
 
     A bootstrap draw is the number of times each row appears. Computing the metrics from those counts with the sort order fixed once is
-    identical to computing them on the rows repeated that many times (ties and average precision included, which a test checks) but needs
+    identical to computing them on the rows repeated that many times (tied scores form one threshold group; a test checks) but needs
     no sort per resample, so a bootstrap on hundreds of thousands of patients takes seconds rather than minutes."""
 
     def __init__(self, y: np.ndarray, p: np.ndarray):
@@ -131,14 +131,10 @@ class _WeightedMetrics:
         gp, gn = np.add.reduceat(pos, self.starts), np.add.reduceat(neg, self.starts)
         below = wn - np.cumsum(gn)                                                  # negatives with a lower score than each tie group
         auroc = float((gp * (below + 0.5 * gn)).sum() / (wp * wn))
-        # average precision of the repeated rows: a block of k copies of a positive row adds sum_k (P+k)/(T+k) = k - (T-P)(H[T+k]-H[T])
-        before_all = np.cumsum(w) - w
-        before_pos = np.cumsum(pos) - pos
-        h = _harmonic(int(w.sum()))
-        t0 = before_all.astype(np.int64)
-        t1 = t0 + w.astype(np.int64)
-        has = pos > 0
-        auprc = float((w[has] - (before_all[has] - before_pos[has]) * (h[t1[has]] - h[t0[has]])).sum() / wp)
+        # average precision over the tie groups (one threshold each), as _auprc on the repeated rows: sum_g (TP_g gain / P) * TP_g / N_g
+        tp, n_at = np.cumsum(gp), np.cumsum(gp + gn)
+        has = gp > 0  # a group with no (weighted) positive adds nothing, and may have no rows drawn at all
+        auprc = float((gp[has] * tp[has] / n_at[has]).sum() / wp)
         return {"auroc": auroc, "auprc": auprc, "brier": float((w * self.sq).sum() / w.sum())}
 
 
