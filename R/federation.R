@@ -360,6 +360,10 @@ federated_meta_analysis <- function(estimates = NULL,
 
   k <- length(est_vec)
   if (k == 0) stop("No study estimates provided for meta-analysis.", call. = FALSE)
+  if (!is.null(compatibility) && length(compatibility$sites) < k) {
+    warning(sprintf("%d estimates are pooled but only %d manifest(s) were given: the versions of the other sites were not checked",
+                    k, length(compatibility$sites)), call. = FALSE)
+  }
 
   vars <- se_vec^2
   fe_weights <- 1.0 / pmax(1e-12, vars)

@@ -62,7 +62,7 @@ def fetch_ancestors_from_duckdb(
     max_levels: int = 3,
 ) -> pd.DataFrame:
     """Query OMOP ``concept_ancestor`` in DuckDB for a list of descendant concept IDs."""
-    if not concept_ids:
+    if len(concept_ids) == 0:
         return pd.DataFrame(
             columns=["descendant_concept_id", "ancestor_concept_id", "min_levels_of_separation"]
         )

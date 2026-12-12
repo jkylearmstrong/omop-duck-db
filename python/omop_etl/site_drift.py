@@ -67,6 +67,9 @@ def audit_site_missingness_and_prevalence(
     Counts both NaN/None and explicit ``unknown_tokens`` (case-insensitive) on
     object/string columns as missing, catching issues like high unknown
     ``discharge_status`` or site-level medication prevalence drops.
+
+    Missingness is compared with the median of the *other* sites. Prevalence is compared with the median of all sites, or with
+    the other site when there are only two (both are then flagged: two sites cannot show which one is off).
     """
     if not site_frames:
         return SiteQualityAuditReport(summary=pd.DataFrame(), flags=[])
@@ -118,9 +121,10 @@ def audit_site_missingness_and_prevalence(
         return SiteQualityAuditReport(summary=summary, flags=flags)
 
     for feat, grp in summary.groupby("feature", sort=True):
-        med_miss = float(grp["missing_rate"].median())
-        for _, r in grp.iterrows():
+        for i, r in grp.iterrows():
             miss = float(r["missing_rate"])
+            # without the site itself: with two sites its own value would halve the gap
+            med_miss = float(grp["missing_rate"].drop(i).median()) if len(grp) > 1 else miss
             if miss >= 1.0:
                 flags.append(
                     SiteQualityFlag(
@@ -149,9 +153,9 @@ def audit_site_missingness_and_prevalence(
 
         prev_valid = grp["prevalence"].dropna()
         if len(prev_valid) >= 2:
-            med_prev = float(prev_valid.median())
-            if med_prev > 0.01:
-                for _, r in grp.dropna(subset=["prevalence"]).iterrows():
+            for i, r in grp.dropna(subset=["prevalence"]).iterrows():
+                med_prev = float((prev_valid.drop(i) if len(prev_valid) == 2 else prev_valid).median())
+                if med_prev > 0.01:
                     p = float(r["prevalence"])
                     ratio = (med_prev / max(p, 1e-6)) if p < med_prev else (p / med_prev)
                     if ratio >= prevalence_ratio_threshold:
@@ -206,9 +210,19 @@ class CovariateDriftReport:
         }
 
 
+def _category_labels(s: pd.Series) -> np.ndarray:
+    """Category labels that do not depend on the dtype: 0/1 stored as int, float (after a NaN) or bool give the same labels."""
+    out = np.full(len(s), "<NA>", dtype=object)
+    known = s.notna().to_numpy()
+    vals = pd.Series(list(s[known])).infer_objects()
+    if len(vals):
+        out[known] = (vals.astype(float) if pd.api.types.is_numeric_dtype(vals) else vals).astype(str).to_numpy(dtype=object)
+    return out
+
+
 def _categorical_psi(ref: pd.Series, cur: pd.Series, eps: float = 1e-6) -> float:
-    ref_vc = ref.fillna("<NA>").astype(str).value_counts(normalize=True)
-    cur_vc = cur.fillna("<NA>").astype(str).value_counts(normalize=True)
+    ref_vc = pd.Series(_category_labels(ref), dtype=object).value_counts(normalize=True)
+    cur_vc = pd.Series(_category_labels(cur), dtype=object).value_counts(normalize=True)
     cats = sorted(set(ref_vc.index) | set(cur_vc.index))
     psi = 0.0
     for c in cats:

@@ -41,6 +41,15 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Tag must match pyproject.toml
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' pyproject.toml | head -n 1)
+          if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match pyproject.toml version ${version}"
+            exit 1
+          fi
+
       - run: pip install build twine
 
       - run: python -m build

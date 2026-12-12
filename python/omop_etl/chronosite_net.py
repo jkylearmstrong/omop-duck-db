@@ -320,6 +320,7 @@ def fit_predict_chronosite(
         net.load_state_dict(best_state)
 
     # Optional few-shot adaptation on target site
+    net.eval()  # no dropout during adaptation (without a validation split the loop above ends in train mode)
     adapt_site_vec = None
     if x_adapt is not None and y_adapt is not None and len(x_adapt) > 0:
         _, x_ad_s, _, _, _, m_rel_ad = _impute_and_scale(x_train, x_adapt, s_tr, None)

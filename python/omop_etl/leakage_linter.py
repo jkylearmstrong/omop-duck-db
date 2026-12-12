@@ -29,11 +29,13 @@ _POST_INDEX_SQL_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         "SQL adds a positive offset to index/discharge date",
     ),
     (
-        re.compile(r"\bDATE_ADD\s*\(\s*(?:['\"]?day['\"]?\s*,\s*\d+\s*,\s*)?(index_date|discharge_date|cohort_start_date)\b", re.I),
+        re.compile(r"\bDATE_ADD\s*\(\s*(?:['\"]?day['\"]?\s*,\s*\d+\s*,\s*)?(?:[a-z_]\w*\.)?(index_date|discharge_date|cohort_start_date)\b"
+                   r"(?!\s*,\s*(?:INTERVAL\s*)?\(?\s*['\"]?\s*-)", re.I),
         "SQL DATE_ADD shifts index/discharge date forward",
     ),
     (
-        re.compile(r">=?\s*(?:t\d*\.)?(index_date|discharge_date|cohort_start_date)\b", re.I),
+        # not `>= index_date - INTERVAL ...`: that is the start of a lookback window
+        re.compile(r">=?\s*(?:[a-z_]\w*\.)?(index_date|discharge_date|cohort_start_date)\b(?!\s*-)", re.I),
         "SQL compares event date on or after index/discharge date",
     ),
     (
@@ -101,7 +103,11 @@ def lint_feature_sql(
     *,
     feature_name: str = "<sql>",
 ) -> list[LeakageFinding]:
-    """Lint a SQL expression or query for post-index temporal leakage."""
+    """Lint a SQL expression or query for post-index temporal leakage.
+
+    Text patterns, not a SQL parser: a comparison with ``index_date - INTERVAL ...`` (a lookback window) passes, and the date
+    columns may carry any table alias.
+    """
     findings: list[LeakageFinding] = []
     if not sql or not sql.strip():
         return findings
@@ -138,6 +144,8 @@ def _extract_feature_entries(spec: Mapping[str, Any] | Sequence[Mapping[str, Any
                 if isinstance(item, Mapping):
                     name = str(item.get("name") or item.get("feature") or "<unnamed>")
                     out.append((name, item))
+                elif isinstance(item, str):
+                    out.append((item, {}))  # a plain list of feature names: the name check still applies
             return out
         return [(str(k), v) for k, v in spec.items() if isinstance(v, Mapping)]
     out = []
@@ -145,6 +153,8 @@ def _extract_feature_entries(spec: Mapping[str, Any] | Sequence[Mapping[str, Any
         if isinstance(item, Mapping):
             name = str(item.get("name") or item.get("feature") or "<unnamed>")
             out.append((name, item))
+        elif isinstance(item, str):
+            out.append((item, {}))
     return out
 
 

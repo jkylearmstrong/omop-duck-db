@@ -590,6 +590,11 @@ def federated_meta_analysis(
     k = len(est_list)
     if k == 0:
         raise ValueError("No study estimates provided for meta-analysis.")
+    if compatibility is not None and len(compatibility["sites"]) < k:
+        import warnings
+
+        warnings.warn(f"{k} estimates are pooled but only {len(compatibility['sites'])} manifest(s) were given: the versions of the "
+                      "other sites were not checked", stacklevel=2)
 
     ests = np.array(est_list, dtype=np.float64)
     ses = np.array(se_list, dtype=np.float64)

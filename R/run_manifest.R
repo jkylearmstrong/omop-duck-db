@@ -88,7 +88,7 @@ write_run_manifest <- function(m, path = "run_manifest.json") {
 
 #' Verify the inputs recorded in a run manifest
 #'
-#' Re-hashes every recorded input (and the feature spec) and optionally compares attrition counts, so a changed input
+#' Re-hashes every recorded input and output (and the feature spec) and optionally compares attrition counts, so a changed input
 #' file fails before scoring. Mirror of `omop_etl.run_manifest.verify_manifest`.
 #'
 #' @param path Path to `run_manifest.json`.
@@ -99,7 +99,7 @@ write_run_manifest <- function(m, path = "run_manifest.json") {
 verify_manifest <- function(path, base_dir = getwd(), attrition = NULL) {
   m <- jsonlite::fromJSON(path, simplifyVector = FALSE)
   problems <- character()
-  entries <- m$inputs
+  entries <- utils::modifyList(as.list(m$inputs), as.list(m$outputs))  # Python manifests also list the files the run wrote
   if (!is.null(m$feature_spec)) entries[[m$feature_spec$path]] <- m$feature_spec$sha256
   for (nm in names(entries)) {
     f <- if (grepl("^([A-Za-z]:|/|\\\\)", nm)) nm else file.path(base_dir, nm)
@@ -181,7 +181,8 @@ run_provenance <- function(con = NULL) {
   }
   vocab <- one("SELECT vocabulary_version FROM vocabulary WHERE vocabulary_id = 'None' AND vocabulary_version IS NOT NULL LIMIT 1")
   if (is.null(vocab)) vocab <- one("SELECT max(vocabulary_version) FROM central_vocab.main.vocabulary WHERE vocabulary_id = 'None'")
-  if (is.null(vocab)) vocab <- one("SELECT max(vocabulary_version) FROM cdm_source")
+  # the ETL writes 'Unknown' there when it found no release row: not a release
+  if (is.null(vocab)) vocab <- one("SELECT max(vocabulary_version) FROM cdm_source WHERE lower(trim(vocabulary_version)) NOT IN ('', 'unknown')")
   out["vocabulary_version"] <- list(vocab)
   out["cdm_version"] <- list(one("SELECT max(cdm_version) FROM cdm_source"))
   out
@@ -205,6 +206,8 @@ run_provenance <- function(con = NULL) {
 # Version 2 provenance first, then version 1 keys (packages, vocabulary), then a top-level or extra value (hand-made or
 # federated manifests). Same order as Python's run_manifest._stamp().
 .manifest_stamp <- function(man) {
+  # the ETL writes "Unknown" when it found no release row: not a release two sites can share
+  release <- function(v) if (is.null(v) || tolower(trimws(as.character(v))) %in% c("", "unknown")) NULL else v
   # [[ ]] (exact names), not $: `man$vocabulary` would partially match a top-level `vocabulary_version`
   g <- function(x, k) if (is.list(x)) x[[k, exact = TRUE]] else NULL
   prov <- g(man, "provenance"); pk <- g(man, "packages"); voc <- g(man, "vocabulary"); ext <- g(man, "extra")
@@ -212,8 +215,8 @@ run_provenance <- function(con = NULL) {
   list(package_version = first(g(prov, "package_version"), g(pk, "omop-duck-db"), g(pk, "omopduckdb"), g(man, "package_version"),
                                g(ext, "package_version")),
        duckdb_version = .major_minor(first(g(prov, "duckdb_version"), g(pk, "duckdb"), g(man, "duckdb_version"), g(ext, "duckdb_version"))),
-       vocabulary_version = first(g(prov, "vocabulary_version"), g(voc, "vocabulary_version"), g(man, "vocabulary_version"),
-                                  g(ext, "vocabulary_version")),
+       vocabulary_version = first(release(g(prov, "vocabulary_version")), release(g(voc, "vocabulary_version")),
+                                  release(g(man, "vocabulary_version")), release(g(ext, "vocabulary_version"))),
        cdm_version = .cdm_major_minor(first(g(prov, "cdm_version"), g(man, "cdm_version"), g(ext, "cdm_version"))),
        options = g(man, "options"))
 }

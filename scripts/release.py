@@ -46,6 +46,14 @@ def run_cmd(cmd, cwd=ROOT_DIR, check=True):
     return result.returncode
 
 
+def tag_exists(tag, cwd=ROOT_DIR):
+    """Whether the version tag exists here or on origin."""
+    local = subprocess.run(["git", "tag", "--list", tag], cwd=cwd, capture_output=True, text=True).stdout.strip()
+    remote = subprocess.run(["git", "ls-remote", "--tags", "origin", f"refs/tags/{tag}"], cwd=cwd, capture_output=True,
+                            text=True).stdout.strip()
+    return bool(local or remote)
+
+
 def get_r_version():
     content = DESCRIPTION_FILE.read_text(encoding="utf-8")
     match = re.search(r"^Version:\s*(.+)$", content, re.MULTILINE)
@@ -85,6 +93,13 @@ def main():
     args = parser.parse_args()
 
     log("Starting omop-duck-db validation and release pipeline...")
+
+    if args.tag:
+        # release tags are never moved (.github/rulesets/release-tags.json), so find out before the tests run
+        tag = f"v{args.bump or get_r_version()}"
+        if tag_exists(tag):
+            print(f"[ERROR] {tag} already exists and release tags are never moved: pick a new version with --bump")
+            sys.exit(1)
 
     # Step 1: Version Check / Sync
     r_ver = get_r_version()
@@ -135,18 +150,20 @@ def main():
     if args.tag:
         tag_name = f"v{current_version}"
         log(f"Step 9: Committing changes and tagging {tag_name}...")
-        run_cmd(["git", "add", "."])
-        status_check = subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True).stdout.strip()
+        # tracked files and new help pages only: `git add .` would also commit anything left lying in the checkout
+        run_cmd(["git", "add", "-u"])
+        run_cmd(["git", "add", "man"])
+        status_check = subprocess.run(["git", "diff", "--cached", "--name-only"], cwd=ROOT_DIR, capture_output=True, text=True).stdout.strip()
         if status_check:
             run_cmd(["git", "commit", "-m", f"release: bump version to {current_version}"])
         else:
             log("Working tree clean; skipping git commit.")
-        run_cmd(["git", "tag", "-a", "-f", tag_name, "-m", f"Release {tag_name}"])
+        run_cmd(["git", "tag", "-a", tag_name, "-m", f"Release {tag_name}"])
 
         if args.push:
             log("Step 10: Pushing commits and tags to origin...")
             run_cmd(["git", "push", "origin", "main"])
-            run_cmd(["git", "push", "origin", tag_name, "--force"])
+            run_cmd(["git", "push", "origin", tag_name])
 
     # Step 11: PyPI Upload
     if args.publish and not args.skip_py:

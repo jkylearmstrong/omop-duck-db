@@ -190,7 +190,7 @@ def run_loso_arena(
                     "f1_at_05": f1,
                     "ece": float(cal["ece"]) if cal.get("ece") is not None else float("nan"),
                     "oe_ratio": float(cal["oe_ratio"]) if cal.get("oe_ratio") is not None else float("nan"),
-                    "conformal_abstention": float(cp_res.abstention_rate),
+                    "conformal_abstention": float(cp_res.abstention_rate) if len(y_eval) > mid else float("nan"),
                 }
             )
 

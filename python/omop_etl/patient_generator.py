@@ -2,8 +2,8 @@
 
 Loads a directory of CSV, Parquet, or JSON files exported by PatientGenerator
 into an OMOP CDM v5.4 DuckDB database built with ``build_omop_cdm.build_schema``,
-aligning columns to the target DDL schema and filling missing non-null columns
-with safe defaults where needed.
+aligning columns to the target DDL schema. A column the export lacks is loaded as
+NULL, so a missing NOT NULL column is an error.
 """
 
 from __future__ import annotations
@@ -59,7 +59,10 @@ def load_patient_generator(
     tables: Sequence[str] = SUPPORTED_PG_TABLES,
     overwrite: bool = True,
 ) -> PatientGeneratorLoadResult:
-    """Load PatientGenerator CSV/Parquet/JSON exports into an OMOP v5.4 DuckDB database."""
+    """Load PatientGenerator CSV/Parquet/JSON exports into an OMOP v5.4 DuckDB database.
+
+    ``overwrite=True`` (the default) deletes an existing file at ``db_path`` first.
+    """
     src = Path(input_dir)
     if not src.is_dir():
         raise FileNotFoundError(f"PatientGenerator directory not found: {src}")
@@ -147,15 +150,14 @@ def generate_patient_generator_fixture(
             "period_type_concept_id": np.full(n_persons, 32817, dtype=np.int64),
         }
     )
+    visit_start = pd.to_datetime("2020-06-01") + pd.to_timedelta(rng.integers(0, 180, size=n_persons), unit="D")
     visits = pd.DataFrame(
         {
             "visit_occurrence_id": person_ids,
             "person_id": person_ids,
             "visit_concept_id": np.full(n_persons, 9201, dtype=np.int64),
-            "visit_start_date": pd.to_datetime("2020-06-01")
-            + pd.to_timedelta(rng.integers(0, 180, size=n_persons), unit="D"),
-            "visit_end_date": pd.to_datetime("2020-06-05")
-            + pd.to_timedelta(rng.integers(0, 180, size=n_persons), unit="D"),
+            "visit_start_date": visit_start,
+            "visit_end_date": visit_start + pd.to_timedelta(rng.integers(1, 15, size=n_persons), unit="D"),
             "visit_type_concept_id": np.full(n_persons, 32817, dtype=np.int64),
         }
     )

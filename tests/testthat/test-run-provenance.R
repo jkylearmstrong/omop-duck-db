@@ -145,3 +145,31 @@ test_that("federated_meta_analysis checks manifests before pooling", {
                                  manifests = list(`Site A` = m, `Site B` = other), allow_mismatch = "vocabulary_version")
   expect_identical(res$compatibility$allowed, "vocabulary_version")
 })
+
+test_that("verify_manifest also checks the output files a Python manifest lists", {
+  d <- withr::local_tempdir()
+  out <- file.path(d, "out.csv")
+  writeLines("a", out)
+  man <- file.path(d, "m.json")
+  jsonlite::write_json(list(inputs = stats::setNames(list(), character()),
+                            outputs = stats::setNames(list(digest::digest(file = out, algo = "sha256")), out)),
+                       man, auto_unbox = TRUE)
+  expect_no_error(verify_manifest(man))
+  writeLines("b", out)
+  expect_error(verify_manifest(man), "SHA-256 changed")
+})
+
+test_that("an 'Unknown' vocabulary release is unrecorded, not a release two sites share", {
+  m <- function(v) list(provenance = list(package_version = "0.49.0", vocabulary_version = v))
+  expect_true("vocabulary_version" %in% check_pooling_compatibility(list(A = m("Unknown"), B = m("unknown ")))$unrecorded)
+  expect_error(check_pooling_compatibility(list(A = m("Unknown"), B = m("v5.0 29-AUG-26"))), "vocabulary_version")
+  con <- DBI::dbConnect(duckdb::duckdb())
+  withr::defer(DBI::dbDisconnect(con, shutdown = TRUE))
+  DBI::dbExecute(con, "CREATE TABLE cdm_source AS SELECT 'Unknown' AS vocabulary_version, '5.4' AS cdm_version")
+  expect_null(run_provenance(con)$vocabulary_version)
+})
+
+test_that("federated_meta_analysis warns when a pooled site has no manifest", {
+  expect_warning(federated_meta_analysis(estimates = c(0.2, 0.3), std_errors = c(0.1, 0.1), sites = c("A", "B"),
+                                         manifests = list(A = list(provenance = list(package_version = "0.49.0")))), "not checked")
+})

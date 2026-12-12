@@ -8,15 +8,23 @@ OMOP CDM v5.4 databases:
   ``location_id``, ``provider_id``).
 - Blocks DuckDB file-reading and network table functions (``read_csv``,
   ``read_parquet``, ``read_json``, ``glob``, ``httpfs``, ``duckdb_secrets``).
-- Enforces small-cell suppression (``min_cell_count >= 5``) on aggregate counts.
+  The database is also opened with external access off, so no query can reach a file or the network.
+- Accepts aggregate queries only: a query whose rows are patient rows is refused, and so are ``SELECT *`` at any depth,
+  whole-row references and functions that collect values into one cell.
+- Suppresses counts below ``min_cell_count`` (default 5), whatever the column is called.
+
+These checks stop accidental disclosure, not a determined user: grouping by ``person_id`` still lists one row per person, and
+two allowed queries can be subtracted from each other. Expose the server only to people who may see the data.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
+import json
 from pathlib import Path
 import re
-from typing import Any
+from typing import Any, Iterator
 
 import duckdb
 
@@ -37,7 +45,7 @@ _FORBIDDEN_FILE_FUNCTIONS = re.compile(
 
 _FORBIDDEN_PHI_COLUMNS = re.compile(
     r"\b([a-z0-9_]*_source_value|person_source_value|location_source_value|"
-    r"provider_name|npi|dea|ssn|mrn)\b",
+    r"location_id|provider_id|provider_name|npi|dea|ssn|mrn)\b",
     re.I,
 )
 
@@ -48,8 +56,104 @@ _COUNT_COL_RE = re.compile(r"(?:^|_)(?:count|n|total|patients)(?:_|$)", re.I)
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
+_COLLECTORS = re.compile(r"list|agg$|group_concat|histogram|^(arg_)?(max|min)_by$|^arg_(max|min)|^(first|last|any_value|arbitrary)$|"
+                         r"approx_top_k|json|struct_pack|^row$|^map", re.I)
+_COUNTERS = {"count", "count_star", "count_if", "countif", "approx_count_distinct", "sum", "sum_no_overflow"}
+
+
 class OmcpSecurityError(ValueError):
     """Raised when a query violates OMCP read-only or privacy guardrails."""
+
+
+@lru_cache(maxsize=1)
+def _aggregate_functions() -> frozenset[str]:
+    con = duckdb.connect()
+    try:
+        rows = con.execute("SELECT DISTINCT lower(function_name) FROM duckdb_functions() WHERE function_type = 'aggregate'").fetchall()
+    finally:
+        con.close()
+    return frozenset(str(r[0]) for r in rows) | {"count_star"}
+
+
+def _parse(sql: str) -> dict[str, Any]:
+    """The query as DuckDB's own parser reads it, so comments, quoting and nesting cannot hide anything."""
+    con = duckdb.connect()
+    try:
+        out = json.loads(fetchone(con.execute("SELECT json_serialize_sql(?::VARCHAR)", [sql]))[0])
+    finally:
+        con.close()
+    if out.get("error") or len(out.get("statements") or []) != 1:
+        raise OmcpSecurityError("The query could not be parsed as one SELECT statement.")
+    return out["statements"][0]["node"]
+
+
+def _walk(x: Any) -> Iterator[dict[str, Any]]:
+    if isinstance(x, dict):
+        yield x
+        for v in x.values():
+            yield from _walk(v)
+    elif isinstance(x, list):
+        for v in x:
+            yield from _walk(v)
+
+
+def _functions(x: Any, *, windows: bool = True) -> set[str]:
+    return {str(d["function_name"]).lower() for d in _walk(x)
+            if d.get("class") == "FUNCTION" or (windows and d.get("class") == "WINDOW")}
+
+
+def _returns_aggregates(node: Any, ctes: dict[str, bool]) -> bool:
+    """Whether every row of a query node is an aggregate, or comes from a subquery or CTE whose rows are."""
+    if not isinstance(node, dict):
+        return False
+    ctes = dict(ctes)
+    for entry in (node.get("cte_map") or {}).get("map") or []:
+        value = entry["value"]
+        inner = value.get("query_node") or (value.get("query") or {}).get("node")
+        ctes[str(entry["key"]).lower()] = _returns_aggregates(inner, ctes)
+    kind = node.get("type")
+    if kind == "CTE_NODE":  # some parser versions nest the WITH clause
+        ctes[str(node.get("cte_name", "")).lower()] = _returns_aggregates(node.get("query"), ctes)
+        return _returns_aggregates(node.get("child"), ctes)
+    if kind == "SET_OPERATION_NODE":
+        return all(_returns_aggregates(p, ctes) for p in node.get("children") or [node.get("left"), node.get("right")])
+    if kind != "SELECT_NODE":
+        return False
+    selected = node.get("select_list") or []
+    # a subquery in the select list returns its own rows, aggregated or not
+    nested = [e for e in selected if any(d.get("class") == "SUBQUERY" for d in _walk(e))]
+    for d in _walk(nested):
+        if d.get("class") == "SUBQUERY" and not _returns_aggregates((d.get("subquery") or {}).get("node"), ctes):
+            return False
+    if _functions([e for e in selected if e not in nested], windows=False) & _aggregate_functions():
+        return True
+
+    def aggregated(t: Any) -> bool:
+        kind = t.get("type") if isinstance(t, dict) else None
+        if kind == "BASE_TABLE":
+            return ctes.get(str(t.get("table_name", "")).lower(), False)
+        if kind == "SUBQUERY":
+            return _returns_aggregates((t.get("subquery") or {}).get("node"), ctes)
+        if kind == "JOIN":
+            return aggregated(t.get("left")) and aggregated(t.get("right"))
+        return kind == "EMPTY"
+
+    return aggregated(node.get("from_table"))
+
+
+def _count_columns(node: dict[str, Any]) -> list[bool]:
+    """For each output column, whether it holds a count (under any name, or passed up from a subquery)."""
+    names = {str(d["alias"]).lower() for d in _walk(node) if d.get("alias") and d.get("class") and _functions(d) & _COUNTERS}
+    while node.get("type") in ("SET_OPERATION_NODE", "CTE_NODE"):
+        node = node.get("child") or node.get("left") or (node.get("children") or [{}])[0]
+
+    def is_count(e: Any) -> bool:
+        if _functions(e) & {"/", "//", "divide"}:
+            return False  # a rate
+        refs = {str(d["column_names"][-1]).lower() for d in _walk(e) if d.get("class") == "COLUMN_REF" and d.get("column_names")}
+        return bool(_functions(e) & _COUNTERS or refs & names)
+
+    return [is_count(e) for e in node.get("select_list") or []]
 
 
 def validate_omcp_sql(sql: str) -> str:
@@ -69,6 +173,23 @@ def validate_omcp_sql(sql: str) -> str:
         raise OmcpSecurityError("SELECT * is forbidden in OMCP; name explicit non-PHI columns.")
     if _FORBIDDEN_PHI_COLUMNS.search(cleaned):
         raise OmcpSecurityError("Query references forbidden *_source_value or PHI columns.")
+    node = _parse(cleaned)
+    tables: set[str] = set()
+    for d in _walk(node):
+        if d.get("class") == "STAR":
+            raise OmcpSecurityError("SELECT * is forbidden in OMCP; name explicit non-PHI columns.")
+        if d.get("type") == "TABLE_FUNCTION":
+            raise OmcpSecurityError("Table functions are forbidden in OMCP.")
+        if d.get("type") in ("BASE_TABLE", "SUBQUERY") and not d.get("class"):
+            tables |= {str(d[k]).lower() for k in ("alias", "table_name") if d.get(k)}
+    for d in _walk(node):
+        if d.get("class") == "COLUMN_REF" and len(d.get("column_names") or []) == 1 and str(d["column_names"][0]).lower() in tables:
+            raise OmcpSecurityError("A table name used as a column returns whole rows; name explicit non-PHI columns.")
+    collectors = sorted(f for f in _functions(node) if _COLLECTORS.search(f))
+    if collectors:
+        raise OmcpSecurityError(f"Functions that collect row values are forbidden in OMCP: {collectors}.")
+    if not _returns_aggregates(node, {}):
+        raise OmcpSecurityError("Only aggregate queries are allowed in OMCP: this one returns patient rows. Use COUNT, AVG, ...")
     return cleaned
 
 
@@ -85,7 +206,7 @@ class OmcpToolkit:
             raise ValueError("min_cell_count must be >= 1.")
 
     def _connect(self) -> duckdb.DuckDBPyConnection:
-        return duckdb.connect(str(self.db_path), read_only=True)
+        return duckdb.connect(str(self.db_path), read_only=True, config={"enable_external_access": "false"})
 
     def list_omop_tables(self) -> list[str]:
         """List available OMOP tables in the read-only DuckDB database."""
@@ -114,15 +235,17 @@ class OmcpToolkit:
         with self._connect() as con:
             df = con.execute(f"SELECT * FROM ({validated}) AS _omcp LIMIT {int(max_rows)}").df()
 
+        is_count = _count_columns(_parse(validated))
+        count_cols = {c for c, yes in zip(df.columns, is_count) if yes} if len(is_count) == len(df.columns) else set(df.columns)
         records: list[dict[str, Any]] = []
         for row in df.to_dict(orient="records"):
             suppressed: dict[str, Any] = {}
             for k, v in row.items():
                 if (
-                    _COUNT_COL_RE.search(k)
-                    and isinstance(v, (int, float))
+                    isinstance(v, (int, float))
                     and not isinstance(v, bool)
                     and 0 < v < self.min_cell_count
+                    and (_COUNT_COL_RE.search(k) or (k in count_cols and float(v).is_integer()))
                 ):
                     suppressed[k] = f"<{self.min_cell_count}"
                 else:
@@ -142,13 +265,14 @@ class OmcpToolkit:
             ))
         n_total = int(n_total or 0)
         n_null = int(n_null or 0)
+        small = any(0 < n < self.min_cell_count for n in (n_total, n_null))
         rate = float(n_null / n_total) if n_total > 0 else 0.0
         return {
             "table": table,
             "column": column,
             "n_total": f"<{self.min_cell_count}" if 0 < n_total < self.min_cell_count else n_total,
             "n_null": f"<{self.min_cell_count}" if 0 < n_null < self.min_cell_count else n_null,
-            "missing_rate": round(rate, 4),
+            "missing_rate": None if small else round(rate, 4),  # times n_total it would give the suppressed count
         }
 
 
