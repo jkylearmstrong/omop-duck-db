@@ -13,7 +13,14 @@ knitr::opts_chunk$set(eval = FALSE, collapse = TRUE, comment = "#>")
 
 End-to-end guide for a sister site or consortium hub starting from a fresh clone (or published container tag) and raw PCORnet extracts (0.36.0, M5/S5).
 
+A **sister site** holds only its own data: follow sections 1 to 4 and send the hub one small file, `bundle.json`. The **hub** checks and pools the
+bundles in section 5. Sections 6 and 7 are for a hub that holds every site's database.
+
 ## 1. Check the runtime environment
+
+**Every site must run the same version.** A release image exists only once its version is tagged, so check the
+[releases page](https://github.com/jkylearmstrong/omop-duck-db/releases) first. If the version the hub names is not there yet, use the latest released
+tag or the commit the hub names, and install from source at that commit. The hub's version check (section 5) refuses a site that ran another version.
 
 **Recommended runtime:** pull the release container (`docker pull ghcr.io/jkylearmstrong/omop-duck-db:0.49.0`), which pins Python 3.13.17, R 4.6.1, DuckDB 2.0.1, Quarto, and CPU PyTorch together. For source installs, base `omopduckdb` needs **R >= 4.1**, while only optional `PatientLevelPrediction` / `DeepPatientLevelPrediction` (`Suggests`) need **R >= 4.5**.
 
@@ -54,7 +61,49 @@ from omop_etl import attach_central_vocabulary, backfill_all
 con = duckdb.connect("omop_site.duckdb", read_only=True)
 attach_central_vocabulary(con, "central_vocabulary.duckdb", temporary=True)
 print(backfill_all(con, "path/to/raw_pcornet", dry_run=True))
+con.close()
 ```
+
+The dry run changes nothing. When its counts look right, back up the file and apply the repairs over a writable connection:
+
+```python
+con = duckdb.connect("omop_site.duckdb")
+attach_central_vocabulary(con, "central_vocabulary.duckdb", temporary=True)
+print(backfill_all(con, "path/to/raw_pcornet", dry_run=False))
+con.close()
+```
+
+## 2b. Get the vocabulary and check its release
+
+Sign in to [Athena](https://athena.ohdsi.org/), download the vocabularies the hub names, and unpack and load them once:
+
+```bash
+python scripts/download_athena_vocab.py --zip path/to/athena_download.zip --out vocab
+```
+
+Athena leaves out the CPT4 names. If your extracts use CPT4 procedure codes, run the bundled `cpt4.jar` in `vocab` before loading (it needs a UMLS
+licence and API key); without it CPT4 codes map to concept 0.
+
+```python
+from omop_etl import build_schema, load_vocabulary
+
+build_schema("db/central_vocabulary.duckdb")
+load_vocabulary("vocab", "db/central_vocabulary.duckdb")
+```
+
+All sites need the same release. Check yours before you build:
+
+```python
+import duckdb
+from omop_etl import run_provenance
+
+con = duckdb.connect("db/central_vocabulary.duckdb", read_only=True)
+print(run_provenance(con)["vocabulary_version"])
+con.close()
+```
+
+It must print a release such as `v5.0 29-AUG-26`. `None` means the `vocabulary` table has no release row (`vocabulary_id = 'None'`): load a complete
+Athena download before going on, because the hub cannot check a version that was not recorded.
 
 ## 3. Build each sister site's OMOP CDM database from raw PCORnet
 
@@ -74,9 +123,101 @@ etl_pcornet(
 )
 ```
 
-## 4. Run the anonymous multi-site study and verify zero name leaks
+The ETL prints how many rows it dropped or dated by a fallback column, and warns about patients without a usable birth date (not loaded) and codes
+outside the PCORnet value sets. Read those lines before you go on.
 
-Keep `site_names.txt` (one institution name or alias per line) and `labels.json` outside the shareable output directory:
+## 4. Single site: send the hub one estimate and one manifest
+
+No database and no patient row leaves your site. You send an anonymous label the hub gave you, your estimate with its standard error, and a manifest
+of the versions and options you ran. Run this in the folder that holds `db/`.
+
+The estimate below is a template (30-day readmission after each patient's first inpatient stay in the window). Put the study's own estimate, for example
+a log odds ratio from your local model, in the same two variables.
+
+```python
+import math
+import duckdb
+
+con = duckdb.connect("db/omop_site1.duckdb", read_only=True)
+n_index, n_readmitted = con.execute("""
+    WITH idx AS (
+      SELECT person_id, visit_end_date
+      FROM visit_occurrence
+      WHERE visit_concept_id IN (9201, 262) AND visit_start_date BETWEEN DATE '2017-01-01' AND DATE '2022-09-30'
+      QUALIFY row_number() OVER (PARTITION BY person_id ORDER BY visit_start_date, visit_occurrence_id) = 1
+    )
+    SELECT count(*), count(*) FILTER (WHERE EXISTS (
+        SELECT 1 FROM visit_occurrence v
+        WHERE v.person_id = idx.person_id AND v.visit_concept_id IN (9201, 262)
+          AND v.visit_start_date > idx.visit_end_date AND v.visit_start_date <= idx.visit_end_date + INTERVAL 30 DAY))
+    FROM idx
+""").fetchone()
+con.close()
+
+# a proportion and its standard error give back both counts, so small ones must not be sent
+if min(n_readmitted, n_index - n_readmitted) < 11:
+    raise SystemExit("A count is below the minimum cell size: do not send this estimate.")
+estimate = n_readmitted / n_index
+std_error = math.sqrt(estimate * (1 - estimate) / n_index)
+```
+
+The options must be the ones the hub gave you: they are compared between sites, word for word.
+
+```python
+import json
+from pathlib import Path
+
+import duckdb
+from omop_etl.run_manifest import RunManifest
+
+con = duckdb.connect("db/omop_site1.duckdb", read_only=True)
+manifest = RunManifest("single-site estimate", git_dir=".")  # git_dir: your checkout of omop-duck-db, if you run from one
+manifest.set_connection(con)
+manifest.set_options({"start": "2017-01-01", "end": "2022-09-30", "readmission_days": 30, "estimate": "30-day readmission proportion"})
+con.close()
+
+recorded = manifest.to_dict()
+missing = [k for k in ("package_version", "duckdb_version", "vocabulary_version", "cdm_version") if recorded["provenance"][k] is None]
+if missing:
+    raise SystemExit(f"Not recorded: {missing}. Fix this first (section 2b for the vocabulary): the hub cannot check it.")
+
+bundle = {"label": "Site A", "estimate": estimate, "std_error": std_error, "manifest": recorded}
+Path("out").mkdir(exist_ok=True)
+Path("out/bundle.json").write_text(json.dumps(bundle, indent=2, sort_keys=True), encoding="utf-8")
+print(recorded["provenance"], recorded["git_commit"])  # git_commit is None outside a checkout
+```
+
+Open `out/bundle.json` and read it before you send it. It should hold no institution name and no local path (a file added with `add_input()` is recorded
+with its path). Send only that file.
+
+## 5. Hub: check the bundles and pool them
+
+Save the files as `inbox/bundle_<label>.json`. The versions (package, DuckDB, vocabulary, CDM) and the options are compared first, and a difference
+stops the pooling. The git commit is recorded but not compared, so compare it yourself if sites ran from source.
+
+```python
+import json
+from pathlib import Path
+
+from omop_etl import federated_meta_analysis
+
+bundles = [json.loads(f.read_text(encoding="utf-8")) for f in sorted(Path("inbox").glob("bundle_*.json"))]
+manifests = {b["label"]: b["manifest"] for b in bundles}
+summaries = [{"site": b["label"], "estimate": b["estimate"], "std_error": b["std_error"]} for b in bundles]
+
+result = federated_meta_analysis(site_summaries=summaries, manifests=manifests)
+print(result.data["pooled_estimate"], result.data["se"])
+print(result.data["compatibility"]["unrecorded"])  # must be empty: a version no site recorded was not checked
+```
+
+A difference raises `PoolingCompatibilityError`, which names the check and the sites. If you decide that it does not matter, pass
+`allow_mismatch=["package_version"]` (the name of the check); the difference stays in `result.data["compatibility"]["allowed"]`.
+
+In R, `write_run_manifest()`, `check_pooling_compatibility()` and `federated_meta_analysis()` do the same, and manifests from R and Python can be pooled together.
+
+## 6. Run the anonymous multi-site study and verify zero name leaks
+
+This needs every site's database in one folder, so it is for the hub. Keep `site_names.txt` (one institution name or alias per line) and `labels.json` outside the shareable output directory:
 
 ```bash
 python scripts/reproduce_study.py \
@@ -95,7 +236,7 @@ python scripts/check_run_privacy.py \
   --names-file private/site_names.txt
 ```
 
-## 5. Re-issue under a fresh anonymous site-letter permutation (`relabel_study.py`)
+## 7. Re-issue under a fresh anonymous site-letter permutation (`relabel_study.py`)
 
 To rotate `Site A..Site N` labels without re-extracting features or refitting models:
 

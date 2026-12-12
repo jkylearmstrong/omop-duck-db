@@ -7,7 +7,7 @@ views (v_person, v_visit_occurrence, etc.) with site provenance.
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional, Sequence, Union
+from typing import Any, Dict, Mapping, Optional, Sequence, Union
 import os
 import re
 import duckdb

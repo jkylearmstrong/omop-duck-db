@@ -305,7 +305,7 @@ create_cohort <- function(con,
         cohort_start_date,
         cohort_end_date
     )
-    SELECT 
+    SELECT DISTINCT
         %d AS cohort_definition_id,
         CAST(\"%s\" AS BIGINT) AS subject_id,
         CAST(\"%s\" AS DATE) AS cohort_start_date,

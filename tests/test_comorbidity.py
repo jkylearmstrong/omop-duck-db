@@ -677,7 +677,7 @@ def test_code_tables_resolve_from_a_wheel_style_layout(tmp_path):
     probe = ("import os, omop_etl.comorbidity as c; "
              "p = c._resource_path('extdata', 'comorbidity', 'elixhauser_codes.csv'); print(p); "
              "print(len(c._load_code_table(c._ELIXHAUSER).domains), len(c._load_code_table(c._CHARLSON).domains))")
-    env = {**os.environ, "PYTHONPATH": str(site)}
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(site), str(Path(duckdb.__file__).resolve().parents[1])])}  # keep duckdb importable outside a venv
 
     bare = subprocess.run([sys.executable, "-c", probe], cwd=tmp_path, env=env, capture_output=True, text=True)
     assert bare.returncode != 0 and "omop_etl/resources/extdata/comorbidity/elixhauser_codes.csv" in bare.stderr

@@ -571,7 +571,34 @@ def load_provider(con, source_dir):
     con.execute("DROP VIEW IF EXISTS _temp_provider;")
 
 
+def _audit_person(con):
+    """Counts the DEMOGRAPHIC patients that cannot be loaded, or load with a value worth a look, and warns about them."""
+    undated, future, sex, race, hispanic = (int(n) for n in fetchone(con.execute("""
+        SELECT count(*) FILTER (WHERE bd IS NULL),
+               count(*) FILTER (WHERE bd > CURRENT_DATE),
+               count(*) FILTER (WHERE bad_sex), count(*) FILTER (WHERE bad_race), count(*) FILTER (WHERE bad_hisp)
+        FROM (SELECT min(parse_omop_date(BIRTH_DATE)) AS bd,
+                     bool_or(upper(SEX) NOT IN ('M', 'F', 'OT', 'UN', 'NI', '')) AS bad_sex,
+                     bool_or(upper(RACE) NOT IN ('01', '02', '03', '04', '05', '06', '07', 'OT', 'UN', 'NI', '')) AS bad_race,
+                     bool_or(upper(HISPANIC) NOT IN ('Y', 'N', 'R', 'OT', 'UN', 'NI', '')) AS bad_hisp
+              FROM _temp_demographic WHERE PATID IS NOT NULL GROUP BY PATID)
+    """)))
+    notes = []
+    if undated:
+        notes.append(f"{undated} patient(s) without a usable BIRTH_DATE not loaded (person.year_of_birth is required)")
+    if future:
+        notes.append(f"{future} patient(s) with a BIRTH_DATE in the future")
+    codes = ", ".join(f"{name}={n}" for name, n in (("SEX", sex), ("RACE", race), ("HISPANIC", hispanic)) if n)
+    if codes:
+        notes.append(f"patients with a code outside the PCORnet value set, loaded as concept 0: {codes}")
+    for note in notes:
+        print(f"  -> [DEMOGRAPHIC] audit: {note}")
+    if notes:
+        warnings.warn("DEMOGRAPHIC: " + "; ".join(notes), stacklevel=3)
+
+
 def load_person(con, source_dir, site_id=None, disambiguate_patids=False):
+    """Loads DEMOGRAPHIC into ``person``. A patient without a usable birth date is skipped and counted, like an undated event."""
     path = find_source_file(source_dir, "demographic")
     if path is None:
         print("Skipping PERSON - no demographic.csv found")
@@ -633,9 +660,10 @@ def load_person(con, source_dir, site_id=None, disambiguate_patids=False):
         FROM _temp_demographic src
         LEFT JOIN provider pr
           ON pr.provider_source_value = src.PROVIDERID
-        WHERE src.PATID IS NOT NULL
-        QUALIFY ROW_NUMBER() OVER (PARTITION BY src.PATID ORDER BY parse_omop_date(src.BIRTH_DATE) NULLS LAST) = 1;
+        WHERE src.PATID IS NOT NULL AND parse_omop_date(src.BIRTH_DATE) IS NOT NULL
+        QUALIFY ROW_NUMBER() OVER (PARTITION BY src.PATID ORDER BY parse_omop_date(src.BIRTH_DATE)) = 1;
     """)
+    _audit_person(con)
     con.execute("DROP VIEW IF EXISTS _temp_demographic;")
 
 

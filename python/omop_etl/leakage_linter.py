@@ -17,11 +17,16 @@ from typing import Any, Iterable, Mapping, Sequence
 DEFAULT_LEAKY_NAME_PATTERNS: tuple[tuple[str, str], ...] = (
     (r"(^|_)(readmit(ted|sion)?|readmission)(_|$)", "Feature name references readmission outcome"),
     (r"(^|_)(30d|30_day)_?(readmit|mort|death)(_|$)", "Feature name references 30-day outcome"),
-    (r"(^|_)(death_flag|mortality)(_|$)", "Feature name references mortality outcome"),
+    (r"(^|_)(death|mort|mortality|died)(_|$)", "Feature name references mortality outcome"),
     (r"(^|_)(outcome|target|label|y_true)(_|$)", "Feature name references target/outcome"),
     (r"(^|_)post_?(discharge|index|admit)(_|$)", "Feature name references post-index event"),
     (r"(^|_)future_?", "Feature name references future window"),
 )
+
+_INDEX = r"(?:[a-z_]\w*\.)?(?:index_date|discharge_date|cohort_start_date)\b"
+_DIFF = r"\bDATE_?DIFF\s*\(\s*['\"]?\w+['\"]?\s*,\s*"
+_AFTER = r"(?:>=?\s*\d|<=?\s*[1-9]|BETWEEN\s+\d)"  # days after the index: > 0, or an upper bound past it
+_BEFORE = r"(?:<=?\s*(?:-\s*\d|0\b)|>=?\s*-\s*\d|BETWEEN\s+-\s*\d)"  # the same with the two dates swapped
 
 _POST_INDEX_SQL_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
@@ -29,7 +34,7 @@ _POST_INDEX_SQL_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         "SQL adds a positive offset to index/discharge date",
     ),
     (
-        re.compile(r"\bDATE_ADD\s*\(\s*(?:['\"]?day['\"]?\s*,\s*\d+\s*,\s*)?(?:[a-z_]\w*\.)?(index_date|discharge_date|cohort_start_date)\b"
+        re.compile(r"\bDATE_?ADD\s*\(\s*(?:['\"]?\w+['\"]?\s*,\s*\d+\s*,\s*)?(?:[a-z_]\w*\.)?(index_date|discharge_date|cohort_start_date)\b"
                    r"(?!\s*,\s*(?:INTERVAL\s*)?\(?\s*['\"]?\s*-)", re.I),
         "SQL DATE_ADD shifts index/discharge date forward",
     ),
@@ -39,12 +44,30 @@ _POST_INDEX_SQL_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         "SQL compares event date on or after index/discharge date",
     ),
     (
-        re.compile(r"\b(?:t\d*\.)?(index_date|discharge_date|cohort_start_date)\s*<=?(?!=)\s*", re.I),
+        re.compile(r"(?<!-)(?<!-\s)(?<![\w.])(?:[a-z_]\w*\.)?(index_date|discharge_date|cohort_start_date)\s*<=?(?!=)\s*", re.I),
         "SQL compares index/discharge date before or equal to event date",
     ),
     (
         re.compile(r"\b(readmission_date|next_admit_date|death_date|outcome_date)\b", re.I),
         "SQL references post-index outcome date column",
+    ),
+    (
+        re.compile(rf"{_DIFF}{_INDEX}\s*,[^(),]+\)\s*{_AFTER}|{_DIFF}[^(),]+,\s*{_INDEX}\s*\)\s*{_BEFORE}", re.I),
+        "SQL DATEDIFF keeps events after index/discharge date",
+    ),
+    (
+        re.compile(rf"-\s*{_INDEX}\s*\)?\s*{_AFTER}|{_INDEX}\s*-\s*[a-z_][\w.]*\s*\)?\s*{_BEFORE}", re.I),
+        "SQL date subtraction keeps events after index/discharge date",
+    ),
+    (
+        re.compile(rf"\bBETWEEN\s+{_INDEX}(?!\s*-)", re.I),
+        "SQL BETWEEN starts at index/discharge date",
+    ),
+    (
+        # an index date on the left (`index_date > visit_end_date`) selects earlier stays, which is fine
+        re.compile(rf"(?<![\w.])(?!{_INDEX})[\w.]+\s*>=?\s*(?:[a-z_]\w*\.)?"
+                   r"(?:cohort_end_date|visit_end_date|observation_period_end_date)\b(?!\s*-)", re.I),
+        "SQL compares event date on or after the end of the stay, cohort or observation period",
     ),
 )
 
@@ -168,7 +191,7 @@ def lint_feature_spec(
 
     Checks:
     1. ``window_end_days`` / ``offset_days`` > 0 or ``post_index=True``.
-    2. Negative ``lookback_days`` (indicating a future window).
+    2. Negative ``lookback_days`` (indicating a future window), or ``window_start_days`` > 0 with no window end.
     3. ``window_start_days`` > ``window_end_days``.
     4. SQL expressions via :func:`lint_feature_sql`.
     5. Suspicious feature names (unless listed in ``allowlist``).
@@ -235,6 +258,16 @@ def lint_feature_spec(
                     severity="error",
                     rule="inverted_window",
                     message=f"window_start_days ({win_start}) > window_end_days ({win_end})",
+                )
+            )
+
+        if isinstance(win_start, (int, float)) and win_start > 0 and not isinstance(win_end, (int, float)):
+            findings.append(
+                LeakageFinding(
+                    feature=name,
+                    severity="error",
+                    rule="positive_window_start",
+                    message=f"window_start_days={win_start} starts after index date",
                 )
             )
 

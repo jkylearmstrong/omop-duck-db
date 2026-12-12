@@ -202,7 +202,7 @@ test_that("etl_pcornet site identification, disambiguation, and cdm_source metad
   )
 
   con1 <- DBI::dbConnect(duckdb::duckdb(), dbdir = db1_path, read_only = TRUE)
-  on.exit(DBI::dbDisconnect(con1, shutdown = TRUE), add = TRUE)
+  on.exit(if (DBI::dbIsValid(con1)) DBI::dbDisconnect(con1, shutdown = TRUE), add = TRUE)
 
   # Check cdm_source
   src_df <- DBI::dbGetQuery(con1, "SELECT cdm_source_name, cdm_source_abbreviation, cdm_holder FROM cdm_source")

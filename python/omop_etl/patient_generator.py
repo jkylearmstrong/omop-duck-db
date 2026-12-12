@@ -16,6 +16,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 
+from omop_etl._duckdb_compat import fetchone
 from omop_etl.build_omop_cdm import build_schema
 
 
@@ -52,6 +53,10 @@ def _read_table_file(path: Path) -> pd.DataFrame:
     raise ValueError(f"Unsupported file format: {path}")
 
 
+def _primary_key(table: str) -> str:
+    return "person_id" if table == "death" else f"{table}_id"
+
+
 def load_patient_generator(
     input_dir: str | Path,
     db_path: str | Path,
@@ -61,53 +66,60 @@ def load_patient_generator(
 ) -> PatientGeneratorLoadResult:
     """Load PatientGenerator CSV/Parquet/JSON exports into an OMOP v5.4 DuckDB database.
 
-    ``overwrite=True`` (the default) deletes an existing file at ``db_path`` first.
+    All or nothing: the files are read and checked first and loaded in one transaction. ``overwrite=True`` (the default)
+    replaces an existing file at ``db_path`` once the load has succeeded; ``overwrite=False`` adds to it. An id that occurs
+    twice, or is already in the database, is an error.
     """
     src = Path(input_dir)
     if not src.is_dir():
         raise FileNotFoundError(f"PatientGenerator directory not found: {src}")
 
-    db = Path(db_path)
-    if overwrite and db.exists():
-        db.unlink()
+    frames: dict[str, pd.DataFrame] = {}
+    for tbl in tables:
+        path = next((p for ext in (".parquet", ".csv", ".json") if (p := src / f"{tbl}{ext}").exists()), None)
+        if path is None:
+            continue
+        df = _read_table_file(path)
+        df = df.rename(columns={c: str(c).strip().lower() for c in df.columns})
+        key = _primary_key(tbl)
+        if key in df.columns and df[key].duplicated().any():
+            raise ValueError(f"{path.name}: {int(df[key].duplicated().sum())} repeated {key} value(s)")
+        frames[tbl] = df
+    if not frames:
+        raise FileNotFoundError(f"No table file (.parquet, .csv or .json) for {', '.join(tables)} in {src}")
 
-    con = duckdb.connect(str(db))
+    db = Path(db_path)
+    replace = overwrite or not db.exists()
+    target = db.with_name(db.name + ".partial") if replace else db
+    if replace:
+        target.unlink(missing_ok=True)
     loaded: dict[str, int] = {}
     try:
-        build_schema(con)
-        for tbl in tables:
-            candidate: Path | None = None
-            for ext in (".parquet", ".csv", ".json"):
-                p = src / f"{tbl}{ext}"
-                if p.exists():
-                    candidate = p
-                    break
-            if candidate is None:
-                continue
-
-            df = _read_table_file(candidate)
-            if df.empty:
-                loaded[tbl] = 0
-                continue
-
-            df = df.rename(columns={c: str(c).strip().lower() for c in df.columns})
-            ddl_cols = [
-                r[0].lower()
-                for r in con.execute(f"DESCRIBE {tbl}").fetchall()
-            ]
-            aligned = pd.DataFrame(index=df.index)
-            for col in ddl_cols:
-                if col in df.columns:
-                    aligned[col] = df[col]
-                else:
-                    aligned[col] = None
-
-            con.register("_pg_stage", aligned)
-            con.execute(f"INSERT INTO {tbl} SELECT * FROM _pg_stage")
-            con.unregister("_pg_stage")
-            loaded[tbl] = int(len(aligned))
-    finally:
-        con.close()
+        con = duckdb.connect(str(target))
+        try:
+            build_schema(con)
+            con.execute("BEGIN")
+            for tbl, df in frames.items():
+                loaded[tbl] = len(df)
+                if df.empty:
+                    continue
+                cols = [r[0].lower() for r in con.execute(f"DESCRIBE {tbl}").fetchall()]
+                con.register("_pg_stage", pd.DataFrame({c: df[c] if c in df.columns else None for c in cols}, index=df.index))
+                key = _primary_key(tbl)
+                known = fetchone(con.execute(f"SELECT count(*) FROM _pg_stage s JOIN {tbl} t ON t.{key} = s.{key}"))[0]
+                if known:
+                    raise ValueError(f"{tbl}: {known} {key} value(s) are already in {db.name}")
+                con.execute(f"INSERT INTO {tbl} SELECT * FROM _pg_stage")
+                con.unregister("_pg_stage")
+            con.execute("COMMIT")  # closing without it rolls the load back
+        finally:
+            con.close()
+        if replace:
+            target.replace(db)
+    except BaseException:
+        if replace:
+            target.unlink(missing_ok=True)
+        raise
 
     return PatientGeneratorLoadResult(
         db_path=db,

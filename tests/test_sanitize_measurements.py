@@ -949,7 +949,7 @@ def test_resource_lookup_works_from_the_wheel_layout(tmp_path):
     (pkg / "__init__.py").write_text("")
     probe = ("from omop_etl.dqd import _sanitize_bundled_limits; "
              "rows = _sanitize_bundled_limits(); print(len(rows))")
-    env = {**os.environ, "PYTHONPATH": str(pkg.parent)}
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(pkg.parent), str(Path(duckdb.__file__).resolve().parents[1])])}  # keep duckdb importable outside a venv
 
     missing = subprocess.run([sys.executable, "-c", probe], env=env, capture_output=True, text=True)
     assert missing.returncode != 0 and "Bundled physiologic limits table not found" in missing.stderr

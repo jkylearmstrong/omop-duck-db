@@ -196,12 +196,18 @@ def export_omop_to_meds(
     dataset_name: str = "omop_duck_db_meds",
     dataset_version: str = "1.0",
 ) -> MedsExportResult:
-    """Export an OMOP DuckDB database to a MEDS Parquet dataset + metadata.json."""
+    """Export an OMOP DuckDB database to a MEDS Parquet dataset + metadata.json.
+
+    No event at all (empty tables, or ``subject_ids`` that match nobody) is an error, and nothing is written. Requested tables
+    without events are listed in the metadata as ``tables_without_events``.
+    """
+    df = extract_meds_events(con_or_path, tables=tables, subject_ids=subject_ids)
+    if df.empty:
+        raise ValueError(f"No events to export from {', '.join(tables)}"
+                         + (" for the given subject_ids." if subject_ids is not None else "."))
     out = Path(output_dir)
     data_dir = out / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
-
-    df = extract_meds_events(con_or_path, tables=tables, subject_ids=subject_ids)
     data_path = data_dir / "train-0.parquet"
     df.to_parquet(data_path, index=False)
 
@@ -216,6 +222,7 @@ def export_omop_to_meds(
         "n_events": int(len(df)),
         "n_subjects": n_subjects,
         "tables_included": list(included),
+        "tables_without_events": sorted({t.lower() for t in tables} - set(included)),
     }
     meta_path = out / "metadata.json"
     meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")

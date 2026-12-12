@@ -201,6 +201,7 @@ reference:
   - extract_inpatient_labs
   - extract_prior_utilization
   - consortium_calibration
+  - estimate_ate_aipw
   - decision_curve_analysis
   - consortium_explainability
   - CORE_14_LAB_PANEL

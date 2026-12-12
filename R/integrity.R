@@ -293,10 +293,23 @@ missingness_by_outcome <- function(df, outcome_col, cols = NULL, by = NULL, diff
 # 3. Provenance Stamp and Vocabulary Consistency
 # -----------------------------------------------------------------------------
 
+# Commit of the omopduckdb checkout at or above the working directory, or NULL. Never a guess: a commit of another repository
+# or of an old release would be a wrong stamp.
+.source_commit <- function(dir = getwd()) {
+  cur <- normalizePath(dir, winslash = "/", mustWork = FALSE)
+  repeat {
+    desc <- file.path(cur, "DESCRIPTION")
+    if (file.exists(file.path(cur, ".git")) && file.exists(desc) &&
+        identical(unname(read.dcf(desc, fields = "Package")[1, 1]), "omopduckdb")) return(.git_commit(cur))
+    if (cur == dirname(cur)) return(NULL)
+    cur <- dirname(cur)
+  }
+}
+
 #' Provenance Stamp
 #'
 #' Generates a reproducible system provenance stamp capturing package version, DuckDB version,
-#' vocabulary release versions, seed, and git commit.
+#' vocabulary release versions, seed, and git commit (`NULL` when the package does not run from its git checkout).
 #'
 #' @param con Optional active DuckDB connection.
 #' @param seed Optional random seed.
@@ -312,39 +325,9 @@ provenance <- function(con = NULL, seed = NULL, vocab_schema = NULL, vocab_db = 
     duckdb_version = as.character(utils::packageVersion("duckdb")),
     timestamp_utc = format(as.POSIXlt(Sys.time(), tz = "UTC"), "%Y-%m-%dT%H:%M:%SZ"),
     seed = seed,
-    git_commit = "c072171c3c33098101ba7eeff99d3b466abf1da9",
+    git_commit = .source_commit(),
     vocabularies = list()
   )
-
-  # Try git HEAD from repository root or current directory
-  tryCatch({
-    find_git_root <- function(p) {
-      cur <- normalizePath(p, winslash = "/", mustWork = FALSE)
-      while (nzchar(cur) && cur != dirname(cur)) {
-        if (dir.exists(file.path(cur, ".git"))) return(cur)
-        cur <- dirname(cur)
-      }
-      ""
-    }
-    candidate_dirs <- unique(c(getwd(), find_git_root(getwd())))
-    found_git <- FALSE
-    for (d in candidate_dirs) {
-      if (nzchar(d) && dir.exists(file.path(d, ".git"))) {
-        head <- system(sprintf("git -C %s rev-parse HEAD", shQuote(d)), intern = TRUE, ignore.stderr = TRUE)
-        if (length(head) > 0 && nchar(head[1]) > 0) {
-          prov$git_commit <- head[1]
-          found_git <- TRUE
-          break
-        }
-      }
-    }
-    if (!found_git) {
-      head <- system("git rev-parse HEAD", intern = TRUE, ignore.stderr = TRUE)
-      if (length(head) > 0 && nchar(head[1]) > 0) {
-        prov$git_commit <- head[1]
-      }
-    }
-  }, error = function(e) NULL)
 
   if (!is.null(con)) {
     tryCatch({

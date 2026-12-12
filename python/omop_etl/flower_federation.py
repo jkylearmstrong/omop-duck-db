@@ -305,12 +305,14 @@ def run_flower_simulation(
 
         captured_weights: list[np.ndarray] = list(global_weights)
         fit_round_stats: dict[int, tuple[float, int]] = {}
+        aggregated: list[int] = []
 
         class _CaptureFedAvg(flwr.server.strategy.FedAvg):
             def aggregate_fit(self, server_round, results, failures):
                 agg_params, metrics = super().aggregate_fit(server_round, results, failures)
                 if agg_params is not None:
                     captured_weights[:] = flwr.common.parameters_to_ndarrays(agg_params)
+                    aggregated.append(int(server_round))
                 tr_loss = (
                     float(metrics.get("train_loss", float("nan")))
                     if isinstance(metrics, Mapping)
@@ -362,6 +364,8 @@ def run_flower_simulation(
             config=flwr.server.ServerConfig(num_rounds=int(num_rounds)),
             strategy=strategy,
         )
+        if not aggregated:
+            raise RuntimeError("Flower finished without aggregating any client update: no trained weights to return.")
         return FlowerSimulationResult(
             backend="flower",
             global_weights=captured_weights,

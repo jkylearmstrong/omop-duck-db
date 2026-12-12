@@ -193,6 +193,7 @@ encode_categoricals
 encoded_column_names
 engineer_clinical_features
 ensure_cohort_tables
+estimate_ate_aipw
 estimate_cif
 estimate_km_survival
 etl_pcornet

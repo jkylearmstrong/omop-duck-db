@@ -4,17 +4,18 @@ Provides read-only, aggregate-safe DuckDB tools for LLM/agent exploration of
 OMOP CDM v5.4 databases:
 - Rejects non-SELECT / DDL / DML statements (``CREATE``, ``DROP``, ``INSERT``,
   ``UPDATE``, ``DELETE``, ``ATTACH``, ``COPY``, ``EXPORT``, ``PRAGMA``).
-- Blocks PHI / raw source columns (``*_source_value``, ``person_source_value``,
-  ``location_id``, ``provider_id``).
+- Blocks PHI / raw source columns (``*_source_value``, ``location_id``, ``provider_id``), identifying ones (street address,
+  city, ZIP, coordinates, month / day / time of birth, date of death) and free text (``note_text``, ``value_as_string``).
 - Blocks DuckDB file-reading and network table functions (``read_csv``,
   ``read_parquet``, ``read_json``, ``glob``, ``httpfs``, ``duckdb_secrets``).
   The database is also opened with external access off, so no query can reach a file or the network.
-- Accepts aggregate queries only: a query whose rows are patient rows is refused, and so are ``SELECT *`` at any depth,
+- Accepts aggregate queries only: a query whose rows are patient rows, or that has one row per person, stay or event
+  (``GROUP BY person_id``), is refused. A per-person subquery under an outer aggregate is fine. Also refused are ``SELECT *`` at any depth,
   whole-row references and functions that collect values into one cell.
 - Suppresses counts below ``min_cell_count`` (default 5), whatever the column is called.
 
-These checks stop accidental disclosure, not a determined user: grouping by ``person_id`` still lists one row per person, and
-two allowed queries can be subtracted from each other. Expose the server only to people who may see the data.
+These checks stop accidental disclosure, not a determined user: two allowed queries can be subtracted from each other, and a
+group of one person still shows as a row with a suppressed count. Expose the server only to people who may see the data.
 """
 
 from __future__ import annotations
@@ -45,19 +46,24 @@ _FORBIDDEN_FILE_FUNCTIONS = re.compile(
 
 _FORBIDDEN_PHI_COLUMNS = re.compile(
     r"\b([a-z0-9_]*_source_value|person_source_value|location_source_value|"
-    r"location_id|provider_id|provider_name|npi|dea|ssn|mrn)\b",
+    r"location_id|provider_id|provider_name|care_site_name|npi|dea|ssn|mrn|"
+    r"address_[12]|city|zip|county|latitude|longitude|birth_datetime|month_of_birth|day_of_birth|death_date|death_datetime|"
+    r"note_title|note_text|snippet|lexical_variant|value_as_string)\b",
     re.I,
 )
 
 _FORBIDDEN_FILE_FROM = re.compile(r"\b(?:FROM|JOIN)\s*['\"]", re.I)
 _FORBIDDEN_SELECT_STAR = re.compile(r"\bSELECT\s+(?:DISTINCT\s+)?\*|\.\s*\*", re.I)
-_COUNT_COL_RE = re.compile(r"(?:^|_)(?:count|n|total|patients)(?:_|$)", re.I)
 
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 _COLLECTORS = re.compile(r"list|agg$|group_concat|histogram|^(arg_)?(max|min)_by$|^arg_(max|min)|^(first|last|any_value|arbitrary)$|"
                          r"approx_top_k|json|struct_pack|^row$|^map", re.I)
+# one value per person, stay or event: may be counted, joined and filtered on, but not returned or grouped by in the result
+_ROW_IDS = re.compile(r"^(rowid|(person|subject|patient|visit_detail|measurement|observation|observation_period|note|note_nlp|specimen|"
+                      r"episode|cost|payer_plan_period|\w+_era|\w+_occurrence|\w+_exposure)_id)$", re.I)
+_ID_SAFE = {"count", "count_star", "count_if", "countif", "approx_count_distinct"}
 _COUNTERS = {"count", "count_star", "count_if", "countif", "approx_count_distinct", "sum", "sum_no_overflow"}
 
 
@@ -102,28 +108,76 @@ def _functions(x: Any, *, windows: bool = True) -> set[str]:
             if d.get("class") == "FUNCTION" or (windows and d.get("class") == "WINDOW")}
 
 
-def _returns_aggregates(node: Any, ctes: dict[str, bool]) -> bool:
-    """Whether every row of a query node is an aggregate, or comes from a subquery or CTE whose rows are."""
+def _uses(x: Any, ids: set[str]) -> bool:
+    """Whether an expression carries a row identifier, other than inside a count."""
+    if isinstance(x, list):
+        return any(_uses(v, ids) for v in x)
+    if not isinstance(x, dict):
+        return False
+    if x.get("class") == "FUNCTION" and str(x["function_name"]).lower() in _ID_SAFE:
+        return False
+    if x.get("class") == "COLUMN_REF":
+        name = str((x.get("column_names") or [""])[-1])
+        return bool(_ROW_IDS.match(name)) or name.lower() in ids
+    return any(_uses(v, ids) for v in x.values())
+
+
+def _branches(node: Any) -> list[list[Any]]:
+    """The select lists of a query node, one per branch of a UNION."""
+    if not isinstance(node, dict):
+        return []
+    if node.get("type") == "CTE_NODE":
+        return _branches(node.get("child"))
+    if node.get("type") == "SET_OPERATION_NODE":
+        return [b for p in node.get("children") or [node.get("left"), node.get("right")] for b in _branches(p)]
+    return [node.get("select_list") or []]
+
+
+def _renamed_ids(node: Any) -> set[str]:
+    """Every other name a row identifier goes by in the query: ``person_id AS p``, ``WITH a(p) AS ...``, ``(...) AS t(p)``."""
+    ids: set[str] = set()
+    while True:
+        new: set[str] = set()
+        for d in _walk(node):
+            if d.get("class") and d.get("alias") and _uses(d, ids):
+                new.add(str(d["alias"]).lower())
+            renamed = [str(v).lower() for v in d.get("aliases") or d.get("column_name_alias") or []]
+            if renamed:
+                inner = d.get("query_node") or ((d.get("query") or d.get("subquery")) or {}).get("node") or d.get("query")
+                branches = _branches(inner)
+                if not branches or any(len(b) < len(renamed) for b in branches):
+                    new |= set(renamed)  # a renamed table: which name is the identifier is not known
+                else:
+                    new |= {v for i, v in enumerate(renamed) if any(_uses(b[i], ids) for b in branches)}
+        if new <= ids:
+            return ids
+        ids |= new
+
+
+def _returns_aggregates(node: Any, ctes: dict[str, bool], ids: set[str]) -> bool:
+    """Whether every row of a query node is an aggregate over people, or comes from a subquery or CTE whose rows are."""
     if not isinstance(node, dict):
         return False
     ctes = dict(ctes)
     for entry in (node.get("cte_map") or {}).get("map") or []:
         value = entry["value"]
         inner = value.get("query_node") or (value.get("query") or {}).get("node")
-        ctes[str(entry["key"]).lower()] = _returns_aggregates(inner, ctes)
+        ctes[str(entry["key"]).lower()] = _returns_aggregates(inner, ctes, ids)
     kind = node.get("type")
     if kind == "CTE_NODE":  # some parser versions nest the WITH clause
-        ctes[str(node.get("cte_name", "")).lower()] = _returns_aggregates(node.get("query"), ctes)
-        return _returns_aggregates(node.get("child"), ctes)
+        ctes[str(node.get("cte_name", "")).lower()] = _returns_aggregates(node.get("query"), ctes, ids)
+        return _returns_aggregates(node.get("child"), ctes, ids)
     if kind == "SET_OPERATION_NODE":
-        return all(_returns_aggregates(p, ctes) for p in node.get("children") or [node.get("left"), node.get("right")])
+        return all(_returns_aggregates(p, ctes, ids) for p in node.get("children") or [node.get("left"), node.get("right")])
     if kind != "SELECT_NODE":
         return False
     selected = node.get("select_list") or []
+    if _uses(selected, ids) or _uses(node.get("group_expressions"), ids):
+        return False
     # a subquery in the select list returns its own rows, aggregated or not
     nested = [e for e in selected if any(d.get("class") == "SUBQUERY" for d in _walk(e))]
     for d in _walk(nested):
-        if d.get("class") == "SUBQUERY" and not _returns_aggregates((d.get("subquery") or {}).get("node"), ctes):
+        if d.get("class") == "SUBQUERY" and not _returns_aggregates((d.get("subquery") or {}).get("node"), ctes, ids):
             return False
     if _functions([e for e in selected if e not in nested], windows=False) & _aggregate_functions():
         return True
@@ -133,7 +187,7 @@ def _returns_aggregates(node: Any, ctes: dict[str, bool]) -> bool:
         if kind == "BASE_TABLE":
             return ctes.get(str(t.get("table_name", "")).lower(), False)
         if kind == "SUBQUERY":
-            return _returns_aggregates((t.get("subquery") or {}).get("node"), ctes)
+            return _returns_aggregates((t.get("subquery") or {}).get("node"), ctes, ids)
         if kind == "JOIN":
             return aggregated(t.get("left")) and aggregated(t.get("right"))
         return kind == "EMPTY"
@@ -144,6 +198,9 @@ def _returns_aggregates(node: Any, ctes: dict[str, bool]) -> bool:
 def _count_columns(node: dict[str, Any]) -> list[bool]:
     """For each output column, whether it holds a count (under any name, or passed up from a subquery)."""
     names = {str(d["alias"]).lower() for d in _walk(node) if d.get("alias") and d.get("class") and _functions(d) & _COUNTERS}
+    for d in _walk(node):  # WITH a(g, k) AS ... and FROM (...) AS a(g, k) rename the columns by position: treat them all as counts
+        for key in ("aliases", "column_name_alias"):
+            names |= {str(v).lower() for v in d.get(key) or []}
     while node.get("type") in ("SET_OPERATION_NODE", "CTE_NODE"):
         node = node.get("child") or node.get("left") or (node.get("children") or [{}])[0]
 
@@ -151,7 +208,7 @@ def _count_columns(node: dict[str, Any]) -> list[bool]:
         if _functions(e) & {"/", "//", "divide"}:
             return False  # a rate
         refs = {str(d["column_names"][-1]).lower() for d in _walk(e) if d.get("class") == "COLUMN_REF" and d.get("column_names")}
-        return bool(_functions(e) & _COUNTERS or refs & names)
+        return bool(_functions(e) & _COUNTERS or refs & names or any(r.split("(")[0] in _COUNTERS for r in refs))
 
     return [is_count(e) for e in node.get("select_list") or []]
 
@@ -188,8 +245,9 @@ def validate_omcp_sql(sql: str) -> str:
     collectors = sorted(f for f in _functions(node) if _COLLECTORS.search(f))
     if collectors:
         raise OmcpSecurityError(f"Functions that collect row values are forbidden in OMCP: {collectors}.")
-    if not _returns_aggregates(node, {}):
-        raise OmcpSecurityError("Only aggregate queries are allowed in OMCP: this one returns patient rows. Use COUNT, AVG, ...")
+    if not _returns_aggregates(node, {}, _renamed_ids(node)):
+        raise OmcpSecurityError("Only aggregate queries are allowed in OMCP: this one returns patient rows, or one row per person, "
+                                "stay or event. Use COUNT, AVG, ... over groups of people.")
     return cleaned
 
 
@@ -245,7 +303,8 @@ class OmcpToolkit:
                     isinstance(v, (int, float))
                     and not isinstance(v, bool)
                     and 0 < v < self.min_cell_count
-                    and (_COUNT_COL_RE.search(k) or (k in count_cols and float(v).is_integer()))
+                    and k in count_cols
+                    and float(v).is_integer()
                 ):
                     suppressed[k] = f"<{self.min_cell_count}"
                 else:

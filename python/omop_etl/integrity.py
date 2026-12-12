@@ -9,7 +9,9 @@ from omop_etl.jsonio import strict_dumps
 import math
 import os
 import re
+import subprocess
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
 import duckdb
@@ -319,6 +321,18 @@ def missingness_by_outcome(
 # 3. Provenance Stamp and Vocabulary Consistency
 # -----------------------------------------------------------------------------
 
+def _source_commit() -> Optional[str]:
+    """Commit of the checkout this package runs from, or ``None`` for an installed package. Never a guess: a commit of another
+    repository (the working directory's) or of an old release would be a wrong stamp."""
+    root = Path(__file__).resolve().parents[2]
+    if not (root / ".git").exists() or not (root / "python" / "omop_etl").is_dir():
+        return None
+    try:
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, stderr=subprocess.DEVNULL, text=True).strip() or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def provenance(
     con: Optional[duckdb.DuckDBPyConnection] = None,
     seed: Optional[int] = None,
@@ -352,40 +366,9 @@ def provenance(
         "duckdb_version": duckdb.__version__,
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "seed": seed,
-        "git_commit": "c072171c3c33098101ba7eeff99d3b466abf1da9",
+        "git_commit": _source_commit(),
         "vocabularies": {},
     }
-
-    # Inspect burned commit or git repository
-    try:
-        import omop_etl
-        burned = getattr(omop_etl, "__commit__", None)
-        if burned:
-            prov["git_commit"] = burned
-    except Exception:
-        pass
-
-    try:
-        import subprocess
-        cur = Path(__file__).resolve().parent
-        for candidate in [cur, cur.parent, cur.parent.parent]:
-            if (candidate / ".git").exists():
-                head = subprocess.check_output(
-                    ["git", "rev-parse", "HEAD"],
-                    cwd=str(candidate),
-                    stderr=subprocess.DEVNULL
-                ).decode("utf-8").strip()
-                if head:
-                    prov["git_commit"] = head
-                    break
-        else:
-            head = subprocess.check_output(
-                ["git", "rev-parse", "HEAD"], stderr=subprocess.DEVNULL
-            ).decode("utf-8").strip()
-            if head:
-                prov["git_commit"] = head
-    except Exception:
-        pass
 
     v_schema = vocab_schema or vocab_db
 

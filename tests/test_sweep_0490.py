@@ -71,6 +71,55 @@ def test_release_script_never_moves_a_tag(tmp_path):
     assert mod.tag_exists("v1.0.0", cwd=tmp_path)
 
 
+def test_release_goes_through_a_branch_and_a_pull_request(tmp_path, monkeypatch):
+    text = (ROOT / "scripts" / "release.py").read_text(encoding="utf-8")
+    assert '"push", "origin", "main"' not in text
+    spec = importlib.util.spec_from_file_location("release_script", ROOT / "scripts" / "release.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    for k in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"):
+        monkeypatch.setenv(k, "t")
+    for k in ("GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.setenv(k, "t@example.org")
+
+    repo = tmp_path / "repo"
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+    subprocess.run(["git", "init", "-q", "--bare", str(tmp_path / "origin.git")], check=True)
+    repo.mkdir()
+    git("init", "-q", "-b", "main")
+    git("remote", "add", "origin", str(tmp_path / "origin.git"))
+    (repo / "DESCRIPTION").write_text("Version: 1.0.0\n", encoding="utf-8")
+    git("add", "DESCRIPTION")
+    git("commit", "-q", "-m", "x")
+    git("push", "-q", "origin", "main")
+    main = git("rev-parse", "main")
+
+    gh, real = [], mod.run_cmd
+    monkeypatch.setattr(mod, "run_cmd", lambda cmd, **kw: gh.append(cmd) if cmd[0] == "gh" else real(cmd, **kw))
+    (repo / "DESCRIPTION").write_text("Version: 1.1.0\n", encoding="utf-8")
+    (repo / "stray.txt").write_text("x", encoding="utf-8")
+    mod.open_release_pr("1.1.0", cwd=repo)
+    assert git("ls-remote", "origin", "refs/heads/main").split()[0] == main  # main did not move
+    assert git("diff", "--name-only", "main", "release/v1.1.0") == "DESCRIPTION"
+    assert git("ls-remote", "--heads", "origin", "release/v1.1.0") and gh[0][:3] == ["gh", "pr", "create"]
+    with pytest.raises(SystemExit):
+        mod.open_release_pr("1.1.0", cwd=repo)
+
+    with pytest.raises(SystemExit):
+        mod.tag_release("1.1.0", cwd=repo)  # not merged yet
+    assert git("tag") == ""
+    git("push", "-q", "origin", "release/v1.1.0:main")  # stands in for the merge
+    mod.tag_release("1.1.0", cwd=repo)
+    assert git("tag") == "v1.1.0" and git("ls-remote", "--tags", "origin") == ""
+
+    for bad in (["--bump", "2.0.0", "--tag"], ["--tag", "--push"], ["--push", "--publish"]):
+        monkeypatch.setattr("sys.argv", ["release.py", *bad])
+        with pytest.raises(SystemExit):
+            mod.main()
+
+
 # ---- OMCP -----------------------------------------------------------------------------------------------------------
 
 @pytest.fixture()
@@ -123,7 +172,7 @@ def test_omcp_cannot_reach_a_file_even_past_the_text_checks(toolkit):
     ("WITH a AS (SELECT gender_concept_id AS g, count(*) AS k FROM person GROUP BY 1) SELECT g, k AS z FROM a ORDER BY g",
      [{"g": 1, "z": "<5"}, {"g": 2, "z": 17}]),
     ("SELECT sum(CASE WHEN gender_concept_id = 1 THEN 1 ELSE 0 END) AS f FROM person", [{"f": "<5"}]),
-    ("SELECT count(*) / 8 AS ratio, avg(person_id) AS m FROM person", [{"ratio": 2.5, "m": 9.5}]),
+    ("SELECT count(*) / 8 AS ratio, avg(gender_concept_id) AS m FROM person", [{"ratio": 2.5, "m": 1.85}]),
 ])
 def test_omcp_suppresses_small_counts_under_any_name(toolkit, sql, want):
     assert toolkit.safe_aggregate_query(sql) == want

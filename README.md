@@ -194,6 +194,7 @@ official tool for anything you publish.
   runs show and what they do not. R behaviour on production-size data is
   less field-tested than Python’s.
 
+The scope of 1.0.0 (the stable API, and what is experimental or out of scope) is listed in the status and roadmap vignette.
 See `NEWS.md` for changes and [`vignette("status_and_roadmap")`](https://jkylearmstrong.github.io/omop-duck-db/articles/status_and_roadmap.html) for
 architecture notes and the R/Python parity table.
 

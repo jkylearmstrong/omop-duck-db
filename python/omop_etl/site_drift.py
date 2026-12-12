@@ -28,7 +28,7 @@ class SiteQualityFlag:
 
     site: str
     feature: str
-    metric: str  # "missingness_outlier" | "prevalence_outlier" | "all_missing"
+    metric: str  # "missingness_outlier" | "prevalence_outlier" | "all_missing" | "not_captured" | "no_rows"
     site_value: float
     peer_median: float
     detail: str
@@ -40,6 +40,7 @@ class SiteQualityAuditReport:
 
     summary: pd.DataFrame
     flags: list[SiteQualityFlag] = field(default_factory=list)
+    small_sites: dict[str, int] = field(default_factory=dict)  # rows of the sites below min_n, which were not compared
 
     @property
     def passed(self) -> bool:
@@ -51,6 +52,7 @@ class SiteQualityAuditReport:
             "n_flags": len(self.flags),
             "flags": [vars(f) for f in self.flags],
             "summary_rows": len(self.summary),
+            "small_sites": dict(self.small_sites),
         }
 
 
@@ -61,6 +63,7 @@ def audit_site_missingness_and_prevalence(
     missing_gap_threshold: float = 0.20,
     prevalence_ratio_threshold: float = 2.0,
     unknown_tokens: Sequence[str] = ("unknown", "missing", "ni", "ot", "un", ""),
+    min_n: int = 20,
 ) -> SiteQualityAuditReport:
     """Compare per-site missingness and binary prevalence across health systems.
 
@@ -70,16 +73,15 @@ def audit_site_missingness_and_prevalence(
 
     Missingness is compared with the median of the *other* sites. Prevalence is compared with the median of all sites, or with
     the other site when there are only two (both are then flagged: two sites cannot show which one is off).
+
+    A site with fewer than ``min_n`` rows is summarised but not compared, nor used as a peer: ``small_sites`` lists it. A site
+    with no rows is flagged ``no_rows``, and a column some sites have and another lacks is flagged ``not_captured`` there.
     """
     if not site_frames:
         return SiteQualityAuditReport(summary=pd.DataFrame(), flags=[])
 
     if columns is None:
-        common: set[str] | None = None
-        for df in site_frames.values():
-            cols = set(df.columns)
-            common = cols if common is None else (common & cols)
-        target_cols = sorted(common or [])
+        target_cols = sorted(set().union(*(df.columns for df in site_frames.values())))
     else:
         target_cols = list(columns)
 
@@ -116,11 +118,24 @@ def audit_site_missingness_and_prevalence(
             )
 
     summary = pd.DataFrame(rows)
-    flags: list[SiteQualityFlag] = []
+    flags = [
+        SiteQualityFlag(site=str(site), feature="*", metric="no_rows", site_value=0.0, peer_median=float("nan"),
+                        detail=f"{site} has no rows")
+        for site, df in site_frames.items() if len(df) == 0
+    ]
+    small = {str(s): len(df) for s, df in site_frames.items() if 0 < len(df) < min_n} if len(site_frames) > 1 else {}
     if summary.empty:
-        return SiteQualityAuditReport(summary=summary, flags=flags)
+        return SiteQualityAuditReport(summary=summary, flags=flags, small_sites=small)
 
-    for feat, grp in summary.groupby("feature", sort=True):
+    for site, df in site_frames.items():
+        for col in target_cols:
+            if len(df) and col not in df.columns:
+                have = [str(s) for s, d in site_frames.items() if col in d.columns]
+                flags.append(SiteQualityFlag(site=str(site), feature=str(col), metric="not_captured", site_value=1.0,
+                                             peer_median=float("nan"),
+                                             detail=f"{site} has no column {col!r} (present at: {', '.join(have) or 'no site'})"))
+
+    for feat, grp in summary[~summary["site"].astype(str).isin(small)].groupby("feature", sort=True):
         for i, r in grp.iterrows():
             miss = float(r["missing_rate"])
             # without the site itself: with two sites its own value would halve the gap
@@ -136,7 +151,7 @@ def audit_site_missingness_and_prevalence(
                         detail=f"100% missing at {r['site']} (peer median {med_miss:.1%})",
                     )
                 )
-            elif len(site_frames) >= 2 and (miss - med_miss) >= missing_gap_threshold:
+            elif len(grp) >= 2 and (miss - med_miss) >= missing_gap_threshold:
                 flags.append(
                     SiteQualityFlag(
                         site=str(r["site"]),
@@ -173,7 +188,7 @@ def audit_site_missingness_and_prevalence(
                             )
                         )
 
-    return SiteQualityAuditReport(summary=summary, flags=flags)
+    return SiteQualityAuditReport(summary=summary, flags=flags, small_sites=small)
 
 
 @dataclass
@@ -248,6 +263,10 @@ def compute_covariate_drift(
         if columns is not None
         else sorted(set(reference_df.columns) & set(current_df.columns))
     )
+    for label, frame in (("reference", reference_df), ("current", current_df)):
+        missing = [c for c in target_cols if c not in frame.columns]
+        if missing:
+            raise ValueError(f"columns not in the {label} data: {missing}")
 
     records: list[dict[str, Any]] = []
     for col in target_cols:

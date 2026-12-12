@@ -15,7 +15,7 @@ import pandas as pd
 from sklearn.ensemble import GradientBoostingClassifier, GradientBoostingRegressor
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import brier_score_loss, roc_auc_score
-from sklearn.model_selection import KFold
+from sklearn.model_selection import StratifiedKFold
 
 
 @dataclass(frozen=True)
@@ -30,6 +30,22 @@ class AipwResult:
     treated_rate: float
 
 
+def _fold_strata(a: np.ndarray, y: np.ndarray, n_splits: int) -> np.ndarray:
+    """Treatment crossed with the outcome, so that every fold has the same share of treated rows and of events in each arm.
+
+    A numeric outcome with more than 5 values is cut at its quartiles, as ``rsample::vfold_cv(strata=)`` does. An arm with an
+    outcome group smaller than ``n_splits`` is stratified as a whole.
+    """
+    uniq = np.unique(y[~np.isnan(y)])
+    bins = (np.searchsorted(np.unique(np.nanquantile(y, [0.25, 0.5, 0.75])), y, side="left") if len(uniq) > 5
+            else np.searchsorted(uniq, y))
+    strata = np.array([f"{i}/{j}" for i, j in zip(a, bins)], dtype=object)
+    for arm in (0, 1):
+        if np.unique(strata[a == arm], return_counts=True)[1].min() < n_splits:
+            strata[a == arm] = str(arm)
+    return strata
+
+
 def estimate_ate_aipw(
     df: pd.DataFrame,
     *,
@@ -39,7 +55,18 @@ def estimate_ate_aipw(
     n_splits: int = 3,
     random_state: int = 42,
 ) -> AipwResult:
-    """Cross-fitted doubly robust AIPW estimator for binary treatment/exposure."""
+    """Cross-fitted doubly robust AIPW estimator for binary treatment/exposure (coded 0/1 or bool, no missing values).
+
+    The folds are stratified on treatment and outcome. R's ``estimate_ate_aipw()`` is the counterpart; its nuisance models and
+    random folds differ, so the two estimates agree within sampling error, not to the digit.
+    """
+    treat = pd.to_numeric(df[treatment_col], errors="coerce")
+    if set(treat.unique()) != {0, 1}:
+        raise ValueError(f"treatment {treatment_col!r} must be coded 0/1 with both values present and none missing; "
+                         f"found {list(df[treatment_col].unique()[:5])}")
+    if int(n_splits) < 2 or len(df) < int(n_splits) or treat.value_counts().min() < 2:
+        raise ValueError(f"n_splits must be at least 2 and at most the number of rows, with at least 2 rows in each arm; got "
+                         f"n_splits={n_splits}, {len(df)} rows, {int((treat == 1).sum())} treated")
     x_df = df[list(confounder_cols)].copy()
     for c in x_df.columns:
         if pd.api.types.is_numeric_dtype(x_df[c]):
@@ -48,7 +75,7 @@ def estimate_ate_aipw(
             x_df[c] = pd.Categorical(x_df[c].fillna("<NA>")).codes
 
     x = x_df.to_numpy(dtype=float)
-    a = df[treatment_col].to_numpy(dtype=int)
+    a = treat.to_numpy(dtype=int)
     y = df[outcome_col].to_numpy(dtype=float)
 
     n = len(df)
@@ -56,8 +83,8 @@ def estimate_ate_aipw(
     mu0 = np.zeros(n, dtype=float)
     mu1 = np.zeros(n, dtype=float)
 
-    kf = KFold(n_splits=int(n_splits), shuffle=True, random_state=int(random_state))
-    for tr, va in kf.split(x):
+    kf = StratifiedKFold(n_splits=int(n_splits), shuffle=True, random_state=int(random_state))
+    for tr, va in kf.split(x, _fold_strata(a, y, int(n_splits))):
         prop = LogisticRegression(max_iter=500, random_state=int(random_state))
         prop.fit(x[tr], a[tr])
         e_hat[va] = np.clip(prop.predict_proba(x[va])[:, 1], 0.02, 0.98)
@@ -106,6 +133,8 @@ def discover_error_slices(
     max_auroc_drop: float = 0.05,
 ) -> pd.DataFrame:
     """Scan categorical/binned clinical slices for degraded AUROC or O/E calibration."""
+    if not len(df) == len(y_true) == len(y_prob):
+        raise ValueError(f"df, y_true and y_prob must have the same length; got {len(df)}, {len(y_true)} and {len(y_prob)}")
     df = df.reset_index(drop=True)
     y = np.asarray(y_true, dtype=int)
     p = np.clip(np.asarray(y_prob, dtype=float), 1e-6, 1.0 - 1e-6)

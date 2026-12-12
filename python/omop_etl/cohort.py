@@ -281,7 +281,8 @@ def create_cohort(
         cohort_name: Display name.
         cohort_description: Optional detailed description.
         entry_sql: SQL selecting qualifying events. Must project `person_id` (or `subject_id`)
-                   and `start_date` (or `cohort_start_date`), and optionally `end_date`.
+                   and `start_date` (or `cohort_start_date`), and optionally `end_date`. Rows that give the same
+                   subject, start and end are stored once.
         exit_rule: Exit strategy ('fixed_days' or 'from_query').
         exit_offset_days: Offset added to start_date when exit_rule='fixed_days'.
     
@@ -356,7 +357,7 @@ def create_cohort(
             cohort_start_date,
             cohort_end_date
         )
-        SELECT 
+        SELECT DISTINCT
             {int(cohort_id)} AS cohort_definition_id,
             CAST("{subj_col}" AS BIGINT) AS subject_id,
             CAST("{start_col}" AS DATE) AS cohort_start_date,

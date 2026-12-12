@@ -20,5 +20,5 @@ Named list of provenance metadata.
 }
 \description{
 Generates a reproducible system provenance stamp capturing package version, DuckDB version,
-vocabulary release versions, seed, and git commit.
+vocabulary release versions, seed, and git commit (\code{NULL} when the package does not run from its git checkout).
 }
