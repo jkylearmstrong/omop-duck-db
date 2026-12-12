@@ -17,6 +17,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Least privilege for the workflow token (code-scanning rule actions/missing-workflow-permissions).
+permissions:
+  contents: read
+
 jobs:
   python-vs-r:
     timeout-minutes: 30
