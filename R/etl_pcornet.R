@@ -386,16 +386,16 @@ load_care_site <- function(con, source_dir, site_id = NULL, site_anon = NULL, si
 
 # Counts the DEMOGRAPHIC patients that cannot be loaded, or load with a value worth a look, and warns about them.
 .audit_person <- function(con) {
-  n <- as.integer(unlist(DBI::dbGetQuery(con, "
+  n <- as.integer(unlist(DBI::dbGetQuery(con, sprintf("
         SELECT count(*) FILTER (WHERE bd IS NULL),
-               count(*) FILTER (WHERE bd > CURRENT_DATE),
+               count(*) FILTER (WHERE bd > %s),
                count(*) FILTER (WHERE bad_sex), count(*) FILTER (WHERE bad_race), count(*) FILTER (WHERE bad_hisp)
         FROM (SELECT min(parse_omop_date(BIRTH_DATE)) AS bd,
                      bool_or(upper(SEX) NOT IN ('M', 'F', 'OT', 'UN', 'NI', '')) AS bad_sex,
                      bool_or(upper(RACE) NOT IN ('01', '02', '03', '04', '05', '06', '07', 'OT', 'UN', 'NI', '')) AS bad_race,
                      bool_or(upper(HISPANIC) NOT IN ('Y', 'N', 'R', 'OT', 'UN', 'NI', '')) AS bad_hisp
               FROM _temp_demographic WHERE PATID IS NOT NULL GROUP BY PATID)
-  ")[1, ]))
+  ", .today_sql()))[1, ]))
   notes <- character()
   if (n[[1]] > 0L) notes <- c(notes, sprintf("%d patient(s) without a usable BIRTH_DATE not loaded (person.year_of_birth is required)", n[[1]]))
   if (n[[2]] > 0L) notes <- c(notes, sprintf("%d patient(s) with a BIRTH_DATE in the future", n[[2]]))

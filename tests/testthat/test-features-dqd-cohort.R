@@ -158,6 +158,7 @@ test_that("a patient without a birth date is counted, not fatal, and run_dqd che
   con <- DBI::dbConnect(duckdb::duckdb(), dbdir = db_path)
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE), add = TRUE)
   omopduckdb:::load_mapping_macros(con)
+  DBI::dbExecute(con, "SET autoload_known_extensions = false")  # an offline site cannot download one (icu, for CURRENT_DATE)
   src <- withr::local_tempdir()
   writeLines(c("PATID,SEX,BIRTH_DATE,RACE,HISPANIC,PROVIDERID", "p1,F,1970-01-02,05,N,", "p2,M,,03,N,", "p3,M,not-a-date,03,N,",
                "p4,X,1980-01-01,99,Q,", "p5,F,2999-01-01,05,N,"), file.path(src, "demographic.csv"))

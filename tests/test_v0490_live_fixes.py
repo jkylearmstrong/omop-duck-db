@@ -35,7 +35,7 @@ def test_conformal_exact_finite_sample_rank_on_small_calibration_sets():
 
 def test_pyproject_flower_extra_includes_simulation():
     pyproject = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'flower = ["flwr[simulation]>=1.8"]' in pyproject
+    assert 'flower = ["flwr[simulation]>=1.8,<2"]' in pyproject
 
 
 def test_flower_federation_flower_backend_captures_weights_and_round_metrics(monkeypatch):
