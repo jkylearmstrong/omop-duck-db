@@ -143,6 +143,11 @@ def main(argv=None) -> int:
     p.add_argument("--subgroup-col", action="append", default=[], help="column of subgroup labels (repeatable); default sex, race, age band if present")
     p.add_argument("--criteria", help="JSON overriding the registry's DEFAULT_CRITERIA")
     p.add_argument("--n-boot", type=int, default=1000)
+    p.add_argument("--curve-boot", type=int, default=200, help="bootstrap draws for the net-benefit differences and the grouped permutation intervals")
+    p.add_argument("--nb-thresholds", type=float, nargs="*", default=[0.10, 0.15, 0.20], help="thresholds of the net-benefit difference from the champion")
+    p.add_argument("--no-attribution", dest="attribution", action="store_false",
+                   help="skip the grouped permutation importance (<name>_attribution.json); it costs one extra scoring pass per feature group")
+    p.add_argument("--no-pairwise", dest="pairwise", action="store_false", help="skip pairwise.json (paired AUROC differences between the fitted archs)")
     p.add_argument("--out-dir", required=True, help="private folder for the row-level scores and the reports")
     a = p.parse_args(argv)
 
@@ -185,15 +190,37 @@ def main(argv=None) -> int:
         print(f"prior-visit history aligned: {hist.shape[1]} visits x {hist.shape[2]} concepts; {100 * missing:.2f}% of stays without an entry "
               f"(arm C sees visits before admission: report it apart from the index-stay-only arms)")
 
-    def judge(name, sc, p_new, rep, prov, seconds):
+    from omop_etl import run_record as RR
+
+    months = pd.to_datetime(df.iloc[te]["admit_date"]).to_numpy() if "admit_date" in df.columns else None
+    nb_t = tuple(a.nb_thresholds)
+
+    def arch_inputs(arch):
+        return RR.model_inputs(extra_columns=extra_cols, tokens=(arch == "seq" or (arch == "fused" and bool(a.tokens))),
+                               history=(arch == "sard" or (arch == "fused" and bool(a.history))))
+
+    def judge(name, sc, p_new, rep, prov, seconds, *, inputs, family, tuned=False, tune_trials=0, perm=None, perm_champion=None, perm_cols=None):
         sc.to_parquet(out / f"{name}_heldout_scores.parquet")  # row-level: private
         sub = _subgroups(df, te, a.subgroup_col)
-        gate = R.check_promotion(sc["y"], sc["p_champion"], p_new, sites=sc["site_anon"] if "site_anon" in sc else None,
+        sites = sc["site_anon"] if "site_anon" in sc else None
+        gate = R.check_promotion(sc["y"], sc["p_champion"], p_new, sites=sites,
                                  subgroups=sub or None, criteria=crit, feature_frames=drift_frames)
         checks = gate["checks"]
+        y_, pc_ = sc["y"].to_numpy(), sc["p_champion"].to_numpy()
         report = {"package_version": __version__, "arch": name, "seeds": a.seeds, "epochs": a.epochs, "provenance": prov, "heldout": rep,
                   "gate_passed": gate["passed"], "gate": checks.to_dict(orient="records"), "criteria": gate["criteria"],
-                  "subgroup_columns": sorted(sub), "seconds": round(seconds, 1)}
+                  "subgroup_columns": sorted(sub), "seconds": round(seconds, 1),
+                  # 0.50.0 run record (schema 2, spec testing/deep-model-report-spec.md section 3): aggregate only
+                  **RR.record_fields(y_, p_new, pc_, gate, inputs=inputs, family=family, cutoff=a.cutoff, n_train=int(len(tr)), fit_seconds=seconds,
+                                     tuned=tuned, tune_trials=tune_trials, device=dev, months=months, sites=sites, subgroups=sub or None,
+                                     nb_thresholds=nb_t, n_boot=a.curve_boot, n_extra_features=len(extra_cols))}
+        if perm:
+            attr = {"package_version": __version__, "arch": name, "method": "grouped permutation (AUROC drop, paired bootstrap 95% interval)",
+                    "n_boot": a.curve_boot, "groups": RR.grouped_permutation_importance(y_, p_new, perm, n_boot=a.curve_boot, n_columns=perm_cols)}
+            if perm_champion:
+                attr["champion_groups"] = RR.grouped_permutation_importance(y_, pc_, perm_champion, n_boot=a.curve_boot, n_columns=perm_cols)
+            (out / f"{name}_attribution.json").write_text(json.dumps(attr, indent=1, default=str), encoding="utf-8")
+            report["attribution"] = f"{name}_attribution.json"
         (out / f"{name}_report.json").write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")
         print(f"\n== {name} vs champion (comparator) on the held-out stays ({report['seconds']} s) ==")
         print(pd.DataFrame(rep).T.to_string())
@@ -246,6 +273,7 @@ def main(argv=None) -> int:
     row_archs = ("seq", "sard", "fused")
     for arch in a.archs:
         params = dict(base_params)
+        tuned_trials = 0
         if a.tune and arch not in ("lightgbm", "catboost", "xgboost") + tuple(STUDY_ARCHS):
             from omop_etl.challenger import inner_cutoff
 
@@ -264,17 +292,21 @@ def main(argv=None) -> int:
                       f"({table[-1]['seconds']} s)", flush=True)
             best = max(range(len(table)), key=lambda j: table[j]["auroc"])
             params = {**base_params, **trials[best]}
+            tuned_trials = len(trials)
             (out / f"{arch}_tune.json").write_text(json.dumps({"tuning_cutoff": tune_date, "val_share": a.tune_val_share, "trials": table,
                                                                 "best_trial": best, "best": trials[best]}, indent=1, default=str), encoding="utf-8")
             print(f"tune {arch}: best trial {best} {trials[best] or '(command-line setting)'}; tuning slice admitted from {tune_date}, before the cutoff")
         t1 = time.time()
         res = fit_temporal_challenger(df, extra_columns=extra_cols, fit_predict=make_fp(arch, params, a.seeds), cutoff=a.cutoff, champion_bundle=a.champion_bundle, benchmark_manifest=a.benchmark,
-                                      name=arch, row_ids=(arch in row_archs))
+                                      name=arch, row_ids=(arch in row_archs), permute_groups=a.attribution)
         res["provenance"]["params"] = ({"model": study_cfg[arch][0], "configuration": study_cfg[arch][1], "selection": a.study_select}
                                        if arch in STUDY_ARCHS else
                                        {k: params[k] for k in sorted(params)} if arch not in ("lightgbm", "catboost", "xgboost") else None)
         scored[arch] = res
-        judge(arch, res["scores"], res["scores"]["p_challenger"].to_numpy(), res["report"], res["provenance"], time.time() - t1)
+        ins = arch_inputs(arch)
+        judge(arch, res["scores"], res["scores"]["p_challenger"].to_numpy(), res["report"], res["provenance"], time.time() - t1, inputs=ins,
+              family=RR.model_family(arch, ins), tuned=tuned_trials > 0, tune_trials=tuned_trials, perm=res.get("permuted"),
+              perm_champion=res.get("champion_permuted"), perm_cols=res.get("permuted_columns"))
 
     if a.external:
         from omop_etl.challenger import join_external_scores
@@ -294,18 +326,43 @@ def main(argv=None) -> int:
             rep = {name: heldout_report(sc["y"], p_ext), "champion": champ_rep}
             prov = {**prov0, "name": name, "source": "external probabilities (fitted outside this script)"}
             scored[name] = {"scores": sc, "report": rep, "provenance": prov}
-            judge(name, sc, p_ext, rep, prov, 0.0)
+            judge(name, sc, p_ext, rep, prov, 0.0, inputs=["not recorded (external probabilities)"], family="other")
     if a.blend:
         base = next(iter(scored.values()))["scores"]
-        groups = {f"blend_{arch}": [scored[arch]["scores"]["p_challenger"].to_numpy()] for arch in scored}
+        groups = {f"blend_{arch}": [arch] for arch in scored}
         if len(scored) > 1:
-            groups["blend_all"] = [scored[arch]["scores"]["p_challenger"].to_numpy() for arch in scored]
-        for name, parts in groups.items():
+            groups["blend_all"] = list(scored)
+        for name, members in groups.items():
+            parts = [scored[m]["scores"]["p_challenger"].to_numpy() for m in members]
             p_blend = blend_probabilities(base["p_champion"].to_numpy(), np.mean(parts, axis=0))
+            ins = list(dict.fromkeys(i for m in members for i in (arch_inputs(m) if m in a.archs else ["not recorded (external probabilities)"])))
+            # grouped permutation of a blend: the same permuted copies through the champion and every member (when all have them)
+            perm = None
+            pch = scored[members[0]].get("champion_permuted")
+            if pch and all(scored[m].get("permuted") for m in members):
+                perm = {g: blend_probabilities(pch[g], np.mean([scored[m]["permuted"][g] for m in members], axis=0)) for g in pch
+                        if all(g in scored[m]["permuted"] for m in members)}
             sc = base.drop(columns=["p_challenger"]).assign(p_challenger=p_blend)
             prov = {**next(iter(scored.values()))["provenance"], "name": name, "blend": "equal-weight mean of the champion and the network mean"}
             rep = {name: heldout_report(sc["y"], p_blend), "champion": next(iter(scored.values()))["report"]["champion"]}
-            judge(name, sc, p_blend, rep, prov, 0.0)
+            judge(name, sc, p_blend, rep, prov, 0.0, inputs=ins, family="blend", perm=perm, perm_cols=scored[members[0]].get("permuted_columns"))
+    if a.pairwise and len(scored) > 1:
+        from omop_etl.model_ablation import compare_model_runs
+
+        base = next(iter(scored.values()))["scores"]
+        ids = np.arange(len(base))
+        pairs = []
+        names = list(scored)
+        for i, m1 in enumerate(names):
+            for m2 in names[i + 1:]:
+                c = compare_model_runs(pd.DataFrame({"person_id": ids, "pred": scored[m1]["scores"]["p_challenger"].to_numpy(), "outcome": base["y"].to_numpy()}),
+                                       pd.DataFrame({"person_id": ids, "pred": scored[m2]["scores"]["p_challenger"].to_numpy()}),
+                                       names=(m1, m2), n_boot=a.n_boot, seed=0)
+                d = c["difference"].set_index("metric").loc["auroc"]
+                pairs.append({"a": m1, "b": m2, "metric": "auroc", "delta": round(float(d["delta"]), 5), "delta_lo": round(float(d["delta_lo"]), 5),
+                              "delta_hi": round(float(d["delta_hi"]), 5)})
+        (out / "pairwise.json").write_text(json.dumps({"package_version": __version__, "cutoff": a.cutoff, "note": "b - a on the same held-out stays",
+                                                       "pairs": pairs}, indent=1), encoding="utf-8")
     print(f"\nrow-level scores (private): {out}; total {round(time.time() - t0, 1)} s")
     return 0  # the gate result is a finding, not a failure of the run
 

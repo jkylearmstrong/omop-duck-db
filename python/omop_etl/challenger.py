@@ -134,7 +134,8 @@ def fit_temporal_challenger(df: pd.DataFrame, fit_predict: Callable[[np.ndarray,
                             champion_bundle: str | Path | None = None, benchmark_manifest: Mapping[str, Any] | str | Path | None = None,
                             label_col: str = "readmitted_30d", date_col: str = "admit_date", random_state: int = 42, calibration: str | None = "prevalence",
                             top_fraction: float = 0.10, name: str = "challenger", row_ids: bool = False,
-                            rows: Sequence[int] | np.ndarray | None = None, extra_columns: Sequence[str] = ()) -> dict[str, Any]:
+                            rows: Sequence[int] | np.ndarray | None = None, extra_columns: Sequence[str] = (),
+                            permute_groups: bool | Mapping[str, Sequence[str]] = False, permute_seed: int = 0) -> dict[str, Any]:
     """Fit ``fit_predict`` on the stays admitted before ``cutoff`` and score the rest.
 
     Preparation matches :func:`omop_etl.champion.export_study_bundle`: :func:`omop_etl.study_report.prepare_model_matrix`, the 50/50
@@ -151,6 +152,12 @@ def fit_temporal_challenger(df: pd.DataFrame, fit_predict: Callable[[np.ndarray,
     ``extra_columns`` (0.47.0): columns of ``df`` added to the study's features (for example by
     :func:`omop_etl.encounter_fields.join_encounter_fields`). The benchmark hash is checked on the matrix without them, the champion is
     scored with its own features only, and the provenance records the extra names and the full matrix's hash.
+
+    ``permute_groups`` (0.50.0, spec section 8.2): ``True`` (the groups of :func:`omop_etl.run_record.feature_groups`) or
+    ``{group: [column names]}``. The held-out matrix is scored once more per group with that group's columns permuted jointly (one fit,
+    the extra rows only scored); the champion is scored on the same permuted copies of its own columns. The result then also has
+    ``"permuted": {group: p_challenger}``, ``"champion_permuted": {group: p_champion}`` (row-level, private: never written) and
+    ``"permuted_columns": {group: number of columns}``.
 
     Returns ``{"scores": row-level DataFrame (ids, site, y, p_challenger[, p_champion]) -- private, "report": {name: heldout_report},
     "provenance": {...aggregate...}}``."""
@@ -183,9 +190,24 @@ def fit_temporal_challenger(df: pd.DataFrame, fit_predict: Callable[[np.ndarray,
     ids = [c for c in ("person_id", "visit_occurrence_id", "site_anon") if c in df.columns]
     scores = df.iloc[te][ids].reset_index(drop=True).assign(y=yte)
     report: dict[str, Any] = {}
+    groups: dict[str, list[int]] = {}
+    if permute_groups:
+        from omop_etl.run_record import feature_groups, permute_matrix
+
+        cols = list(X.columns)
+        groups = (feature_groups(cols, extra) if permute_groups is True else
+                  {str(g): [cols.index(c) for c in names if c in cols] for g, names in dict(permute_groups).items()})
+        groups = {g: v for g, v in groups.items() if v}
+    perm_mats = {g: permute_matrix(Ate, v, permute_seed + k) for k, (g, v) in enumerate(groups.items())} if groups else {}
+    permuted: dict[str, np.ndarray] = {}
     if fit_predict is not None:
-        raw = np.asarray(fit_predict(Atr[keep], ytr[keep], Ate), dtype="float64")
-        p_new = prevalence_shift(raw, rate, rate_bal) if calibration == "prevalence" else raw
+        stacked = np.vstack([Ate, *perm_mats.values()]) if perm_mats else Ate
+        raw_all = np.asarray(fit_predict(Atr[keep], ytr[keep], stacked), dtype="float64")
+        raw = raw_all[: len(Ate)]
+        shift = (lambda r: prevalence_shift(r, rate, rate_bal)) if calibration == "prevalence" else (lambda r: r)
+        p_new = shift(raw)
+        for k, g in enumerate(perm_mats):
+            permuted[g] = shift(raw_all[(k + 1) * len(Ate):(k + 2) * len(Ate)])
         scores["p_challenger"] = p_new
         report[name] = heldout_report(yte, p_new, top_fraction=top_fraction)
     prov: dict[str, Any] = {"name": name, "cutoff": cutoff, "feature_spec_sha256": sha, "n_features": int(X.shape[1]), "train_rate": round(rate, 6),
@@ -198,10 +220,24 @@ def fit_temporal_challenger(df: pd.DataFrame, fit_predict: Callable[[np.ndarray,
         names = [f["name"] for f in bundle.feature_spec["features"]]
         if names != [c for c in X.columns if c not in set(extra)]:
             raise ChallengerError("the champion bundle's features are not the modelling matrix's (names or order).")
-        filled = X.iloc[te].fillna({f["name"]: f["impute"] for f in bundle.feature_spec["features"]})
+        fill = {f["name"]: f["impute"] for f in bundle.feature_spec["features"]}
+        filled = X.iloc[te].fillna(fill)
         scores["p_champion"] = bundle.predict_proba(filled[bundle.feature_names].to_numpy("float64"))
         report["champion"] = heldout_report(yte, scores["p_champion"].to_numpy(), top_fraction=top_fraction)
-    return {"scores": scores, "report": report, "provenance": prov}
+        champ_perm = {}
+        for g, M in perm_mats.items():
+            mine = [c for c in bundle.feature_names if X.columns.get_loc(c) in set(groups[g])]
+            if not mine:  # a group of extra inputs only: the champion does not see it
+                champ_perm[g] = scores["p_champion"].to_numpy()
+                continue
+            pf = pd.DataFrame(M[:, : X.shape[1]], columns=X.columns).fillna(fill)
+            champ_perm[g] = bundle.predict_proba(pf[bundle.feature_names].to_numpy("float64"))
+    out = {"scores": scores, "report": report, "provenance": prov}
+    if perm_mats:
+        out.update({"permuted": permuted, "permuted_columns": {g: len(v) for g, v in groups.items()}})
+        if champion_bundle is not None:
+            out["champion_permuted"] = champ_perm
+    return out
 
 
 def inner_cutoff(df: pd.DataFrame, cutoff: str, *, val_share: float = 0.15, date_col: str = "admit_date") -> tuple[np.ndarray, str]:
