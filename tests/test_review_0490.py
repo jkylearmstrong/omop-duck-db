@@ -155,10 +155,10 @@ def test_omcp_caps_the_rows_and_says_so(tmp_path, monkeypatch):
     fake.FastMCP = FastMCP
     monkeypatch.setitem(sys.modules, "mcp.server.fastmcp", fake)
     omcp_server.build_fastmcp_server(path)
-    out = tools["safe_aggregate_query"](sql)
+    out = tools["read_only_query"](sql)
     assert len(out["rows"]) == 200 and "first 200 rows" in out["notes"][0]
-    assert "individual-level" in tools["safe_aggregate_query"].__doc__
-    assert tools["safe_aggregate_query"]("SELECT count(*) AS n FROM person") == {"rows": [{"n": 1005}], "notes": []}
+    assert "individual-level" in tools["read_only_query"].__doc__
+    assert tools["read_only_query"]("SELECT count(*) AS n FROM person") == {"rows": [{"n": 1005}], "notes": []}
 
 
 @pytest.mark.parametrize("sql", [

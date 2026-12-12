@@ -1,6 +1,7 @@
 # Runs OHDSI cohort definitions through the official engine (CirceR + SqlRender, plain DuckDB connection) and through the package's
 # native Circe compiler on people drawn from existing OMOP DuckDB files, and compares people, entry dates and end dates.
 # scripts/ohdsi_parity_phenotypelibrary.R does the same on synthetic events; this one uses a real CDM.
+# scripts/ohdsi_parity_circe_synthetic.R runs it on made-up people, for CI.
 #
 # The CDM files are opened read-only and the sampled people are held in memory only. The output has no site names, ids or counts of
 # people: only how many definitions agree.
@@ -9,7 +10,7 @@
 # https://github.com/OHDSI/PhenotypeLibrary).
 #   Rscript scripts/ohdsi_parity_circe_on_cdm.R definitions_dir vocabulary.duckdb people_per_file cdm1.duckdb [cdm2.duckdb ...]
 # Exit status 1 when a definition differs. PARITY_OUT=file.csv saves one row per definition (agree or not, any people or not).
-args <- commandArgs(TRUE)
+args <- if (exists("parity_args")) parity_args else commandArgs(TRUE)  # set by scripts/ohdsi_parity_circe_synthetic.R
 if (length(args) < 4L) stop("give: definitions_dir vocabulary.duckdb people_per_file cdm.duckdb ...")
 if (!"omopduckdb" %in% loadedNamespaces()) suppressMessages(library(omopduckdb))
 slash <- function(p) normalizePath(p, winslash = "/", mustWork = TRUE)

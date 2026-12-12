@@ -7,10 +7,13 @@ or local Lakehouses stored in Delta Lake or Apache Iceberg format.
 from __future__ import annotations
 
 import os
+import warnings
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 import duckdb
 import pandas as pd
+
+from omop_etl.data_gaps import DataGapWarning
 
 DEFAULT_LAKEHOUSE_TABLES = [
     "person",
@@ -52,15 +55,22 @@ def _configure_s3(con: duckdb.DuckDBPyConnection, s3_options: Mapping[str, Any])
 
     for opt_key, opt_val in s3_options.items():
         var_name = mapping.get(opt_key.lower())
-        if var_name:
-            if isinstance(opt_val, bool):
-                val_str = "true" if opt_val else "false"
-            else:
-                val_str = f"'{opt_val}'"
-            try:
-                con.execute(f"SET {var_name} = {val_str};")
-            except Exception:
-                pass
+        if var_name is None:
+            raise ValueError(f"Unknown S3 option {opt_key!r}; known: {', '.join(k for k in mapping if not k.startswith('s3_'))}")
+        val_str = str(opt_val).lower() if isinstance(opt_val, bool) else "'" + str(opt_val).replace("'", "''") + "'"
+        try:
+            con.execute(f"SET {var_name} = {val_str};")
+        except duckdb.Error:
+            # the DuckDB message can repeat the value, which may be a secret
+            raise ValueError(f"DuckDB did not accept the S3 option {opt_key!r}") from None
+
+
+def _load_extension(con: duckdb.DuckDBPyConnection, name: str) -> None:
+    """Loads a DuckDB extension, installing it when possible. Offline, one installed beforehand is enough."""
+    try:
+        con.execute(f"INSTALL {name}; LOAD {name};")
+    except duckdb.Error:
+        con.execute(f"LOAD {name};")
 
 
 def omop_connect_lakehouse(
@@ -86,102 +96,80 @@ def omop_connect_lakehouse(
 
     Returns:
         duckdb.DuckDBPyConnection: Active connection with registered lakehouse views.
+
+    A table named in ``tables`` that has no data is an error; of the default tables, the absent ones are named in one
+    :class:`~omop_etl.data_gaps.DataGapWarning`. A Delta or Iceberg table is read only through its DuckDB extension and never as plain
+    parquet files, which would bring back deleted rows.
     """
     con = output_con if output_con is not None else duckdb.connect(":memory:")
+    try:
+        _register_lakehouse_views(con, lake_uri, format.lower().strip(), s3_options, tables, create_bare_aliases)
+    except Exception:
+        if output_con is None:
+            con.close()
+        raise
+    return con
+
+
+def _register_lakehouse_views(
+    con: duckdb.DuckDBPyConnection, lake_uri: str | Path, fmt: str, s3_options: Mapping[str, Any] | None,
+    tables: Sequence[str] | None, create_bare_aliases: bool,
+) -> None:
+    markers = {"delta": "_delta_log", "iceberg": "metadata", "parquet": None}
+    if fmt not in markers:
+        raise ValueError(f"format must be 'delta', 'iceberg' or 'parquet', got {fmt!r}")
+    marker = markers[fmt]
     uri_str = str(lake_uri).rstrip("/\\").replace("\\", "/")
-    fmt = format.lower().strip()
     target_tables = list(tables) if tables is not None else DEFAULT_LAKEHOUSE_TABLES
+    is_remote = uri_str.startswith(("s3://", "s3a://", "http://", "https://", "azure://", "abfs://", "gcs://"))
 
-    # Try loading httpfs extension for remote URI access
-    if uri_str.startswith(("s3://", "s3a://", "http://", "https://", "azure://", "abfs://", "gcs://")):
-        try:
-            con.execute("INSTALL httpfs; LOAD httpfs;")
-        except Exception:
-            pass
-
+    if is_remote:
+        _load_extension(con, "httpfs")
     if s3_options:
         _configure_s3(con, s3_options)
 
     # Load the delta / iceberg extension only for tables that are one (a `_delta_log` or `metadata` directory, or a remote URI that
     # cannot be inspected). A plain parquet directory never needs it, and a failed INSTALL / LOAD crashes the R binding of DuckDB
     # (intermittent segfault, reproduced on Windows), so both bindings behave the same way.
-    delta_available = False
-    iceberg_available = False
-    is_remote = uri_str.startswith(("s3://", "s3a://", "http://", "https://", "azure://", "abfs://", "gcs://"))
-    marker = {"delta": "_delta_log", "iceberg": "metadata"}.get(fmt)
-
     def is_lake_table(tbl: str) -> bool:
-        return is_remote or (marker is not None and (Path(uri_str) / tbl / marker).is_dir())
+        return marker is not None and (is_remote or (Path(uri_str) / tbl / marker).is_dir())
 
-    needs_extension = marker is not None and any(is_lake_table(t) for t in target_tables)
-
-    if fmt == "delta" and needs_extension:
+    if any(is_lake_table(t) for t in target_tables):
         try:
-            con.execute("INSTALL delta; LOAD delta;")
-            delta_available = True
-        except Exception:
-            try:
-                con.execute("LOAD delta;")
-                delta_available = True
-            except Exception:
-                delta_available = False
-    elif fmt == "iceberg" and needs_extension:
-        try:
-            con.execute("INSTALL iceberg; LOAD iceberg;")
-            iceberg_available = True
-        except Exception:
-            try:
-                con.execute("LOAD iceberg;")
-                iceberg_available = True
-            except Exception:
-                iceberg_available = False
+            _load_extension(con, fmt)
+        except duckdb.Error as exc:
+            # reading the parquet files instead would also return the rows and files the table has since deleted or replaced
+            raise RuntimeError(f"The DuckDB {fmt!r} extension could not be loaded, so the {fmt} tables in {uri_str} cannot be read. "
+                               f"Run INSTALL {fmt} once on a connection with internet access.") from exc
 
-    is_local = not uri_str.startswith(("s3://", "s3a://", "http://", "https://", "azure://", "abfs://", "gcs://"))
-
+    missing: list[str] = []
+    failure: Exception | None = None
     for tbl in target_tables:
-        table_path = f"{uri_str}/{tbl}"
-        if is_local:
-            local_path = Path(table_path)
-            if not local_path.exists():
-                continue
-
-        scan_expr = None
-        if fmt == "delta" and delta_available and is_lake_table(tbl):
-            scan_expr = f"delta_scan('{table_path}')"
-        elif fmt == "iceberg" and iceberg_available and is_lake_table(tbl):
-            # Check for metadata folder or scan directly
-            scan_expr = f"iceberg_scan('{table_path}')"
+        if is_lake_table(tbl):
+            scan_expr = f"{fmt}_scan('{uri_str}/{tbl}')"
+        elif is_remote or next(Path(uri_str, tbl).glob("**/*.parquet"), None) is not None:
+            scan_expr = f"read_parquet('{uri_str}/{tbl}/**/*.parquet')"
+        elif Path(uri_str, f"{tbl}.parquet").is_file():
+            scan_expr = f"read_parquet('{uri_str}/{tbl}.parquet')"
         else:
-            # Fallback to parquet reading
-            if is_local:
-                parquet_files = list(Path(table_path).glob("**/*.parquet"))
-                if parquet_files:
-                    scan_expr = f"read_parquet('{table_path}/**/*.parquet')"
-            else:
-                scan_expr = f"read_parquet('{table_path}/**/*.parquet')"
+            missing.append(tbl)
+            continue
+        try:
+            con.execute(f"CREATE OR REPLACE VIEW v_{tbl} AS SELECT * FROM {scan_expr};")
+        except duckdb.Error as exc:
+            if tables is not None or not is_remote:
+                raise RuntimeError(f"Cannot read {fmt} table {tbl!r} in {uri_str}: {exc}") from exc
+            missing.append(tbl)  # a remote store cannot be listed, so a default table that cannot be read may just not be there
+            failure = exc
+            continue
+        if create_bare_aliases:
+            con.execute(f"CREATE OR REPLACE VIEW {tbl} AS SELECT * FROM v_{tbl};")
 
-        if scan_expr is None and is_local:
-            # Check if direct parquet file exists (e.g. {table}.parquet)
-            single_parquet = Path(f"{uri_str}/{tbl}.parquet")
-            if single_parquet.exists():
-                scan_expr = f"read_parquet('{uri_str}/{tbl}.parquet')"
-
-        if scan_expr:
-            try:
-                con.execute(f"CREATE OR REPLACE VIEW v_{tbl} AS SELECT * FROM {scan_expr};")
-                if create_bare_aliases:
-                    con.execute(f"CREATE OR REPLACE VIEW {tbl} AS SELECT * FROM v_{tbl};")
-            except Exception:
-                # If delta_scan fails (e.g. mock delta without transaction log in test), try read_parquet fallback
-                try:
-                    fallback_expr = f"read_parquet('{table_path}/**/*.parquet')"
-                    con.execute(f"CREATE OR REPLACE VIEW v_{tbl} AS SELECT * FROM {fallback_expr};")
-                    if create_bare_aliases:
-                        con.execute(f"CREATE OR REPLACE VIEW {tbl} AS SELECT * FROM v_{tbl};")
-                except Exception:
-                    pass
-
-    return con
+    if len(missing) == len(target_tables) or (missing and tables is not None):
+        raise FileNotFoundError(f"No readable data for {', '.join(missing)} in {uri_str}") from failure
+    if missing:
+        warnings.warn(f"The lakehouse {uri_str} has no readable data for {', '.join(missing)}: no view is made for them", DataGapWarning,
+                      stacklevel=3)
 
 
 def export_to_delta_lake(

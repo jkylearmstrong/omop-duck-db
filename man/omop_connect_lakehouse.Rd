@@ -30,7 +30,9 @@ a plain parquet directory is read with \code{read_parquet()} whatever \code{form
 \item{create_bare_aliases}{Logical indicating whether to create views without the \code{v_} prefix (default \code{TRUE}).}
 }
 \value{
-Active DBI connection with registered views.
+Active DBI connection with registered views. A table named in \code{tables} that has no data is an error; of the default tables, the
+absent ones are named in one warning. A Delta or Iceberg table is read only through its DuckDB extension and never as plain parquet
+files, which would bring back deleted rows.
 }
 \description{
 Connects to a Delta Lake or Apache Iceberg OMOP repository and dynamically

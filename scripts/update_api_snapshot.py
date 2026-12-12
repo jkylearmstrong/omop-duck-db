@@ -4,7 +4,7 @@
     python scripts/update_api_snapshot.py --check  # exit 1 if either snapshot is out of date (what the tests check)
 
 The R snapshot is ``tests/testthat/api/NAMESPACE-exports.txt`` (every ``export()`` of ``NAMESPACE``); the Python one is
-``tests/api/omop_etl-all.txt`` (``omop_etl.__all__``). Run it only for a deliberate API change, and say in NEWS.md what was
+``tests/api/omop_etl-all.txt`` (``omop_etl.__all__``). ``tests/api/experimental.txt`` lists the exports outside the stable API. Run it only for a deliberate API change, and say in NEWS.md what was
 added or removed: a removed name breaks code at other sites.
 
 It also rewrites the export counts in the R/Python parity paragraph of ``vignettes/status_and_roadmap.Rmd`` (the text between
@@ -21,6 +21,12 @@ ROOT = Path(__file__).resolve().parents[1]
 R_SNAPSHOT = ROOT / "tests" / "testthat" / "api" / "NAMESPACE-exports.txt"
 PY_SNAPSHOT = ROOT / "tests" / "api" / "omop_etl-all.txt"
 PARITY_DOC = ROOT / "vignettes" / "status_and_roadmap.Rmd"
+EXPERIMENTAL = ROOT / "tests" / "api" / "experimental.txt"
+#: Exports defined here are outside the stable API: deep models and the study pipeline. Modules that are not exported at the top level
+#: (blend_bundle, champion, challenger, registry, encounter_fields) are experimental too.
+EXPERIMENTAL_MODULES = ("deep_dataset", "deep_models", "study_run", "study_report", "study_relabel", "manuscript", "manuscript_document",
+                        "manuscript_report", "manuscript_tables")
+EXPERIMENTAL_CONSTANTS = ("PROTOCOL_COHORT_PARAMS", "STUDY_DECISIONS", "STUDY_PRESETS")  # of study_run; a constant has no __module__
 COUNTS_RE = re.compile(r"(<!-- api-counts[^>]*-->)(.*?)(<!-- /api-counts -->)", flags=re.S)
 HEADER = ("# API snapshot for the {what} (one name per line, sorted). The API-freeze test fails when {src} adds or drops a name\n"
           "# that this file does not. Update it with `python scripts/update_api_snapshot.py` only for a deliberate API change,\n"
@@ -37,6 +43,15 @@ def py_exports() -> list[str]:
     import omop_etl
 
     return sorted(set(omop_etl.__all__))
+
+
+def experimental_exports() -> list[str]:
+    """Names of ``omop_etl.__all__`` that are not part of the stable API. An R export with the same name is experimental too."""
+    names = py_exports()
+    import omop_etl
+
+    modules = {f"omop_etl.{m}" for m in EXPERIMENTAL_MODULES}
+    return [n for n in names if n in EXPERIMENTAL_CONSTANTS or getattr(getattr(omop_etl, n), "__module__", None) in modules]
 
 
 def read_snapshot(path: Path) -> list[str]:
@@ -66,6 +81,8 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     targets = [(R_SNAPSHOT, r_exports(), "R package exports", "NAMESPACE"),
                (PY_SNAPSHOT, py_exports(), "Python package omop_etl", "omop_etl.__all__")]
+    experimental = experimental_exports()
+    targets.append((EXPERIMENTAL, experimental, "exports outside the stable API (R and Python)", "EXPERIMENTAL_MODULES in scripts/update_api_snapshot.py"))
     stale = False
     for path, names, what, src in targets:
         old = read_snapshot(path) if path.exists() else []

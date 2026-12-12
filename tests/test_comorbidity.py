@@ -845,14 +845,21 @@ def test_charlson_hierarchy_flags_each_category_from_the_vocabulary_alone():
 
 def test_compare_charlson_definitions_counts_each_side():
     con, roots = _hierarchy_db()
-    out = cm.compare_charlson_definitions(con).set_index("category")
+    out = cm.compare_charlson_definitions(con, min_cell=1).set_index("category")
     assert list(out.index) == CCI_ORDER + ["charlson_index"]
     n = len(roots) + 3
     assert out.loc["chf"].tolist() == [2, 2, 1, 1, 1, (n - 2) / n]        # 900 by its code only, its own probe by concept only, 902 both
     assert out.loc["mets"].tolist() == [0, 3, 0, 0, 3, (n - 3) / n]
     assert out.loc["charlson_index"].tolist() == [2, n - 1, 1, 1, n - 2, 1 / n]
-    curated = cm.compare_charlson_definitions(con, source_and_standard=True).set_index("category")
+    curated = cm.compare_charlson_definitions(con, source_and_standard=True, min_cell=1).set_index("category")
     assert curated.loc["chf", "n_both"] == 2                              # 316139 is an ancestor in the curated table too
+    # small counts are hidden by default, and with them every number that would give them back
+    hidden = cm.compare_charlson_definitions(con).set_index("category")
+    assert hidden.loc["chf"].isna().all()
+    assert hidden.loc["charlson_index", "n_hierarchy"] == n - 1 and hidden.loc["charlson_index"].isna().sum() == 5
+    assert cm.compare_charlson_definitions(con, min_cell=3).set_index("category").loc["mets"].tolist() == [0, 3, 0, 0, 3, (n - 3) / n]
+    with pytest.raises(ValueError, match="min_cell"):
+        cm.compare_charlson_definitions(con, min_cell=0)
 
 
 def test_charlson_hierarchy_needs_a_vocabulary_and_valid_arguments():

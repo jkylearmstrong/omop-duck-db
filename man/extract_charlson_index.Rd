@@ -64,9 +64,10 @@ discharge-anchored window (the legacy study's 730 days up to discharge, index st
 \item{code_table}{How the 17 categories are defined. \code{"quan"} (default) is the Quan et al. (2005) ICD code list plus a curated
 set of SNOMED ancestors (\code{charlson_codes.csv}). \code{"hierarchy"} (\code{charlson_codes_hierarchy.csv}) has no code lists: each
 category is one or a few vocabulary concepts and everything below them in \code{concept_ancestor}, the definition of OHDSI
-FeatureExtraction's Charlson index ("Romano adaptation") with the current concept for metastasis added. It matches
+FeatureExtraction's Charlson index ("Romano adaptation") with the current concept for metastasis added. It reads
 \code{condition_concept_id} only, so unmapped records (concept 0) do not count, and it is an error without a vocabulary.
-\code{\link[=compare_charlson_definitions]{compare_charlson_definitions()}} shows how the two differ on your data. Same as Python \code{code_table}.}
+The two are different definitions and do not give the same index, so name the one you used and do not mix them in one model or
+table. \code{\link[=compare_charlson_definitions]{compare_charlson_definitions()}} shows how they differ on your data. Same as Python \code{code_table}.}
 }
 \value{
 A \code{data.frame} with the columns, in order: \code{person_col}, \code{index_date_col}, the 17 \verb{cci_<category>} flags

@@ -7,6 +7,7 @@ in DuckDB to identify missing descendants, co-occurring clinical siblings, and u
 from __future__ import annotations
 
 import re
+import warnings
 from typing import Any, Sequence
 
 import duckdb
@@ -115,8 +116,8 @@ def optimize_concept_set(
                         "suggestion_type": "sibling_hierarchy",
                         "rationale": str(r["rationale"]),
                     })
-        except Exception:
-            pass
+        except duckdb.Error as exc:
+            warnings.warn(f"A concept suggestion query failed, so its suggestions are missing: {exc}", stacklevel=2)
 
     # 2. Clinical Co-Occurrence in Patients
     cooc_queries = []
@@ -174,8 +175,8 @@ def optimize_concept_set(
                         "suggestion_type": "clinical_cooccurrence",
                         "rationale": f"High clinical co-occurrence (N = {int(r['cooc_count']):,}) in target cohort",
                     })
-        except Exception:
-            pass
+        except duckdb.Error as exc:
+            warnings.warn(f"A concept suggestion query failed, so its suggestions are missing: {exc}", stacklevel=2)
 
     # 3. High-Frequency Unmapped Source Codes (Usagi Auto-Suggester)
     if has_cond:
@@ -209,8 +210,8 @@ def optimize_concept_set(
                     "suggestion_type": "unmapped_source_code",
                     "rationale": str(r["rationale"]),
                 })
-        except Exception:
-            pass
+        except duckdb.Error as exc:
+            warnings.warn(f"A concept suggestion query failed, so its suggestions are missing: {exc}", stacklevel=2)
 
     # 4. Lexical Search on Target Concept Names
     if has_concept:
@@ -252,8 +253,8 @@ def optimize_concept_set(
                                 "suggestion_type": "lexical_synonym",
                                 "rationale": str(r["rationale"]),
                             })
-                except Exception:
-                    pass
+                except duckdb.Error as exc:
+                    warnings.warn(f"A concept suggestion query failed, so its suggestions are missing: {exc}", stacklevel=2)
 
     if not suggestions:
         return pd.DataFrame(

@@ -140,9 +140,10 @@ extract_elixhauser_comorbidities <- function(con,
 #' @param code_table How the 17 categories are defined. `"quan"` (default) is the Quan et al. (2005) ICD code list plus a curated
 #'   set of SNOMED ancestors (`charlson_codes.csv`). `"hierarchy"` (`charlson_codes_hierarchy.csv`) has no code lists: each
 #'   category is one or a few vocabulary concepts and everything below them in `concept_ancestor`, the definition of OHDSI
-#'   FeatureExtraction's Charlson index ("Romano adaptation") with the current concept for metastasis added. It matches
+#'   FeatureExtraction's Charlson index ("Romano adaptation") with the current concept for metastasis added. It reads
 #'   `condition_concept_id` only, so unmapped records (concept 0) do not count, and it is an error without a vocabulary.
-#'   [compare_charlson_definitions()] shows how the two differ on your data. Same as Python `code_table`.
+#'   The two are different definitions and do not give the same index, so name the one you used and do not mix them in one model or
+#'   table. [compare_charlson_definitions()] shows how they differ on your data. Same as Python `code_table`.
 #' @return A `data.frame` with the columns, in order: `person_col`, `index_date_col`, the 17 `cci_<category>` flags
 #'   (integer 0/1: mi, chf, pvd, cevd, dementia, copd, rheum, pud, mild_liver, dm_uncomp, dm_comp, plegia, renal,
 #'   malignancy, mod_severe_liver, mets, hiv), `charlson_index` (integer weighted sum) and `cci_total_conditions`
@@ -191,11 +192,14 @@ extract_charlson_index <- function(con,
 #' `omop_etl.compare_charlson_definitions()`.
 #'
 #' @inheritParams extract_charlson_index
+#' @param min_cell Smallest count shown (default 11). A total of 1 to `min_cell - 1` is `NA`. When `n_both`, `n_code_list_only` or
+#'   `n_hierarchy_only` is that small, all three and `agreement` are `NA`, because the others would give it back. `1` shows every count.
 #' @param source_and_standard For the `"quan"` side only: `FALSE` (default) compares with the plain ICD code lists, `TRUE` adds
 #'   its curated SNOMED ancestors.
 #' @return A `data.frame` with one row per category (raw flags), then one for `charlson_index` (rows with an index above 0):
 #'   `category`, `n_code_list`, `n_hierarchy`, `n_both`, `n_code_list_only`, `n_hierarchy_only` and `agreement`, the share of
-#'   cohort rows with the same value under both (for `charlson_index`, the same index). Small counts are not suppressed.
+#'   cohort rows with the same value under both (for `charlson_index`, the same index). `NA` marks
+#'   what `min_cell` hides.
 #' @export
 compare_charlson_definitions <- function(con,
                                          cohort_table = "cohort",
@@ -205,7 +209,9 @@ compare_charlson_definitions <- function(con,
                                          lookback_days = 365,
                                          source_and_standard = FALSE,
                                          exclude_index_diagnoses = TRUE,
-                                         end_inclusive = FALSE) {
+                                         end_inclusive = FALSE,
+                                         min_cell = 11L) {
+  if (!is.numeric(min_cell) || length(min_cell) != 1L || is.na(min_cell) || min_cell < 1) stop("min_cell must be a number of at least 1", call. = FALSE)
   run <- function(...) {
     extract_charlson_index(con, cohort_table = cohort_table, cohort_id = cohort_id, person_col = person_col,
                            index_date_col = index_date_col, lookback_days = lookback_days,
@@ -216,9 +222,15 @@ compare_charlson_definitions <- function(con,
   cols <- c(setdiff(grep("^cci_", names(old), value = TRUE), .comorb_charlson$total_col), .comorb_charlson$score_col)
   rows <- lapply(cols, function(col) {
     a <- old[[col]]; b <- new[[col]]  # both are ordered by person and index date
-    data.frame(category = sub("^cci_", "", col), n_code_list = sum(a > 0), n_hierarchy = sum(b > 0), n_both = sum(a > 0 & b > 0),
-               n_code_list_only = sum(a > 0 & b == 0), n_hierarchy_only = sum(a == 0 & b > 0),
-               agreement = if (length(a)) mean(a == b) else NA_real_)
+    out <- data.frame(category = sub("^cci_", "", col), n_code_list = sum(a > 0), n_hierarchy = sum(b > 0), n_both = sum(a > 0 & b > 0),
+                      n_code_list_only = sum(a > 0 & b == 0), n_hierarchy_only = sum(a == 0 & b > 0),
+                      agreement = if (length(a)) mean(a == b) else NA_real_)
+    small <- function(n) n > 0 & n < min_cell
+    parts <- c("n_both", "n_code_list_only", "n_hierarchy_only")
+    if (any(small(unlist(out[parts])))) out[c(parts, "agreement")] <- NA
+    if (small(sum(a != b))) out$agreement <- NA
+    for (k in c("n_code_list", "n_hierarchy")) if (small(out[[k]])) out[[k]] <- NA
+    out
   })
   do.call(rbind, rows)
 }

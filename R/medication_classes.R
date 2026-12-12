@@ -1089,7 +1089,10 @@ export_medication_crosswalk <- function(con, medication_specs, output_path = NUL
         AND cr.concept_id_2 IN (%s)
         AND c_old.concept_id NOT IN (%s)
     ", rel, concept, anc, desc_ids, desc_ids)
-    ret_df <- tryCatch(DBI::dbGetQuery(con, ret_sql), error = function(e) data.frame())
+    ret_df <- tryCatch(DBI::dbGetQuery(con, ret_sql), error = function(e) {
+      warning("Retired codes were not added to the medication crosswalk: ", conditionMessage(e), call. = FALSE)
+      data.frame()
+    })
     if (nrow(ret_df) > 0) {
       all_dfs[[length(all_dfs) + 1L]] <- ret_df
     }

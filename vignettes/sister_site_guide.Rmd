@@ -8,6 +8,8 @@ vignette: >
 ---
 
 ```{r setup, include = FALSE}
+# Not run when the page is built: the code needs a site's raw files. tests/test_sister_site_guide.py runs the Python of sections 2b to 5 as
+# written, on synthetic sites, in every CI run.
 knitr::opts_chunk$set(eval = FALSE, collapse = TRUE, comment = "#>")
 ```
 

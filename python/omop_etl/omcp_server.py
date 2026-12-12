@@ -1,7 +1,7 @@
-"""Hardened, privacy-preserving OMOP Model Context Protocol (OMCP) server.
+"""Read-only OMOP Model Context Protocol (OMCP) server.
 
-Provides read-only, aggregate-safe DuckDB tools for LLM/agent exploration of
-OMOP CDM v5.4 databases:
+Lets an LLM or agent explore an OMOP CDM v5.4 DuckDB database. It lowers the risk of a leak; it does not make results
+anonymous and does not check that they are aggregates:
 - Rejects non-SELECT / DDL / DML statements (``CREATE``, ``DROP``, ``INSERT``,
   ``UPDATE``, ``DELETE``, ``ATTACH``, ``COPY``, ``EXPORT``, ``PRAGMA``).
 - Blocks PHI / raw source columns (``*_source_value``, ``location_id``, ``provider_id``), identifying ones (street address,
@@ -15,8 +15,13 @@ OMOP CDM v5.4 databases:
 - Suppresses counts below ``min_cell_count`` (default 5; 1 turns this off), whatever the column is called.
 
 Results with one row per person, stay or event (``GROUP BY person_id``) are allowed. Such rows are individual-level data even
-without names: whatever a query returns goes to the model that asked, so expose the server only to people and models that may
-see the data, and do not publish those rows.
+without names. Governance is the site's job, not this server's:
+
+- Whatever a query returns goes to the model that asked and to its provider. Connect only a model that your data use agreement and
+  IRB or privacy office allow to see individual-level data, for people who may see it themselves.
+- Do not publish or pass on those rows. What leaves the site goes through the package's suppressed tables (minimum cell 11), not
+  through this tool, whose own minimum is 5 and looks at one query at a time: two queries can be subtracted.
+- The server keeps no log. Keep the assistant's transcript if your site needs a record of what was asked.
 """
 
 from __future__ import annotations
@@ -153,7 +158,7 @@ def validate_omcp_sql(sql: str) -> str:
 
 @dataclass
 class OmcpToolkit:
-    """Privacy-preserving OMOP DuckDB query toolkit."""
+    """Read-only OMOP DuckDB query toolkit; see the module notes on what it does and does not protect."""
 
     db_path: Path
     min_cell_count: int = 5
@@ -187,7 +192,7 @@ class OmcpToolkit:
             if not _FORBIDDEN_PHI_COLUMNS.search(str(r[0]))
         ]
 
-    def safe_aggregate_query(self, sql: str, *, max_rows: int = 200) -> list[dict[str, Any]]:
+    def read_only_query(self, sql: str, *, max_rows: int = 200) -> list[dict[str, Any]]:
         """Execute a validated read-only query and suppress small integer counts.
 
         At most ``max_rows`` rows come back, never more than 1000; a warning says when rows were left out. A result may have
@@ -219,6 +224,10 @@ class OmcpToolkit:
                     suppressed[k] = v
             records.append(suppressed)
         return records
+
+    def safe_aggregate_query(self, sql: str, *, max_rows: int = 200) -> list[dict[str, Any]]:
+        """The old name of :meth:`read_only_query`. The result need not be an aggregate."""
+        return self.read_only_query(sql, max_rows=max_rows)
 
     def site_missingness_summary(self, table: str, column: str) -> dict[str, Any]:
         """Return privacy-safe missingness counts/rates for a non-PHI column."""
@@ -261,13 +270,13 @@ def build_fastmcp_server(db_path: str | Path, *, min_cell_count: int = 5) -> Any
     mcp.tool()(toolkit.list_omop_tables)
     mcp.tool()(toolkit.describe_omop_table)
 
-    def safe_aggregate_query(sql: str, max_rows: int = 200) -> dict[str, Any]:
+    def read_only_query(sql: str, max_rows: int = 200) -> dict[str, Any]:
         with warnings.catch_warnings(record=True) as caught:  # the client sees the result, not Python warnings
             warnings.simplefilter("always")
-            rows = toolkit.safe_aggregate_query(sql, max_rows=max_rows)
+            rows = toolkit.read_only_query(sql, max_rows=max_rows)
         return {"rows": rows, "notes": [str(w.message) for w in caught if w.category is UserWarning]}
 
-    safe_aggregate_query.__doc__ = OmcpToolkit.safe_aggregate_query.__doc__
-    mcp.tool()(safe_aggregate_query)
+    read_only_query.__doc__ = OmcpToolkit.read_only_query.__doc__
+    mcp.tool()(read_only_query)
     mcp.tool()(toolkit.site_missingness_summary)
     return mcp
