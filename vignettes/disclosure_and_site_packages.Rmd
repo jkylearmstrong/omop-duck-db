@@ -63,7 +63,7 @@ audit_matrix_parity(legacy_df, omop_df, "person_id")$ledger
   versions and a database fingerprint; R: `run_manifest(con = con)`).
 - **Version check before pooling.** `check_pooling_compatibility({"Site A": manifest_a, "Site B": manifest_b})` (R and Python)
   refuses to pool outputs made with another package version, DuckDB line, vocabulary release or set of run `options`
-  (`export_site_summary(options=...)`), or when no site recorded one of the versions; `pool_site_packages()` and `run_study()` run it before pooling. Name a check in
+  (`export_site_summary(options=...)`), or when no site recorded one of the versions or the options; `pool_site_packages()` and `run_study()` run it before pooling. Name a check in
   `allow_mismatch=` (`--allow-data-gaps pooling_compatibility` for a study run) to pool anyway; the difference is recorded.
 - `run_bigquery_demo()` (Python and R) is the entry point of the CMS SynPUF smoke test (`vignettes/bigquery_synthetic_demo.Rmd`).
 - The Achilles-style checks (missingness, plausibility, orphaned foreign keys) are `run_dqd()`; `sanitize_measurements()` screens implausible values.
@@ -83,3 +83,15 @@ disclosure). The rules that hold today:
   and this policy in one object; publish it whole and never recompute pooled totals from the pair rows.
 - Only the duplicate and overlap helpers were audited for this. Other helpers that print group sizes beside
   suppressed cells have not been audited; treat their output the same way before publishing.
+
+## The query tool for AI assistants
+
+`omop_etl.omcp_server` lets an AI assistant query a site's database. It is read-only, blocks source values, identifying columns, free
+text and files, returns at most 1,000 rows and hides counts below 5. It does **not** make results anonymous: a query may return one row
+per person, and that is individual-level data even without names.
+
+- Whatever it returns goes to the model and its provider. Connect only a model that your data use agreement and your IRB or privacy
+  office allow to see such data, for people who may see it themselves.
+- Use the answers to explore. Publish and share only the tables above, with their own suppression. Two queries can be subtracted
+  from each other, and the tool does not notice.
+- It keeps no log of the questions asked.

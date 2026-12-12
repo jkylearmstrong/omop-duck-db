@@ -12,6 +12,10 @@ on:
       - "R/ohdsi_diagnostics.R"
       - "tests/testthat/test-cohortgenerator-integration.R"
       - "tests/testthat/test-ohdsi-diagnostics.R"
+      - "R/circe.R"
+      - "R/comorbidity.R"
+      - "scripts/ohdsi_parity_c*.R"
+      - "tests/testthat/test-ohdsi-parity-scripts.R"
       - ".github/workflows/hades-integration.yml"
 
 permissions:
@@ -100,7 +104,7 @@ jobs:
 
       - uses: r-lib/actions/setup-r-dependencies@v2
         with:
-          extra-packages: any::testthat, any::CohortGenerator, github::OHDSI/CohortDiagnostics, any::CodelistGenerator, any::CDMConnector, any::omopgenerics, any::CirceR, any::DatabaseConnector, any::SqlRender, any::duckdb
+          extra-packages: any::testthat, any::CohortGenerator, github::OHDSI/CohortDiagnostics, any::CodelistGenerator, any::CDMConnector, any::omopgenerics, any::CirceR, github::OHDSI/FeatureExtraction, any::pkgload, any::DatabaseConnector, any::SqlRender, any::duckdb
           needs: check
 
       - name: Check R duckdb is 2.x
@@ -109,3 +113,7 @@ jobs:
       - name: Run CohortDiagnostics and CodelistGenerator integration tests
         run: |
           Rscript -e 'options(testthat.progress.max_fails = 1); res <- testthat::test_file("tests/testthat/test-ohdsi-diagnostics.R", package = "omopduckdb", load_package = "source", reporter = "summary", stop_on_failure = TRUE); df <- as.data.frame(res); stopifnot(sum(df$skipped) == 0, sum(df$passed) >= 5)'
+
+      - name: Compare Circe and Charlson with CirceR and FeatureExtraction on made-up people
+        run: |
+          Rscript -e 'res <- testthat::test_file("tests/testthat/test-ohdsi-parity-scripts.R", package = "omopduckdb", load_package = "source", reporter = "summary", stop_on_failure = TRUE); df <- as.data.frame(res); df <- df[grepl("made-up", df$test), ]; stopifnot(nrow(df) == 2, sum(df$skipped) == 0, sum(df$passed) == 4)'

@@ -106,7 +106,7 @@ optimize_concept_set <- function(con,
           }
         }
       }
-    }, error = function(e) NULL)
+    }, error = function(e) warning("A concept suggestion query failed, so its suggestions are missing: ", conditionMessage(e), call. = FALSE))
   }
 
   # 2. Clinical Co-Occurrence
@@ -151,7 +151,7 @@ optimize_concept_set <- function(con,
           }
         }
       }
-    }, error = function(e) NULL)
+    }, error = function(e) warning("A concept suggestion query failed, so its suggestions are missing: ", conditionMessage(e), call. = FALSE))
   }
 
   # 3. High-Frequency Unmapped Source Codes
@@ -192,7 +192,7 @@ optimize_concept_set <- function(con,
           )
         }
       }
-    }, error = function(e) NULL)
+    }, error = function(e) warning("A concept suggestion query failed, so its suggestions are missing: ", conditionMessage(e), call. = FALSE))
   }
 
   if (length(suggestion_rows) == 0) {

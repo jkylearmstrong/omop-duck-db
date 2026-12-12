@@ -67,21 +67,24 @@ def _man(pkg="0.49.0", duck="2.0.1", vocab="v5.0 01-JAN-26", options=None):
     return {"provenance": {"package_version": pkg, "duckdb_version": duck, "vocabulary_version": vocab, "cdm_version": "5.4"}, "options": options}
 
 
+OPT = {"preset": "package"}
+
+
 def test_pooling_check_passes_alike_sites_and_names_every_difference():
-    rep = check_pooling_compatibility({"Site A": _man(), "Site B": _man(duck="2.0.3")})   # patch level only
+    rep = check_pooling_compatibility({"Site A": _man(options=OPT), "Site B": _man(duck="2.0.3", options=OPT)})   # patch level only
     assert rep["differences"] == [] and rep["sites"] == ["Site A", "Site B"]
     with pytest.raises(PoolingCompatibilityError) as e:
-        check_pooling_compatibility({"Site A": _man(), "Site B": _man(pkg="0.48.0", duck="1.5.6"), "Site C": _man(vocab=None)})
+        check_pooling_compatibility({"Site A": _man(options=OPT), "Site B": _man(pkg="0.48.0", duck="1.5.6", options=OPT), "Site C": _man(vocab=None, options=OPT)})
     msg = str(e.value)
     assert "package_version" in msg and "0.48.0: Site B" in msg
     assert "duckdb_version" in msg and "1.5: Site B" in msg
     assert "vocabulary_version" in msg and "unknown: Site C" in msg
     assert {d["check"] for d in e.value.report["differences"]} == {"package_version", "duckdb_version", "vocabulary_version"}
-    rep = check_pooling_compatibility({"Site A": _man(), "Site B": _man(pkg="0.48.0")}, allow=["package_version"])
+    rep = check_pooling_compatibility({"Site A": _man(options=OPT), "Site B": _man(pkg="0.48.0", options=OPT)}, allow=["package_version"])
     assert rep["allowed"] == ["package_version"]
-    assert check_pooling_compatibility({"Site A": _man(), "Site B": _man(vocab="x")}, allow=["all"])["allowed"] == ["vocabulary_version"]
+    assert check_pooling_compatibility({"Site A": _man(options=OPT), "Site B": _man(vocab="x", options=OPT)}, allow=["all"])["allowed"] == ["vocabulary_version"]
     with pytest.raises(ValueError, match="unknown"):
-        check_pooling_compatibility({"Site A": _man()}, allow=["typo"])
+        check_pooling_compatibility({"Site A": _man(options=OPT)}, allow=["typo"])
     assert set(POOLING_CHECKS) == {"package_version", "duckdb_version", "vocabulary_version", "cdm_version", "options"}
 
 
@@ -274,7 +277,7 @@ def test_cdm_version_is_stamped_and_compared_by_major_minor():
     assert run_provenance(con)["cdm_version"] is None
     base = {"package_version": "0.49.0", "duckdb_version": "2.0.1", "vocabulary_version": "v5.0 01-JAN-26"}
     same = check_pooling_compatibility({"Site A": {"provenance": {**base, "cdm_version": "v5.4"}},
-                                        "Site B": {"provenance": {**base, "cdm_version": "5.4.0"}}})
+                                        "Site B": {"provenance": {**base, "cdm_version": "5.4.0"}}}, checks=["cdm_version"])
     assert same["differences"] == [] and same["values"]["cdm_version"] == {"5.4": ["Site A", "Site B"]}
     with pytest.raises(PoolingCompatibilityError, match="cdm_version"):
         check_pooling_compatibility({"Site A": {"provenance": {**base, "cdm_version": "v5.4"}},
@@ -289,9 +292,11 @@ def test_top_level_and_extra_keys_are_read_and_unrecorded_checks_are_listed():
     b = {"package_version": "0.49.0", "vocabulary_version": "v5.0 01-JAN-26", "cdm_version": "v5.4"}
     with pytest.raises(PoolingCompatibilityError, match="duckdb_version was not recorded by any site -> unknown: Site A, Site B"):
         check_pooling_compatibility({"Site A": a, "Site B": b})
+    with pytest.raises(PoolingCompatibilityError, match="options was not recorded by any site"):   # options like versions
+        check_pooling_compatibility({"Site A": a, "Site B": b}, allow=["duckdb_version"])
     assert check_pooling_compatibility({"Site A": a})["differences"] == []   # one site: nothing is pooled
-    rep = check_pooling_compatibility({"Site A": a, "Site B": b}, allow=["duckdb_version"])
-    assert rep["allowed"] == ["duckdb_version"] and rep["values"]["vocabulary_version"] == {"v5.0 01-JAN-26": ["Site A", "Site B"]}
+    rep = check_pooling_compatibility({"Site A": a, "Site B": b}, allow=["duckdb_version", "options"])
+    assert rep["allowed"] == ["duckdb_version", "options"] and rep["values"]["vocabulary_version"] == {"v5.0 01-JAN-26": ["Site A", "Site B"]}
     assert rep["unrecorded"] == ["duckdb_version", "options"]
     with pytest.raises(PoolingCompatibilityError, match="vocabulary_version"):
         check_pooling_compatibility({"Site A": a, "Site B": {**b, "vocabulary_version": "v5.0 30-AUG-25"}})
@@ -301,12 +306,12 @@ def test_federated_meta_analysis_checks_manifests_before_pooling():
     from omop_etl.federation import federated_meta_analysis
 
     base = {"provenance": {"package_version": "0.49.0", "duckdb_version": "2.0.1", "vocabulary_version": "v5.0 01-JAN-26",
-                           "cdm_version": "5.4"}}
+                           "cdm_version": "5.4"}, "options": {"preset": "package"}}
     kw = dict(estimates=[0.2, 0.3], std_errors=[0.1, 0.1], sites=["Site A", "Site B"])
     assert "compatibility" not in federated_meta_analysis(**kw).data
     res = federated_meta_analysis(**kw, manifests={"Site A": base, "Site B": base})
     assert res.data["compatibility"]["differences"] == []
-    other = {"provenance": {**base["provenance"], "vocabulary_version": "v5.0 30-AUG-25"}}
+    other = {**base, "provenance": {**base["provenance"], "vocabulary_version": "v5.0 30-AUG-25"}}
     with pytest.raises(PoolingCompatibilityError, match="vocabulary_version"):
         federated_meta_analysis(**kw, manifests={"Site A": base, "Site B": other})
     res = federated_meta_analysis(**kw, manifests={"Site A": base, "Site B": other}, allow_mismatch=["vocabulary_version"])

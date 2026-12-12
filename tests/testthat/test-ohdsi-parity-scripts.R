@@ -1,13 +1,14 @@
 # Runs the OHDSI parity scripts under scripts/ as subprocesses. Each script exits non-zero on any mismatch with the official tool.
 # Optional: skipped unless OMOP_RUN_HADES_TESTS=true and the official packages (and, for CohortConstructor, Java) are installed.
 
-run_parity_script <- function(script) {
+run_parity_script <- function(script, args = NULL) {
   root <- normalizePath(file.path(testthat::test_path(), "..", ".."), winslash = "/")
   path <- file.path(root, "scripts", script)
   skip_if_not(file.exists(path), "script not available in this build")
   rscript <- file.path(R.home("bin"), if (.Platform$OS.type == "windows") "Rscript.exe" else "Rscript")
   out <- suppressWarnings(system2(rscript, c("--no-init-file", "-e",
-    shQuote(sprintf("if (nzchar(Sys.getenv('RETICULATE_PYTHON'))) invisible(reticulate::import('torch')); suppressMessages(pkgload::load_all('%s', quiet = TRUE)); source('%s')", root, path))),
+    shQuote(sprintf("if (nzchar(Sys.getenv('RETICULATE_PYTHON'))) invisible(reticulate::import('torch')); suppressMessages(pkgload::load_all('%s', quiet = TRUE)); %sSys.setenv(PARITY_ROOT = '%s'); source('%s')",
+                    root, if (is.null(args)) "" else sprintf("parity_args <- '%s'; ", args), root, path))),
     stdout = TRUE, stderr = TRUE))
   list(status = attr(out, "status") %||% 0L, output = paste(out, collapse = "\n"))
 }
@@ -39,4 +40,18 @@ test_that("DeepPatientLevelPrediction trains on as_plp_data() output", {
   res <- run_parity_script("ohdsi_parity_deepplp.R")
   expect_equal(res$status, 0L, info = res$output)
   expect_match(res$output, "All DeepPatientLevelPrediction parity checks passed")
+})
+
+test_that("the native Circe compiler gives CirceR's cohorts on made-up people", {
+  skip_unless_hades("CirceR", "SqlRender")
+  res <- run_parity_script("ohdsi_parity_circe_synthetic.R")
+  expect_equal(res$status, 0L, info = res$output)
+  expect_match(res$output, "All synthetic Circe parity checks passed")
+})
+
+test_that("the Charlson vocabulary definition gives FeatureExtraction's index on made-up descendants", {
+  skip_unless_hades("FeatureExtraction")
+  res <- run_parity_script("ohdsi_parity_charlson.R", "--synthetic")
+  expect_equal(res$status, 0L, info = res$output)
+  expect_match(res$output, "same index: 2000")
 })

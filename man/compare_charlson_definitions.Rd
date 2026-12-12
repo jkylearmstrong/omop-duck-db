@@ -13,7 +13,8 @@ compare_charlson_definitions(
   lookback_days = 365,
   source_and_standard = FALSE,
   exclude_index_diagnoses = TRUE,
-  end_inclusive = FALSE
+  end_inclusive = FALSE,
+  min_cell = 11L
 )
 }
 \arguments{
@@ -48,11 +49,15 @@ discharge-anchored window (the legacy study's 730 days up to discharge, index st
 
 \item{end_inclusive}{Logical (default \code{FALSE}): also count diagnoses dated ON the index date, window
 \verb{[index - lookback_days, index]}. Needed to match a pipeline that uses \code{condition_start_date <= discharge_date}.}
+
+\item{min_cell}{Smallest count shown (default 11). A total of 1 to \code{min_cell - 1} is \code{NA}. When \code{n_both}, \code{n_code_list_only} or
+\code{n_hierarchy_only} is that small, all three and \code{agreement} are \code{NA}, because the others would give it back. \code{1} shows every count.}
 }
 \value{
 A \code{data.frame} with one row per category (raw flags), then one for \code{charlson_index} (rows with an index above 0):
 \code{category}, \code{n_code_list}, \code{n_hierarchy}, \code{n_both}, \code{n_code_list_only}, \code{n_hierarchy_only} and \code{agreement}, the share of
-cohort rows with the same value under both (for \code{charlson_index}, the same index). Small counts are not suppressed.
+cohort rows with the same value under both (for \code{charlson_index}, the same index). \code{NA} marks
+what \code{min_cell} hides.
 }
 \description{
 Runs \code{\link[=extract_charlson_index]{extract_charlson_index()}} with \code{code_table = "quan"} and \code{code_table = "hierarchy"} and counts, per category, the cohort

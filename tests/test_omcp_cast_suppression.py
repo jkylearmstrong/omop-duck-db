@@ -46,7 +46,7 @@ SUPPRESSED = [
 
 @pytest.mark.parametrize("sql", SUPPRESSED)
 def test_small_numeric_counts_are_suppressed(toolkit, sql):
-    assert toolkit.safe_aggregate_query(sql) == [{"n": "<5"}]
+    assert toolkit.read_only_query(sql) == [{"n": "<5"}]
 
 
 LEAKS = [
@@ -80,37 +80,37 @@ LEAKS = [
 @pytest.mark.parametrize("sql", LEAKS)
 def test_counts_turned_into_something_else_are_refused(toolkit, sql):
     with pytest.raises(OmcpSecurityError, match="count"):
-        toolkit.safe_aggregate_query(sql)
+        toolkit.read_only_query(sql)
 
 
 def test_counts_at_or_above_the_threshold_are_unchanged(toolkit):
-    assert toolkit.safe_aggregate_query("SELECT COUNT(*) AS n FROM visit_occurrence") == [{"n": 40}]
-    got = toolkit.safe_aggregate_query("SELECT CAST(COUNT(*) AS DECIMAL(10, 0)) AS n FROM visit_occurrence")
+    assert toolkit.read_only_query("SELECT COUNT(*) AS n FROM visit_occurrence") == [{"n": 40}]
+    got = toolkit.read_only_query("SELECT CAST(COUNT(*) AS DECIMAL(10, 0)) AS n FROM visit_occurrence")
     assert float(got[0]["n"]) == 40.0
-    assert toolkit.safe_aggregate_query("WITH a AS (SELECT COUNT(*) AS k FROM visit_occurrence) SELECT k AS n FROM a") == [{"n": 40}]
+    assert toolkit.read_only_query("WITH a AS (SELECT COUNT(*) AS k FROM visit_occurrence) SELECT k AS n FROM a") == [{"n": 40}]
 
 
 def test_zero_counts_are_shown_as_zero(toolkit):
     """Zero is not a small cell: a count of 0 says nobody matched, which identifies no one."""
-    assert toolkit.safe_aggregate_query("SELECT COUNT(*) AS n FROM person WHERE year_of_birth > 2000") == [{"n": 0}]
+    assert toolkit.read_only_query("SELECT COUNT(*) AS n FROM person WHERE year_of_birth > 2000") == [{"n": 0}]
 
 
 def test_non_count_aggregates_and_booleans_are_not_suppressed(toolkit):
-    got = toolkit.safe_aggregate_query("SELECT AVG(year_of_birth) AS a, MIN(year_of_birth) AS lo, COUNT(*) AS n FROM visit_occurrence "
+    got = toolkit.read_only_query("SELECT AVG(year_of_birth) AS a, MIN(year_of_birth) AS lo, COUNT(*) AS n FROM visit_occurrence "
                                        "JOIN person USING (person_id)")
     assert got == [{"a": 1965.0, "lo": 1950, "n": 40}]
     # a grouping key that happens to be 1 / True is not a count
-    got = toolkit.safe_aggregate_query("SELECT gender_concept_id = 8507 AS male, 1 AS one, COUNT(*) AS n FROM visit_occurrence "
+    got = toolkit.read_only_query("SELECT gender_concept_id = 8507 AS male, 1 AS one, COUNT(*) AS n FROM visit_occurrence "
                                        "JOIN person USING (person_id) GROUP BY 1 ORDER BY 1")
     assert got == [{"male": False, "one": 1, "n": 20}, {"male": True, "one": 1, "n": 20}]
     # a rate (a count divided by another count) is a share, not a count
-    got = toolkit.safe_aggregate_query("SELECT COUNT(*) * 1.0 / (SELECT COUNT(*) FROM visit_occurrence) AS share FROM person")
+    got = toolkit.read_only_query("SELECT COUNT(*) * 1.0 / (SELECT COUNT(*) FROM visit_occurrence) AS share FROM person")
     assert got == [{"share": pytest.approx(0.1)}]
     # rounding a sum of values is not refused
-    got = toolkit.safe_aggregate_query("SELECT ROUND(SUM(year_of_birth), 1) AS s FROM visit_occurrence JOIN person USING (person_id)")
+    got = toolkit.read_only_query("SELECT ROUND(SUM(year_of_birth), 1) AS s FROM visit_occurrence JOIN person USING (person_id)")
     assert got == [{"s": 78600}]
     # counts compared or filtered on outside the select list still work
-    got = toolkit.safe_aggregate_query("SELECT COUNT(*) AS n FROM (SELECT person_id, COUNT(*) AS c FROM visit_occurrence "
+    got = toolkit.read_only_query("SELECT COUNT(*) AS n FROM (SELECT person_id, COUNT(*) AS c FROM visit_occurrence "
                                        "GROUP BY person_id) AS t WHERE c >= 2")
     assert got == [{"n": "<5"}]
 

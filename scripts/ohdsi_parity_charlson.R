@@ -11,9 +11,23 @@
 #
 # Needs: FeatureExtraction (its files only), omopduckdb and a vocabulary DuckDB file.
 #   Rscript scripts/ohdsi_parity_charlson.R path/to/central_vocabulary.duckdb       (exit status 1 on any mismatch)
-vocab <- commandArgs(TRUE)[1]
-if (is.na(vocab) || !file.exists(vocab)) stop("give the path of a vocabulary DuckDB file")
-suppressMessages(library(omopduckdb))
+#   Rscript scripts/ohdsi_parity_charlson.R --synthetic       made-up descendants instead of a vocabulary file, for CI
+vocab <- if (exists("parity_args")) parity_args else commandArgs(TRUE)[1]
+if (!"omopduckdb" %in% loadedNamespaces()) suppressMessages(library(omopduckdb))
+if (identical(vocab, "--synthetic")) {
+  vocab <- tempfile(fileext = ".duckdb")
+  invisible(utils::capture.output(build_schema(vocab)))
+  v <- DBI::dbConnect(duckdb::duckdb(), dbdir = vocab)
+  roots <- utils::read.csv(system.file("extdata", "comorbidity", "charlson_codes_hierarchy.csv", package = "omopduckdb"))
+  roots <- as.numeric(setdiff(roots$code, 432851))  # retired: it has no descendants in current releases
+  made_up <- rbind(data.frame(a = roots, d = roots), data.frame(a = rep(roots, 3), d = 2000000000 + seq_len(3 * length(roots))))
+  duckdb::duckdb_register(v, "_t", made_up)
+  DBI::dbExecute(v, "INSERT INTO concept_ancestor SELECT a, d, CAST(a <> d AS INTEGER), CAST(a <> d AS INTEGER) FROM _t")
+  DBI::dbExecute(v, "INSERT INTO concept (concept_id, concept_name, domain_id, vocabulary_id, concept_class_id, standard_concept, concept_code, valid_start_date, valid_end_date)
+    SELECT DISTINCT d, 'x', 'Condition', 'x', 'x', 'S', 'x', DATE '1970-01-01', DATE '2099-12-31' FROM _t")
+  DBI::dbDisconnect(v, shutdown = TRUE)
+}
+if (is.na(vocab) || !file.exists(vocab)) stop("give the path of a vocabulary DuckDB file, or --synthetic")
 set.seed(20261212)
 
 codes <- utils::read.csv(system.file("extdata", "comorbidity", "charlson_codes_hierarchy.csv", package = "omopduckdb"))

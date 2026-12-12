@@ -74,18 +74,19 @@ test_that("write_run_manifest carries provenance and options", {
 }
 
 test_that("check_pooling_compatibility passes alike sites and names every difference", {
-  rep <- check_pooling_compatibility(list(`Site A` = .man(), `Site B` = .man(duck = "2.0.3")))
+  opt <- list(preset = "package")
+  rep <- check_pooling_compatibility(list(`Site A` = .man(options = opt), `Site B` = .man(duck = "2.0.3", options = opt)))
   expect_length(rep$differences, 0L)
-  err <- tryCatch(check_pooling_compatibility(list(`Site A` = .man(), `Site B` = .man(pkg = "0.48.0", duck = "1.5.6"),
-                                                   `Site C` = .man(vocab = NULL))), pooling_compatibility_error = function(e) e)
+  err <- tryCatch(check_pooling_compatibility(list(`Site A` = .man(options = opt), `Site B` = .man(pkg = "0.48.0", duck = "1.5.6", options = opt),
+                                                   `Site C` = .man(vocab = NULL, options = opt))), pooling_compatibility_error = function(e) e)
   expect_s3_class(err, "pooling_compatibility_error")
   expect_match(conditionMessage(err), "0.48.0: Site B", fixed = TRUE)
   expect_match(conditionMessage(err), "1.5: Site B", fixed = TRUE)
   expect_match(conditionMessage(err), "unknown: Site C", fixed = TRUE)
   expect_setequal(vapply(err$report$differences, `[[`, "", "check"), c("package_version", "duckdb_version", "vocabulary_version"))
-  expect_identical(check_pooling_compatibility(list(`Site A` = .man(), `Site B` = .man(pkg = "0.48.0")),
+  expect_identical(check_pooling_compatibility(list(`Site A` = .man(options = opt), `Site B` = .man(pkg = "0.48.0", options = opt)),
                                                allow = "package_version")$allowed, "package_version")
-  expect_error(check_pooling_compatibility(list(`Site A` = .man()), allow = "typo"), "unknown")
+  expect_error(check_pooling_compatibility(list(`Site A` = .man(options = opt)), allow = "typo"), "unknown")
 })
 
 test_that("options are compared key by key, and version 1 manifests and JSON paths are read", {
@@ -115,7 +116,7 @@ test_that("cdm_version is stamped and compared by major.minor", {
 test_that("cdm_version, top-level and extra keys are compared, and unrecorded checks are listed", {
   base <- list(package_version = "0.49.0", duckdb_version = "2.0.1", vocabulary_version = "v5.0 01-JAN-26")
   pm <- function(...) list(provenance = utils::modifyList(base, list(...)))
-  rep <- check_pooling_compatibility(list(`Site A` = pm(cdm_version = "v5.4"), `Site B` = pm(cdm_version = "5.4.0")))
+  rep <- check_pooling_compatibility(list(`Site A` = pm(cdm_version = "v5.4"), `Site B` = pm(cdm_version = "5.4.0")), checks = "cdm_version")
   expect_length(rep$differences, 0L)
   expect_identical(names(rep$values$cdm_version), "5.4")
   expect_error(check_pooling_compatibility(list(`Site A` = pm(cdm_version = "v5.4"), `Site B` = pm(cdm_version = "v5.3.1"))),
@@ -127,15 +128,18 @@ test_that("cdm_version, top-level and extra keys are compared, and unrecorded ch
   expect_error(check_pooling_compatibility(list(`Site A` = a, `Site B` = b)),
                "duckdb_version was not recorded by any site -> unknown: Site A, Site B")
   expect_length(check_pooling_compatibility(list(`Site A` = a))$differences, 0L)  # one site: nothing is pooled
-  rep <- check_pooling_compatibility(list(`Site A` = a, `Site B` = b), allow = "duckdb_version")
-  expect_identical(rep$allowed, "duckdb_version")
+  rep <- check_pooling_compatibility(list(`Site A` = a, `Site B` = b), allow = c("duckdb_version", "options"))
+  expect_identical(rep$allowed, c("duckdb_version", "options"))
+  expect_error(check_pooling_compatibility(list(`Site A` = a, `Site B` = b), allow = "duckdb_version"),
+               "options was not recorded by any site")  # options like versions
   expect_identical(rep$unrecorded, c("duckdb_version", "options"))
   b$vocabulary_version <- "v5.0 30-AUG-25"
   expect_error(check_pooling_compatibility(list(`Site A` = a, `Site B` = b)), "vocabulary_version")
 })
 
 test_that("federated_meta_analysis checks manifests before pooling", {
-  m <- list(provenance = list(package_version = "0.49.0", duckdb_version = "2.0.1", vocabulary_version = "v5.0 01-JAN-26", cdm_version = "5.4"))
+  m <- list(provenance = list(package_version = "0.49.0", duckdb_version = "2.0.1", vocabulary_version = "v5.0 01-JAN-26", cdm_version = "5.4"),
+            options = list(preset = "package"))
   other <- m; other$provenance$vocabulary_version <- "v5.0 30-AUG-25"
   res <- federated_meta_analysis(estimates = c(0.2, 0.3), std_errors = c(0.1, 0.1), sites = c("Site A", "Site B"),
                                  manifests = list(`Site A` = m, `Site B` = m))

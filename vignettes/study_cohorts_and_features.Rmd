@@ -95,6 +95,10 @@ cci_vocab = extract_charlson_index(con, cohort_table="cohort", code_table="hiera
 compare_charlson_definitions(con, cohort_table="cohort")
 ```
 
+The default is the Quan ICD code lists. `code_table = "hierarchy"` is another definition (vocabulary concepts and their descendants, as in OHDSI
+FeatureExtraction) and gives another index for some people. Name the definition in a paper, and do not mix the two in one model or table. The
+comparison hides counts below 11; `min_cell = 1` shows them for use inside the site.
+
 ## 3. Physiologic Measurement Sanitization & Outlier Winsorization (`sanitize_measurements`)
 
 Cleans laboratory and vital measurements against 136 standard OHDSI

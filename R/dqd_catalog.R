@@ -88,7 +88,9 @@
 #' @param cdm_version CDM version recorded in `Metadata`.
 #' @param tables Optional character vector restricting the CDM tables checked.
 #' @param threshold_pct A conformance or plausibility check fails when its violating share exceeds this percentage (default 0).
-#' @param value_completeness_threshold_pct `measureValueCompleteness` fails a field at or above this NULL share (default 100, fully empty).
+#' @param value_completeness_threshold_pct `measureValueCompleteness` fails every field at or above this NULL share (100 flags each fully
+#'   empty field). The default `NULL` fails only a required field that is fully empty: the CDM lets the others be empty, so an empty one
+#'   passes with `pct_violated_rows` 100.
 #' @param zero_concept_threshold_pct `standardConceptRecordCompleteness` fails above this share of `*_concept_id = 0` (default 10).
 #' @param death_grace_days Days after death that `plausibleBeforeDeath` tolerates (default 60).
 #' @param today Date used by `plausibleFutureDate` and the birth-year bound (default today).
@@ -101,7 +103,7 @@
 #' @return A list with `Metadata`, `Overview` and `CheckResults`.
 #' @export
 run_dqd_catalog <- function(con, output_json = NULL, cdm_version = "5.4", tables = NULL, threshold_pct = 0,
-                            value_completeness_threshold_pct = 100, zero_concept_threshold_pct = 10, death_grace_days = 60L,
+                            value_completeness_threshold_pct = NULL, zero_concept_threshold_pct = 10, death_grace_days = 60L,
                             today = Sys.Date(), strict_domains = FALSE, source_concept_threshold_pct = 100,
                             person_completeness_threshold_pct = 100, concept_level = TRUE, concept_threshold_pct = NULL,
                             concept_level_file = NULL) {
@@ -159,7 +161,7 @@ run_dqd_catalog <- function(con, output_json = NULL, cdm_version = "5.4", tables
       nulls <- row[[2 * i - 1]]; zeros <- row[[2 * i]]
       if (!usable$nullable[[i]]) add("isRequired", tbl, cn, sprintf("%s.%s is NOT NULL in the CDM.", tbl, cn), nulls, n, threshold_pct)
       add("measureValueCompleteness", tbl, cn, sprintf("Share of NULL values in %s.%s.", tbl, cn), nulls, n,
-          value_completeness_threshold_pct, cmp = "ge")
+          value_completeness_threshold_pct %||% 100, cmp = if (!is.null(value_completeness_threshold_pct) || !usable$nullable[[i]]) "ge" else "gt")
       if (endsWith(cn, "_concept_id") && !endsWith(cn, "source_concept_id")) {
         # like the official DQD, the denominator is the rows where the concept field is not NULL
         add("standardConceptRecordCompleteness", tbl, cn, sprintf("Share of %s.%s = 0 (unmapped).", tbl, cn), zeros, n - nulls, zero_concept_threshold_pct)

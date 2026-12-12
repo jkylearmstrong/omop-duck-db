@@ -797,15 +797,22 @@ test_that("the Charlson hierarchy table flags each category from the vocabulary 
 
 test_that("compare_charlson_definitions counts each side", {
   db <- cm_hierarchy_db()
-  out <- compare_charlson_definitions(db$con)
+  out <- compare_charlson_definitions(db$con, min_cell = 1)
   expect_identical(out$category, c(CCI_ORDER, "charlson_index"))
   n <- nrow(db$roots) + 3
   row <- function(d, k) unname(unlist(d[d$category == k, -1]))
   expect_equal(row(out, "chf"), c(2, 2, 1, 1, 1, (n - 2) / n))
   expect_equal(row(out, "mets"), c(0, 3, 0, 0, 3, (n - 3) / n))
   expect_equal(row(out, "charlson_index"), c(2, n - 1, 1, 1, n - 2, 1 / n))
-  curated <- compare_charlson_definitions(db$con, source_and_standard = TRUE)
+  curated <- compare_charlson_definitions(db$con, source_and_standard = TRUE, min_cell = 1)
   expect_equal(curated$n_both[curated$category == "chf"], 2)
+  # small counts are hidden by default, and with them every number that would give them back
+  hidden <- compare_charlson_definitions(db$con)
+  expect_true(all(is.na(row(hidden, "chf"))))
+  expect_equal(row(hidden, "charlson_index"), c(NA, n - 1, NA, NA, NA, NA))
+  some <- compare_charlson_definitions(db$con, min_cell = 3)
+  expect_equal(row(some, "mets"), c(0, 3, 0, 0, 3, (n - 3) / n))
+  expect_error(compare_charlson_definitions(db$con, min_cell = 0), "min_cell")
 })
 
 test_that("the Charlson hierarchy table needs a vocabulary and valid arguments", {

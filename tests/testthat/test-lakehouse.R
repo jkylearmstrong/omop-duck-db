@@ -39,3 +39,20 @@ test_that("omop_connect_lakehouse registers views over mock lakehouse tables", {
   ext <- DBI::dbGetQuery(con, "SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'delta'")
   expect_false(isTRUE(ext$loaded))
 })
+
+test_that("omop_connect_lakehouse names what it cannot read and never reads a Delta table as plain parquet", {
+  root <- withr::local_tempdir()
+  dir.create(file.path(root, "person"))
+  init <- DBI::dbConnect(duckdb::duckdb())
+  DBI::dbExecute(init, sprintf("COPY (SELECT 1 AS person_id) TO '%s/person/part-0.parquet' (FORMAT PARQUET)", gsub("\\\\", "/", root)))
+  DBI::dbDisconnect(init, shutdown = TRUE)
+  expect_warning(con <- omop_connect_lakehouse(root, "parquet"), "observation_period, visit_occurrence")
+  expect_equal(DBI::dbGetQuery(con, "SELECT person_id FROM person")$person_id, 1L)
+  DBI::dbDisconnect(con, shutdown = TRUE)
+  expect_error(omop_connect_lakehouse(root, "parquet", tables = c("person", "measurement")), "No readable data for measurement")
+  expect_error(omop_connect_lakehouse(root, tables = "person", s3_options = list(acces_key = "x")), "Unknown S3 option 'acces_key'")
+  # the files of a Delta table include rows it has deleted: without the extension that is an error, not a fallback
+  dir.create(file.path(root, "person", "_delta_log"))
+  local_mocked_bindings(.lake_load_extension = function(con, name) stop("no network"))
+  expect_error(omop_connect_lakehouse(root, "delta", tables = "person"), "extension could not be loaded")
+})

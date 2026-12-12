@@ -16,6 +16,7 @@ agree, per site, so a site whose mapping is broken stands out.
 from __future__ import annotations
 
 import os
+import warnings
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -23,6 +24,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 
+from omop_etl.data_gaps import DataGapWarning
 from omop_etl.integrity import (
     DEFAULT_PRESCRIBED_TYPE_CONCEPT_IDS,
     DEFAULT_ADMINISTERED_TYPE_CONCEPT_IDS,
@@ -1166,8 +1168,8 @@ def export_medication_crosswalk(
                 ret_df = con.execute(ret_sql).df()
                 if not ret_df.empty:
                     all_dfs.append(ret_df)
-            except Exception:
-                pass
+            except duckdb.Error as exc:
+                warnings.warn(f"Retired codes were not added to the medication crosswalk: {exc}", DataGapWarning, stacklevel=2)
 
         out = pd.concat(all_dfs, ignore_index=True).drop_duplicates()
 

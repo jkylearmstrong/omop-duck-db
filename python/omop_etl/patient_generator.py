@@ -3,12 +3,14 @@
 Loads a directory of CSV, Parquet, or JSON files exported by PatientGenerator
 into an OMOP CDM v5.4 DuckDB database built with ``build_omop_cdm.build_schema``,
 aligning columns to the target DDL schema. A column the export lacks is loaded as
-NULL, so a missing NOT NULL column is an error.
+NULL with a warning, so a missing NOT NULL column is an error. A table file that is
+absent gives a warning, or an error when the caller asked for that table.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import warnings
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Sequence
 
@@ -18,6 +20,7 @@ import pandas as pd
 
 from omop_etl._duckdb_compat import fetchone
 from omop_etl.build_omop_cdm import build_schema
+from omop_etl.data_gaps import DataGapWarning
 
 
 SUPPORTED_PG_TABLES: tuple[str, ...] = (
@@ -40,6 +43,12 @@ class PatientGeneratorLoadResult:
     db_path: Path
     tables_loaded: dict[str, int]
     total_rows: int
+    #: supported tables without a file in the export
+    tables_missing: tuple[str, ...] = ()
+    #: per table, CDM columns the export lacks (loaded as NULL)
+    columns_missing: dict[str, list[str]] = field(default_factory=dict)
+    #: per table, export columns the CDM table does not have (not loaded)
+    columns_ignored: dict[str, list[str]] = field(default_factory=dict)
 
 
 def _read_table_file(path: Path) -> pd.DataFrame:
@@ -61,7 +70,7 @@ def load_patient_generator(
     input_dir: str | Path,
     db_path: str | Path,
     *,
-    tables: Sequence[str] = SUPPORTED_PG_TABLES,
+    tables: Sequence[str] | None = None,
     overwrite: bool = True,
 ) -> PatientGeneratorLoadResult:
     """Load PatientGenerator CSV/Parquet/JSON exports into an OMOP v5.4 DuckDB database.
@@ -69,15 +78,23 @@ def load_patient_generator(
     All or nothing: the files are read and checked first and loaded in one transaction. ``overwrite=True`` (the default)
     replaces an existing file at ``db_path`` once the load has succeeded; ``overwrite=False`` adds to it. An id that occurs
     twice, or is already in the database, is an error.
+
+    ``tables`` names the tables to load, and each must have a file. By default every supported table with a file is loaded and one
+    :class:`~omop_etl.data_gaps.DataGapWarning` names the tables without one. Columns the export lacks, and export columns the CDM
+    does not have, are named in a warning too. The result lists all of them.
     """
     src = Path(input_dir)
     if not src.is_dir():
         raise FileNotFoundError(f"PatientGenerator directory not found: {src}")
 
+    requested = tables is not None
+    tables = tuple(tables) if tables is not None else SUPPORTED_PG_TABLES
     frames: dict[str, pd.DataFrame] = {}
+    missing: list[str] = []
     for tbl in tables:
         path = next((p for ext in (".parquet", ".csv", ".json") if (p := src / f"{tbl}{ext}").exists()), None)
         if path is None:
+            missing.append(tbl)
             continue
         df = _read_table_file(path)
         df = df.rename(columns={c: str(c).strip().lower() for c in df.columns})
@@ -87,6 +104,10 @@ def load_patient_generator(
         frames[tbl] = df
     if not frames:
         raise FileNotFoundError(f"No table file (.parquet, .csv or .json) for {', '.join(tables)} in {src}")
+    if missing and requested:
+        raise FileNotFoundError(f"no .parquet, .csv or .json file for {', '.join(missing)} in {src}")
+    if missing:
+        warnings.warn(f"PatientGenerator export has no file for {', '.join(missing)}: these tables stay empty", DataGapWarning, stacklevel=2)
 
     db = Path(db_path)
     replace = overwrite or not db.exists()
@@ -94,6 +115,8 @@ def load_patient_generator(
     if replace:
         target.unlink(missing_ok=True)
     loaded: dict[str, int] = {}
+    lacking: dict[str, list[str]] = {}
+    ignored: dict[str, list[str]] = {}
     try:
         con = duckdb.connect(str(target))
         try:
@@ -104,6 +127,10 @@ def load_patient_generator(
                 if df.empty:
                     continue
                 cols = [r[0].lower() for r in con.execute(f"DESCRIBE {tbl}").fetchall()]
+                if gone := [c for c in cols if c not in df.columns]:
+                    lacking[tbl] = gone
+                if extra := [c for c in df.columns if c not in cols]:
+                    ignored[tbl] = extra
                 con.register("_pg_stage", pd.DataFrame({c: df[c] if c in df.columns else None for c in cols}, index=df.index))
                 key = _primary_key(tbl)
                 known = fetchone(con.execute(f"SELECT count(*) FROM _pg_stage s JOIN {tbl} t ON t.{key} = s.{key}"))[0]
@@ -121,10 +148,17 @@ def load_patient_generator(
             target.unlink(missing_ok=True)
         raise
 
+    for what, found in (("columns the export lacks, loaded as NULL", lacking), ("export columns the CDM does not have, not loaded", ignored)):
+        if found:
+            warnings.warn(f"PatientGenerator: {what}: " + "; ".join(f"{t} ({', '.join(c)})" for t, c in found.items()), DataGapWarning,
+                          stacklevel=2)
     return PatientGeneratorLoadResult(
         db_path=db,
         tables_loaded=loaded,
         total_rows=int(sum(loaded.values())),
+        tables_missing=tuple(missing),
+        columns_missing=lacking,
+        columns_ignored=ignored,
     )
 
 
