@@ -191,7 +191,7 @@ def run_provenance(con: Any = None) -> dict[str, Any]:
     vocab = vocabulary_info(con).get("vocabulary_version")
     if vocab is None:
         try:
-            row = con.execute("SELECT max(vocabulary_version) FROM central_vocab.main.vocabulary WHERE vocabulary_id = 'None'").fetchone()
+            row = fetchone(con.execute("SELECT max(vocabulary_version) FROM central_vocab.main.vocabulary WHERE vocabulary_id = 'None'"))
             vocab = None if not row or row[0] is None else str(row[0])
         except Exception:  # noqa: BLE001 - no central vocabulary attached
             vocab = None
