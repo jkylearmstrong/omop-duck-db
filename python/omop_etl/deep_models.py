@@ -416,6 +416,7 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
         return p.mean(1) if p.dim() == 2 else p
 
     def fit_predict(xtr: np.ndarray, ytr: np.ndarray, xte: np.ndarray) -> np.ndarray:
+        t_fit = time.time()
         if num_threads:
             torch.set_num_threads(int(num_threads))
         dev = _resolve_device(device)
@@ -501,11 +502,17 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
                                        "days": int(seq_arr.shape[1]) if seq_arr is not None else None,
                                        "tokens_per_day": int(seq_arr.shape[2]) if seq_arr is not None else None}})
         out = []
+        t_score = time.time()
         with torch.no_grad():
             for i in range(0, len(xte), 8192):
                 out.append(_prob(_logits(net, torch.from_numpy(xte[i:i + 8192]).to(dev))).cpu().numpy())
+        if dev.type == "cuda":
+            torch.cuda.synchronize()
+        # 0.50.0: fit and scoring time of the last call (scoring = the forward passes over x_test, after preprocessing)
+        fit_predict.timing = {"fit_seconds": round(t_score - t_fit, 3), "score_seconds": round(time.time() - t_score, 4), "n_scored": int(len(xte))}
         return np.concatenate(out).astype("float64") if out else np.zeros(0)
 
+    fit_predict.timing = None
     fit_predict.__name__ = arch
     return fit_predict
 

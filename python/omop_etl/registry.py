@@ -140,7 +140,9 @@ def check_promotion(y: Any, p_champion: Any, p_challenger: Any, *, sites: Any = 
                     criteria: Mapping[str, Any] | None = None, reference_scores: Any = None,
                     feature_frames: tuple[pd.DataFrame, pd.DataFrame] | None = None) -> dict[str, Any]:
     """Judge a challenger against the champion on the same stays (rows aligned). ``sites``: a label per row for the worst-site check;
-    ``subgroups``: ``{name: labels per row}`` (sex, race/ethnicity, age band). Returns ``{"passed", "checks": DataFrame, "criteria"}``;
+    ``subgroups``: ``{name: labels per row}`` (sex, race/ethnicity, age band). Returns ``{"passed", "checks": DataFrame, "criteria", "n",
+    "comparison": DataFrame of paired-bootstrap differences (metric, delta, delta_lo, delta_hi, p_boot), "drift": top-10 drifting features
+    or None}``;
     a check that cannot be judged (too few events) is reported with ``passed = None`` and does not block.
 
     Drift (0.49.0): ``reference_scores`` are the challenger's scores on a reference period it was not fitted on (for example a
@@ -220,6 +222,7 @@ def check_promotion(y: Any, p_champion: Any, p_challenger: Any, *, sites: Any = 
     for name, labels in (subgroups or {}).items():
         worst(labels, f"{name} group", float(c["subgroup_auroc_drop_max"]))
     drift_blocks = bool(c["drift_blocks"])
+    drift_top: dict[str, Any] | None = None
     if reference_scores is not None:
         from omop_etl.monitoring import population_stability_index
 
@@ -228,6 +231,10 @@ def check_promotion(y: Any, p_champion: Any, p_challenger: Any, *, sites: Any = 
     if feature_frames is not None:
         fd = feature_drift(*feature_frames)
         if len(fd):
+            fdm = fd.assign(abs_missing=fd["missing_delta"].abs())
+            drift_top = {"by_psi": fd.sort_values("psi", ascending=False).head(10).round(4).to_dict(orient="records"),
+                         "by_missing_change": fdm.sort_values("abs_missing", ascending=False).drop(columns="abs_missing").head(10)
+                         .round(4).to_dict(orient="records")}
             top = fd.sort_values("psi", ascending=False).iloc[0]
             add(f"Data drift (same for every model), worst feature PSI ({top['feature']})", float(top["psi"]), f"<= {c['feature_psi_max']}",
                 bool(top["psi"] <= c["feature_psi_max"]), drift_blocks)
@@ -236,8 +243,9 @@ def check_promotion(y: Any, p_champion: Any, p_challenger: Any, *, sites: Any = 
                 f"|x| <= {c['feature_missing_delta_max']}", bool(abs(top["missing_delta"]) <= c["feature_missing_delta_max"]), drift_blocks)
     checks = pd.DataFrame(rows)
     judged = checks.loc[checks["blocking"], "passed"].dropna()
+    # 0.50.0: the paired-bootstrap differences (both bounds) and the top drifting features, for the run record (aggregate only)
     return {"passed": bool(len(judged) and judged.all()), "checks": checks, "criteria": {k: v for k, v in c.items()},
-            "n": cmp_["n"]}
+            "n": cmp_["n"], "comparison": cmp_["difference"], "drift": drift_top}
 
 
 def feature_drift(reference: pd.DataFrame, current: pd.DataFrame, *, bins: int = 10) -> pd.DataFrame:

@@ -252,6 +252,18 @@ def main(argv=None) -> int:
                 "pre_check": {"max_abs_diff_cpu_bundle": diff, "max_abs_diff_vs_run_challenger_arithmetic": diff_e27, "tolerance": a.cross_device_tol},
                 "full": full_info, "seconds": round(time.time() - t0, 1)}
     (out / "v3_evidence.json").write_text(json.dumps(evidence, indent=1, default=str), encoding="utf-8")
+    # 0.50.0: the same model as a schema-2 run record (v3_bundle_report.json), so the deep-model report reads it like a run_challenger result
+    from omop_etl import run_record as RR
+
+    record = {"package_version": __version__, "arch": "v3_bundle", "seeds": a.seeds, "provenance": {"name": "v3_bundle", "cutoff": a.cutoff,
+              "source": "export_full_blend.py", "evidence": "v3_evidence.json"}, "heldout": {"v3_bundle": rep["v3_bundle"], "champion": rep["champion"]},
+              "gate_passed": gate["passed"], "gate": gate["checks"].to_dict(orient="records"), "criteria": gate["criteria"],
+              "subgroup_columns": sorted(sub), "seconds": evidence["seconds"],
+              **RR.record_fields(yte, p_bundle, p_ch, gate, inputs=RR.model_inputs(extra_columns=extra_cols, tokens=True), family="blend", cutoff=a.cutoff, n_train=int(len(tr)),
+                                 fit_seconds=evidence["seconds"], tuned=bool(src_tabm or src_seq), device=dev,
+                                 months=pd.to_datetime(df.iloc[te]["admit_date"]).to_numpy() if "admit_date" in df.columns else None,
+                                 sites=sites, subgroups=sub or None, n_extra_features=len(extra_cols))}
+    (out / "v3_bundle_report.json").write_text(json.dumps(record, indent=1, default=str), encoding="utf-8")
     print(f"nothing registered or promoted. Evidence: {out / 'v3_evidence.json'}; total {evidence['seconds']} s")
     return 0
 

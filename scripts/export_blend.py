@@ -280,6 +280,18 @@ def main(argv=None) -> int:
                                                                        "max_abs_diff_cpu_bundle": diff, "cross_device_tolerance": a.cross_device_tol},
                 "full": full_info, "seconds": round(time.time() - t0, 1)}
     (out / "blend_evidence.json").write_text(json.dumps(evidence, indent=1, default=str), encoding="utf-8")
+    # 0.50.0: the same model as a schema-2 run record (blend_bundle_report.json), so the deep-model report reads it like a run_challenger result
+    from omop_etl import run_record as RR
+
+    record = {"package_version": __version__, "arch": "blend_bundle", "seeds": a.seeds, "provenance": {"name": "blend_bundle", "cutoff": a.cutoff,
+              "source": "export_blend.py", "evidence": "blend_evidence.json"}, "heldout": {"blend_bundle": rep["blend_bundle"], "champion": rep["champion"]},
+              "gate_passed": gate["passed"], "gate": gate["checks"].to_dict(orient="records"), "criteria": gate["criteria"],
+              "subgroup_columns": sorted(sub), "seconds": evidence["seconds"],
+              **RR.record_fields(yte, p_blend, p_ch, gate, inputs=RR.model_inputs(tokens=True), family="blend", cutoff=a.cutoff, n_train=int(len(tr)),
+                                 fit_seconds=evidence["seconds"], tuned=tune_src is not None, device=dev,
+                                 months=pd.to_datetime(df.iloc[te]["admit_date"]).to_numpy() if "admit_date" in df.columns else None,
+                                 sites=sites, subgroups=sub or None, n_extra_features=0)}
+    (out / "blend_bundle_report.json").write_text(json.dumps(record, indent=1, default=str), encoding="utf-8")
     print(f"nothing registered or promoted. Evidence: {out / 'blend_evidence.json'}; total {evidence['seconds']} s")
     return 0
 

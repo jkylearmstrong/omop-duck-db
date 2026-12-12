@@ -169,6 +169,8 @@ def test_export_blend_script_register_promote_rollback(cohort, tmp_path, capsys)
     assert 0 < ev["blend_weight"]["weight_champion"] < 1 and ev["blend_weight"]["tuning_date"] < CUTOFF
     assert ev["seq_params"]["d_token"] == 8 and ev["pre_check"]["max_abs_diff_same_device"] < 1e-5 and ev["pre_check"]["max_abs_diff_cpu_bundle"] < 1e-4 and ev["full"]["check"]["ok"]
     assert ev["heldout"]["blend_bundle"]["auroc"] > ev["heldout"]["champion"]["auroc"]
+    rec = json.loads((out / "blend_bundle_report.json").read_text())  # 0.50.0 schema-2 run record for the deep-model report
+    assert rec["schema"] == 2 and rec["family"] == "blend" and "intra-stay tokens" in rec["inputs"] and rec["curves"]["decision_curve"]
     full = mb.load_model_bundle(out / "full")
     assert full.needs_tokens and {t["name"] for t in full.risk_tiers} == {"low", "moderate", "high"}
     assert (out / "full" / "gbdt_xgb.json").read_bytes() == (full_champ / "gbdt_xgb.json").read_bytes()  # champion part unchanged

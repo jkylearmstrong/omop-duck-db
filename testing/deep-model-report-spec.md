@@ -1,6 +1,7 @@
 # Spec: the deep-model comparison report
 
-Status: spec agreed 2026-12-12 (section 7), generator not built yet. This lists the tables, figures and text a generated deep-model report should hold, the inputs it
+Status: spec agreed 2026-12-12 (section 7). First version built (0.50.0 development): `omop_etl.model_comparison_report`,
+`scripts/render_deep_report.py`, run records schema 2 (`omop_etl.run_record`); see section 9. This lists the tables, figures and text a generated deep-model report should hold, the inputs it
 reads, and what has to change in the package so the report can be built from run records alone.
 
 ## 1. What the report is, and what it is not
@@ -210,3 +211,22 @@ study lead asks for a refit.
 4. Add TreeSHAP for the tree models and tree parts of blends (D12, F8), and backfill the registered models from their bundles in one short
    CPU run.
 5. Add grouped permutation for the networks (D13, F9) and the token and history masking for the sequence and history networks.
+
+## 9. What was built (0.50.0)
+
+- Run records: section 3's gaps are closed in `run_challenger.py`, `export_blend.py` and `export_full_blend.py` (schema 2), including
+  scoring time per 1,000 stays (timed apart from the fit inside each `fit_predict`; blends add the champion's scoring time).
+- Section 8.3 step 1: the decision-curve counts and net-benefit differences are in every new record; `<name>_attribution.json` holds
+  grouped permutation importance (every model, blends included).
+- Step 3: F7 and D11 are drawn when the records hold the curves.
+- Step 4: TreeSHAP for the tree models (XGBoost, LightGBM, CatBoost, the `study_*` refits; scikit-learn trees through `shap` when installed;
+  logistic regression as linear contributions), for the champion bundle and for the tree parts of blends, on a seeded 2,000-stay held-out
+  sample: D12 and F8. `scripts/backfill_attribution.py` does it for registered bundles without refitting.
+- Step 5: grouped permutation for the networks (D13, F9) and masking per concept domain of the intra-stay tokens and the prior visits
+  (and all of them) for `seq`, `sard` and `fused`: the masked copies of the held-out stays are appended to the token arrays and scored
+  from the same fit.
+- D4 uses `pairwise.json` (the archs fitted in one `run_challenger.py` call). For pairs from different runs it shows the point difference and
+  does not judge keep / drop.
+- The renderer imports `_md_table`, `_check_aggregate` and `_suppress_small` from `manuscript_report` rather than moving them.
+- Report config (JSON): `champion_id`, `primary_comparisons`, `registry_ids` (ledger model id to registry id), `pairs`, `findings`,
+  `known_issues`, `loso`, `next_steps`, `title`, `attribution` (ledger model id to an attribution file).

@@ -1137,15 +1137,30 @@ def study_fit_predict(model: str, config: str, random_state: int = 42, *, allow_
         raise ValueError(f"{model} is a scaled model; only unscaled models are supported here.")
 
     def fit_predict(xtr, ytr, xte):
+        import time
+
+        t_fit = time.time()
         imp = SimpleImputer(strategy="median", keep_empty_features=True)
-        A, B = imp.fit_transform(xtr), imp.transform(xte)
+        A = imp.fit_transform(xtr)
+        sc = None
         if scale:
             sc = StandardScaler()
-            A, B = sc.fit_transform(A), sc.transform(B)
+            A = sc.fit_transform(A)
         m = factory()
         m.fit(A, ytr)
-        return m.predict_proba(B)[:, 1]
+        t_score = time.time()
 
+        def transform(x):
+            b = imp.transform(x)
+            return sc.transform(b) if sc is not None else b
+
+        p = m.predict_proba(transform(xte))[:, 1]
+        # 0.50.0: timing and the fitted model of the last call (TreeSHAP / linear attribution in omop_etl.run_record)
+        fit_predict.timing = {"fit_seconds": round(t_score - t_fit, 3), "score_seconds": round(time.time() - t_score, 4), "n_scored": int(len(xte))}
+        fit_predict.fitted = {"model": m, "transform": transform, "kind": model}
+        return p
+
+    fit_predict.timing = fit_predict.fitted = None
     fit_predict.__name__ = f"{model}: {config}"
     return fit_predict
 
