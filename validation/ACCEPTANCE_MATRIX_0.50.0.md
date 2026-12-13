@@ -6,6 +6,11 @@ release: each requirement, the evidence that exists in the release, what is stil
 is. It was proposed by an external statistical and clinical assessment of 0.50.0 (2026-12-13, not a sign-off; verdicts on its
 claims in [`reviews/statistical_clinical_assessment_2026-12-13.md`](reviews/statistical_clinical_assessment_2026-12-13.md)).
 
+An external technical acceptance report on the same tag (dated 2026-12-14, from an automated AI review service) is recorded in
+[`reviews/technical_acceptance_2026-12-14.md`](reviews/technical_acceptance_2026-12-14.md). It is an external technical review: it
+fills no reviewer role below and accepts no row. Its conditions C-1 (met) and C-4 (fixed) are closed there; C-2 is row G2-09; C-3
+(MCP authentication) is open for the maintainer.
+
 - **Release:** 0.50.0, tag `v0.50.0` at `44f4d27`. Evidence added after that commit counts for the next release's matrix, not this one.
 - **Live-testing items** (`LT-xx`) refer to [`LIVE_TESTING_ACCEPTANCE.md`](LIVE_TESTING_ACCEPTANCE.md); register IDs (`SV-`, `CR-`,
   `PS-`, `CO-`, `ET-` ...) refer to [`TEST_REGISTER.md`](TEST_REGISTER.md).
@@ -63,7 +68,7 @@ dropped, duplicates, invalid or missing dates, missing required fields.
 | G2-06 | Procedures, including CPT4 | Procedure loader maps by vocabulary and code; `load_vocabulary()` keeps CPT4 concepts with placeholder names when Athena leaves names empty. The README says CPT4 procedures map to concept 0 until the licensed tool is run | Partly evidenced | Confirm on a real Athena download how many CPT4 procedure rows get concept 0, and correct whichever statement is wrong; a written determination that the readmission cohort and its features do not read `procedure_occurrence` (spec section 4 lists no procedure table) | Technical reviewer | P1 | — |
 | G2-07 | Death: date, source precedence, use in follow-up | Death loader date audit; death or "Patient died" (4216643) on or before discharge excludes the stay (CO-03); estimand rows above | Partly evidenced | Write the death source precedence (death table, discharge disposition) in a death mapping specification and test it | Technical reviewer, Clinical reviewer | P0 | — |
 | G2-08 | Observation periods: defensible start and end, follow-up coverage | ET-13 (observation, device and death extend periods; `event_domains = "legacy"` keeps the old rule); `data_cutoff`, end-date cap | Partly evidenced | Checklist item D5: before/after follow-up distributions (median, quartiles) and eligibility changes on a test database, then totals on a package-built real database; a source-specific definition. The study's site databases come from a separate builder, so this change does not reach C500 | Technical reviewer, Independent statistician | P0 | — |
-| G2-09 | Cohort before/after reconciliation for every definition change (checklist rule 4), no unexplained count change | C500 prompt: C372 vs 0.50.0 attribution table (262 visits, HbA1c units; ETL-only items must show no change) | Not started (run pending) | Record C500 totals and the attribution in `validation/results/` | Technical reviewer | P0 | LT-03, LT-04a, LT-11 |
+| G2-09 | Cohort before/after reconciliation for every definition change (checklist rule 4), no unexplained count change | C500 prompt: C372 vs 0.50.0 attribution table (262 visits, HbA1c units; ETL-only items must show no change) | Not started (run pending) | Record C500 totals and the attribution in `validation/results/` before any manuscript number is replaced (condition C-2 of the technical acceptance) | Technical reviewer | P0 | LT-03, LT-04a, LT-11 |
 | G2-10 | Duplicates, keys and data quality | ET-02 (keys, concept-level DQD checks), ET-09 (order-independent de-duplication), DQD official workflow | Evidence exists, not reviewed | DQD on each site database, failures classed as data or check problems | Technical reviewer, Site | P1 | LT-06 |
 | G2-11 | Site-specific data-quality evidence | Kept at the site by rule | Not started | Each site's reconciliation and DQD results kept at the site; the repository records only totals and yes/no answers | Site | P1 | LT-01, LT-06 |
 
