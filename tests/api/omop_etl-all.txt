@@ -463,6 +463,7 @@ vocabulary_info
 vocabulary_preflight
 with_cell_suppression
 with_differential_privacy
+with_laplace_noise
 workbook_deltas
 workbook_similarity
 write_custom_covariates

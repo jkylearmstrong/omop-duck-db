@@ -1,0 +1,18 @@
+# Dependency monitoring (2026-12-13 review, F19). GitHub Actions: weekly version updates, grouped into one pull request.
+# Python: security updates only (open-pull-requests-limit 0 turns version-update pull requests off), because the version
+# ranges are chosen on purpose (pyproject.toml, config/reference_env.json); .github/workflows/dependency-audit.yml runs
+# pip-audit on the same dependencies. Security updates also need "Dependabot security updates" on in the repository settings.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0

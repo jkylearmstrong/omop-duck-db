@@ -1,6 +1,7 @@
 duckdb>=1.0,<3.0
 pandas>=2.0,<3.0
-pyarrow>=23.0.1,<24.0
+pyarrow>=23.0.1,<27.0
+jinja2>=3.0
 pyyaml>=6.0
 pypdf>=4.0
 grateful_py>=0.2.1

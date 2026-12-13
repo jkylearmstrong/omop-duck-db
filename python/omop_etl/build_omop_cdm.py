@@ -121,6 +121,21 @@ _APPEND_ANTIJOIN = {
 }
 
 
+def _site_suffix_sql(site_id) -> str:
+    """The ``'-<site_id>'`` text appended to PATID when ``disambiguate_patids`` is on, checked first.
+
+    ``site_id`` is the numeric site identifier (``care_site_id`` of the site's root record), so it must be a whole number;
+    anything else (a quote, a space, a name) is refused here instead of reaching the SQL text."""
+    text = str(site_id).strip() if site_id is not None else ""
+    if isinstance(site_id, bool) or not re.fullmatch(r"-?\d{1,18}", text):
+        raise ValueError(f"site_id must be a whole number (the site's numeric identifier), got {site_id!r}.")
+    return "-" + text
+
+
+def _patid_with_site(site_id, disambiguate_patids) -> str:
+    return f"src.PATID || '{_site_suffix_sql(site_id)}'" if (disambiguate_patids and site_id is not None) else "src.PATID"
+
+
 def _append_filter(view_name, expected_columns, disambiguate_suffix=None):
     conds = []
     if "since" in _APPEND and view_name in _SINCE_COLS:
@@ -203,7 +218,8 @@ def run_insert(con, label, sql):
 def _audit_source_dates(con, source_name: str, cdm_table: str, view_name: str, id_col: str, primary_expr: str,
                         fallbacks=(), *, join_visit: bool = False, vo_sdt: str = "CAST(NULL AS DATE)") -> dict:
     """Counts deduplicated source rows dated via fallback columns vs dropped for having no parseable date (0.36.0)."""
-    dedup = f"(SELECT * FROM {view_name} WHERE {id_col} IS NOT NULL QUALIFY ROW_NUMBER() OVER (PARTITION BY {id_col}) = 1) src"
+    dedup = (f"(SELECT d.* FROM {view_name} d WHERE {id_col} IS NOT NULL "
+             f"QUALIFY ROW_NUMBER() OVER (PARTITION BY {id_col} ORDER BY CAST(d AS VARCHAR)) = 1) src")
     if join_visit and vo_sdt != "CAST(NULL AS DATE)":
         rel = (f"{dedup} LEFT JOIN (SELECT visit_source_value, MIN(visit_start_date) AS visit_start_date "
                f"FROM visit_occurrence GROUP BY 1) vo ON vo.visit_source_value = src.ENCOUNTERID")
@@ -476,7 +492,7 @@ def load_care_site(con, source_dir, site_id=None, site_anon=None, site_name=None
                 src.FACILITY_TYPE AS place_of_service_source_value
             FROM _temp_facility src
             WHERE src.FACILITYID IS NOT NULL
-            QUALIFY ROW_NUMBER() OVER (PARTITION BY src.FACILITYID) = 1;
+            QUALIFY ROW_NUMBER() OVER (PARTITION BY src.FACILITYID ORDER BY CAST(src AS VARCHAR)) = 1;
         """)
         con.execute("DROP VIEW IF EXISTS _temp_facility;")
         loaded_facility = True
@@ -566,7 +582,7 @@ def load_provider(con, source_dir):
         ) stcm
           ON stcm.source_code = src.PROVIDER_SPECIALTY_PRIMARY
         WHERE src.PROVIDERID IS NOT NULL
-        QUALIFY ROW_NUMBER() OVER (PARTITION BY src.PROVIDERID) = 1;
+        QUALIFY ROW_NUMBER() OVER (PARTITION BY src.PROVIDERID ORDER BY CAST(src AS VARCHAR)) = 1;
     """)
     con.execute("DROP VIEW IF EXISTS _temp_provider;")
 
@@ -614,8 +630,8 @@ def load_person(con, source_dir, site_id=None, disambiguate_patids=False):
     if disambiguate_patids:
         if site_id is None:
             raise ValueError("disambiguate_patids requires site_id to be specified.")
-        person_id_expr = f"pcornet_id(src.PATID || '-{site_id}')"
-        person_src_expr = f"src.PATID || '-{site_id}'"
+        person_src_expr = _patid_with_site(site_id, True)
+        person_id_expr = f"pcornet_id({person_src_expr})"
     else:
         person_id_expr = "ROW_NUMBER() OVER (ORDER BY src.PATID) + (SELECT COALESCE(MAX(person_id), 0) FROM person)"
         person_src_expr = "src.PATID"
@@ -721,7 +737,7 @@ def load_location(con, source_dir, site_id=None, disambiguate_patids=False):
         ],
     )
 
-    patid_expr = f"src.PATID || '-{site_id}'" if (disambiguate_patids and site_id is not None) else "src.PATID"
+    patid_expr = _patid_with_site(site_id, disambiguate_patids)
 
     run_insert(con, "LOCATION (from LDS_ADDRESS_HISTORY)", f"""
         INSERT INTO location (
@@ -1820,7 +1836,7 @@ def load_visit_occurrence(con, source_dir, site_id=None, disambiguate_patids=Fal
         ],
     )
 
-    patid_expr = f"src.PATID || '-{site_id}'" if (disambiguate_patids and site_id is not None) else "src.PATID"
+    patid_expr = _patid_with_site(site_id, disambiguate_patids)
     care_site_id_expr = str(int(site_id)) if site_id is not None else "NULL"
 
     run_insert(con, "VISIT_OCCURRENCE (from ENCOUNTER)", f"""
@@ -1862,7 +1878,7 @@ def load_visit_occurrence(con, source_dir, site_id=None, disambiguate_patids=Fal
           ON cs.care_site_source_value = src.FACILITYID
         WHERE src.ENCOUNTERID IS NOT NULL
           AND parse_omop_date(src.ADMIT_DATE) IS NOT NULL
-        QUALIFY ROW_NUMBER() OVER (PARTITION BY src.ENCOUNTERID) = 1;
+        QUALIFY ROW_NUMBER() OVER (PARTITION BY src.ENCOUNTERID ORDER BY CAST(src AS VARCHAR)) = 1;
     """)
     audit = _audit_source_dates(con, "ENCOUNTER", "visit_occurrence", "_temp_encounter", "ENCOUNTERID", "parse_omop_date(src.ADMIT_DATE)")
     con.execute("DROP VIEW IF EXISTS _temp_encounter;")
@@ -1899,7 +1915,7 @@ def load_condition_occurrence(con, source_dir, site_id=None, disambiguate_patids
         ["DIAGNOSISID", "PATID", "DX_TYPE", "DX", "DX_DATE", "ADMIT_DATE", "PDX", "PROVIDERID", "ENCOUNTERID"],
     )
 
-    patid_expr = f"src.PATID || '-{site_id}'" if (disambiguate_patids and site_id is not None) else "src.PATID"
+    patid_expr = _patid_with_site(site_id, disambiguate_patids)
     vo_sdt = "vo.visit_start_date" if "visit_start_date" in {r[0].lower() for r in con.execute("DESCRIBE visit_occurrence").fetchall()} else "CAST(NULL AS DATE)"
 
     con.execute("""CREATE OR REPLACE TEMP TABLE _dx_codes AS
@@ -1975,7 +1991,7 @@ def load_condition_occurrence(con, source_dir, site_id=None, disambiguate_patids
          AND stcm.source_code = src.DX
         WHERE src.DIAGNOSISID IS NOT NULL
           AND COALESCE(parse_omop_date(COALESCE(src.DX_DATE, src.ADMIT_DATE)), {vo_sdt}) IS NOT NULL
-        QUALIFY ROW_NUMBER() OVER (PARTITION BY src.DIAGNOSISID) = 1;
+        QUALIFY ROW_NUMBER() OVER (PARTITION BY src.DIAGNOSISID ORDER BY CAST(src AS VARCHAR)) = 1;
     """)
     audit = _audit_source_dates(
         con, "DIAGNOSIS", "condition_occurrence", "_temp_diagnosis", "DIAGNOSISID",
@@ -2001,7 +2017,7 @@ def load_procedure_occurrence(con, source_dir, site_id=None, disambiguate_patids
         ["PROCEDURESID", "PATID", "PX_TYPE", "PX", "PX_DATE", "ADMIT_DATE", "PROVIDERID", "ENCOUNTERID"],
     )
 
-    patid_expr = f"src.PATID || '-{site_id}'" if (disambiguate_patids and site_id is not None) else "src.PATID"
+    patid_expr = _patid_with_site(site_id, disambiguate_patids)
     vo_sdt = "vo.visit_start_date" if "visit_start_date" in {r[0].lower() for r in con.execute("DESCRIBE visit_occurrence").fetchall()} else "CAST(NULL AS DATE)"
 
     run_insert(con, "PROCEDURE_OCCURRENCE (from PROCEDURES)", f"""
@@ -2066,7 +2082,7 @@ def load_procedure_occurrence(con, source_dir, site_id=None, disambiguate_patids
          AND stcm.source_code = src.PX
         WHERE src.PROCEDURESID IS NOT NULL
           AND COALESCE(parse_omop_date(COALESCE(src.PX_DATE, src.ADMIT_DATE)), {vo_sdt}) IS NOT NULL
-        QUALIFY ROW_NUMBER() OVER (PARTITION BY src.PROCEDURESID) = 1;
+        QUALIFY ROW_NUMBER() OVER (PARTITION BY src.PROCEDURESID ORDER BY CAST(src AS VARCHAR)) = 1;
     """)
     audit = _audit_source_dates(
         con, "PROCEDURES", "procedure_occurrence", "_temp_procedures", "PROCEDURESID",
@@ -2115,7 +2131,7 @@ def load_measurement(con, source_dir, site_id=None, disambiguate_patids=False):
         ],
     )
 
-    patid_expr = f"src.PATID || '-{site_id}'" if (disambiguate_patids and site_id is not None) else "src.PATID"
+    patid_expr = _patid_with_site(site_id, disambiguate_patids)
 
     run_insert(con, "MEASUREMENT (from LAB_RESULT_CM)", f"""
         INSERT INTO measurement
@@ -2180,7 +2196,7 @@ def load_measurement(con, source_dir, site_id=None, disambiguate_patids=False):
         WHERE src.LAB_RESULT_CM_ID IS NOT NULL
           AND COALESCE(parse_omop_date(src.RESULT_DATE), parse_omop_date(src.SPECIMEN_DATE),
                        parse_omop_date(src.LAB_ORDER_DATE)) IS NOT NULL
-        QUALIFY ROW_NUMBER() OVER (PARTITION BY src.LAB_RESULT_CM_ID) = 1;
+        QUALIFY ROW_NUMBER() OVER (PARTITION BY src.LAB_RESULT_CM_ID ORDER BY CAST(src AS VARCHAR)) = 1;
     """)
     audit = _audit_source_dates(
         con, "LAB_RESULT_CM", "measurement", "_temp_lab_result", "LAB_RESULT_CM_ID",
@@ -2235,7 +2251,7 @@ def load_vital(con, source_dir, site_id=None, disambiguate_patids=False, derive_
         ],
     )
 
-    patid_expr = f"src.PATID || '-{site_id}'" if (disambiguate_patids and site_id is not None) else "src.PATID"
+    patid_expr = _patid_with_site(site_id, disambiguate_patids)
 
     # Staged, single-analyte inserts (FR-C5) avoid DuckDB memory access violations
     # on massive vital files by avoiding a single massive 5-way UNION ALL with sort.
@@ -2316,7 +2332,7 @@ def load_vital(con, source_dir, site_id=None, disambiguate_patids=False, derive_
               ON stcm.source_code = '{loinc_code}'
             WHERE {where_cond}
               AND parse_omop_date(src.MEASURE_DATE) IS NOT NULL
-            QUALIFY ROW_NUMBER() OVER (PARTITION BY src.VITALID, '{tag}') = 1;
+            QUALIFY ROW_NUMBER() OVER (PARTITION BY src.VITALID, '{tag}' ORDER BY CAST(src AS VARCHAR)) = 1;
         """)
         summary["rows_loaded"][tag] = int(fetchone(con.execute("SELECT COUNT(*) FROM measurement"))[0]) - int(before)
     # PCORnet VITAL.SMOKING -> OBSERVATION "Tobacco smoking status" (LOINC 72166-2, concept 43054909) with the
@@ -2356,7 +2372,7 @@ def load_vital(con, source_dir, site_id=None, disambiguate_patids=False, derive_
           ON vo.visit_source_value = src.ENCOUNTERID
         WHERE src.VITALID IS NOT NULL
           AND parse_omop_date(src.MEASURE_DATE) IS NOT NULL
-        QUALIFY ROW_NUMBER() OVER (PARTITION BY src.VITALID) = 1;
+        QUALIFY ROW_NUMBER() OVER (PARTITION BY src.VITALID ORDER BY CAST(src AS VARCHAR)) = 1;
     """)
     v_audit = _audit_source_dates(con, "VITAL", "measurement", "_temp_vital", "VITALID", "parse_omop_date(src.MEASURE_DATE)")
     summary["dropped_undated"] = v_audit["dropped_undated"]
@@ -2366,7 +2382,7 @@ def load_vital(con, source_dir, site_id=None, disambiguate_patids=False, derive_
 
 
 def load_drug_exposure(con, source_dir, site_id=None, disambiguate_patids=False):
-    patid_expr = f"src.PATID || '-{site_id}'" if (disambiguate_patids and site_id is not None) else "src.PATID"
+    patid_expr = _patid_with_site(site_id, disambiguate_patids)
     vo_sdt = (
         "vo.visit_start_date"
         if ("visit_occurrence" in {r[0].lower() for r in con.execute("SELECT table_name FROM duckdb_tables()").fetchall()}
@@ -2448,7 +2464,7 @@ def load_drug_exposure(con, source_dir, site_id=None, disambiguate_patids=False)
               ON stcm.source_code = src.RXNORM_CUI
             WHERE src.PRESCRIBINGID IS NOT NULL
               AND COALESCE(parse_omop_date(src.RX_START_DATE), parse_omop_date(src.RX_ORDER_DATE), {vo_sdt}) IS NOT NULL
-            QUALIFY ROW_NUMBER() OVER (PARTITION BY src.PRESCRIBINGID) = 1;
+            QUALIFY ROW_NUMBER() OVER (PARTITION BY src.PRESCRIBINGID ORDER BY CAST(src AS VARCHAR)) = 1;
         """)
         audits.append(_audit_source_dates(
             con, "PRESCRIBING", "drug_exposure", "_temp_prescribing", "PRESCRIBINGID",
@@ -2543,7 +2559,7 @@ def load_drug_exposure(con, source_dir, site_id=None, disambiguate_patids=False)
                  END
             WHERE src.MEDADMINID IS NOT NULL
               AND COALESCE(parse_omop_date(src.MEDADMIN_START_DATE), {vo_sdt}) IS NOT NULL
-            QUALIFY ROW_NUMBER() OVER (PARTITION BY src.MEDADMINID) = 1;
+            QUALIFY ROW_NUMBER() OVER (PARTITION BY src.MEDADMINID ORDER BY CAST(src AS VARCHAR)) = 1;
         """)
         audits.append(_audit_source_dates(
             con, "MED_ADMIN", "drug_exposure", "_temp_med_admin", "MEDADMINID",
@@ -2631,7 +2647,7 @@ def load_drug_exposure(con, source_dir, site_id=None, disambiguate_patids=False)
                  END
             WHERE src.DISPENSINGID IS NOT NULL
               AND parse_omop_date(src.DISPENSING_DATE) IS NOT NULL
-            QUALIFY ROW_NUMBER() OVER (PARTITION BY src.DISPENSINGID) = 1;
+            QUALIFY ROW_NUMBER() OVER (PARTITION BY src.DISPENSINGID ORDER BY CAST(src AS VARCHAR)) = 1;
         """)
         audits.append(_audit_source_dates(
             con, "DISPENSING", "drug_exposure", "_temp_dispensing", "DISPENSINGID",
@@ -2663,7 +2679,7 @@ def load_death(con, source_dir, site_id=None, disambiguate_patids=False):
         ["PATID", "DEATH_DATE", "DEATH_DATE_IMPUTE", "DEATH_SOURCE", "DEATH_MATCH_CONFIDENCE"],
     )
 
-    patid_expr = f"src.PATID || '-{site_id}'" if (disambiguate_patids and site_id is not None) else "src.PATID"
+    patid_expr = _patid_with_site(site_id, disambiguate_patids)
 
     run_insert(con, "DEATH", f"""
         INSERT INTO death (
@@ -2784,7 +2800,7 @@ def load_enrollment_spans(con, source_dir, site_id=None, disambiguate_patids=Fal
     hi = f"DATE '{_iso_date(max_date, 'max_date')}'" if max_date is not None else "CURRENT_DATE"
     open_hi = f"DATE '{_iso_date(open_end, 'open_end')}'" if open_end is not None else hi
     prepare_source_view(con, "_temp_enrollment", path, ["PATID", "ENR_START_DATE", "ENR_END_DATE"])
-    patid_expr = f"src.PATID || '-{site_id}'" if (disambiguate_patids and site_id is not None) else "src.PATID"
+    patid_expr = _patid_with_site(site_id, disambiguate_patids)
     con.execute("DROP TABLE IF EXISTS _enrollment_spans;")
     con.execute(f"""
         CREATE TEMPORARY TABLE _enrollment_spans AS
@@ -3107,14 +3123,21 @@ def _atomic(con):
 
 
 _FULL_RELOAD_TABLES = (
-    "drug_era", "condition_era", "observation_period", "death", "drug_exposure", "observation", "measurement",
-    "procedure_occurrence", "condition_occurrence", "visit_occurrence", "person_address_history", "person",
-    "location", "provider", "care_site", "cdm_source",
+    "drug_era", "condition_era", "observation_period", "death", "drug_exposure", "device_exposure", "observation",
+    "measurement", "procedure_occurrence", "condition_occurrence", "payer_plan_period", "cost", "visit_occurrence",
+    "person_address_history", "person", "location", "provider", "care_site", "cdm_source",
 )
 
 
+def _etl_output_tables(con) -> list[str]:
+    """The tables a full-mode ETL fills that already hold rows (empty list for a fresh database)."""
+    have = {r[0].lower() for r in con.execute("SELECT table_name FROM information_schema.tables").fetchall()}
+    return [t for t in _FULL_RELOAD_TABLES if t in have and fetchone(con.execute(f"SELECT 1 FROM {t} LIMIT 1"))]
+
+
 def _reset_clinical_tables(con):
-    """Empty the tables a full-mode ETL populates so a re-run replaces rather than doubles them (C-02)."""
+    """Empty the tables a full-mode ETL populates so a re-run replaces rather than doubles them (C-02). Includes
+    ``device_exposure`` (drug records routed to the Device domain), ``payer_plan_period`` and ``cost`` (encounter fields)."""
     have = {r[0] for r in con.execute("SELECT table_name FROM information_schema.tables").fetchall()}
     con.execute("BEGIN")
     try:
@@ -3150,8 +3173,15 @@ def etl_pcornet(
     data_cutoff="auto",
     mode="full",
     since=None,
+    overwrite=False,
 ):
     """Run full PCORnet -> OMOP CDM v5.4 pipeline.
+
+    A full run (``mode="full"``) refuses a database that already holds ETL output and raises ``ValueError`` naming the
+    tables that have rows, because loading again would replace them. ``overwrite=True`` empties those tables (every table
+    in ``_FULL_RELOAD_TABLES``: clinical events, eras, observation periods, person, location, provider, care_site,
+    device_exposure, payer_plan_period, cost, cdm_source) and loads afresh. The vocabulary tables are never touched.
+    ``mode="append"`` ignores ``overwrite``.
 
     ``mode="append"`` (with ``since`` = ISO date) adds only newly arrived rows to an existing database: patients,
     providers and encounters already present are skipped (matched on their source values), event rows (diagnosis,
@@ -3197,6 +3227,8 @@ def etl_pcornet(
 
     if disambiguate_patids and site_id is None:
         raise ValueError("disambiguate_patids requires site_id to be specified.")
+    if site_id is not None:
+        _site_suffix_sql(site_id)  # refuses a site_id that is not a whole number before anything is written
 
     if not (use_enrollment is True or use_enrollment is False or use_enrollment == "auto"):
         raise ValueError('use_enrollment must be "auto", True or False.')
@@ -3229,9 +3261,18 @@ def etl_pcornet(
     if append:
         _APPEND["since"] = since
         if disambiguate_patids:
-            _APPEND["patid_suffix"] = f"-{site_id}"
+            _APPEND["patid_suffix"] = _site_suffix_sql(site_id)
         print(f"Append mode: new patients/providers/encounters and events dated >= {since}.")
     else:
+        loaded = _etl_output_tables(con)
+        if loaded and not overwrite:
+            con.close()
+            raise ValueError(
+                f"{db_path} already holds ETL output (rows in: {', '.join(loaded)}). A full run would replace it: pass "
+                "overwrite=True (CLI: --overwrite) to empty these tables and load again, or use mode='append' to add new rows."
+            )
+        if loaded:
+            print(f"overwrite=True: emptying {len(loaded)} table(s) before loading: {', '.join(loaded)}")
         _reset_clinical_tables(con)
         load_care_site(con, source_dir, site_id=site_id, site_anon=site_anon, site_name=site_name)
     load_provider(con, source_dir)
@@ -3336,6 +3377,7 @@ def main():
     parser.add_argument("--key-check", choices=["warn", "raise", "ignore"], default="warn", help="Compare distinct source ids with distinct surrogate keys after the build")
     parser.add_argument("--use-enrollment", choices=["auto", "true", "false"], default="auto", help="Build observation_period from the PCORnet ENROLLMENT file")
     parser.add_argument("--enrollment-type-concept-id", type=int, default=0, help="period_type_concept_id for enrolment-derived periods")
+    parser.add_argument("--overwrite", action="store_true", help="Empty the CDM tables of a database that already holds ETL output, then load again")
     args = parser.parse_args()
 
     etl_pcornet(
@@ -3354,6 +3396,7 @@ def main():
         key_check=args.key_check,
         use_enrollment={"auto": "auto", "true": True, "false": False}[args.use_enrollment],
         enrollment_type_concept_id=args.enrollment_type_concept_id,
+        overwrite=args.overwrite,
     )
 
 

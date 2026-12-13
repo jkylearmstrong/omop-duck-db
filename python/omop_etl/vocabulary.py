@@ -89,6 +89,10 @@ def load_vocabulary(vocab_dir, db_path="omop_cdm.duckdb", sanitize_cpt4=True, sa
         tables: Optional iterable of vocabulary table names to (re)load, e.g.
             ``["concept", "concept_relationship"]``; default loads every table found.
         drop_indexes: Drop user indexes on the target tables before the bulk load and recreate them afterwards.
+
+    Returns:
+        True when every matched table loaded. False when any load failed and was rolled back, and then a ``UserWarning``
+        names the failed tables, so a caller that ignores the return value still hears about a partial vocabulary.
     """
     if not os.path.isdir(vocab_dir):
         raise FileNotFoundError(f"Vocabulary directory not found: {vocab_dir}")
@@ -123,6 +127,7 @@ def load_vocabulary(vocab_dir, db_path="omop_cdm.duckdb", sanitize_cpt4=True, sa
                 con.execute(f"DROP INDEX {_sql_identifier(name)}")
 
     all_ok = True
+    failed: list[str] = []
     loaded = 0
 
     # 1. Load standard vocabulary tables
@@ -138,6 +143,7 @@ def load_vocabulary(vocab_dir, db_path="omop_cdm.duckdb", sanitize_cpt4=True, sa
             if wanted is not None:
                 print(f"Error: no {table_name}.csv found in {vocab_dir}")
                 all_ok = False
+                failed.append(f"{table_name} (no file)")
             continue
 
         print(f"Reloading {table_name.upper()} from {os.path.basename(file_path)} ...")
@@ -196,6 +202,7 @@ def load_vocabulary(vocab_dir, db_path="omop_cdm.duckdb", sanitize_cpt4=True, sa
             con.execute("ROLLBACK")
             print(f"  Error loading {table_name}: {e} - rolled back, table unchanged")
             all_ok = False
+            failed.append(f"{table_name} ({e})")
 
     # 2. If separate CONCEPT_CPT4.csv exists, ingest/sanitize it into concept
     if "concept_cpt4" in vocab_files and "concept" in existing_tables and (wanted is None or "concept" in wanted):
@@ -235,16 +242,21 @@ def load_vocabulary(vocab_dir, db_path="omop_cdm.duckdb", sanitize_cpt4=True, sa
             con.execute("ROLLBACK")
             print(f"  Error: failed to load CONCEPT_CPT4.csv: {e} - rolled back")
             all_ok = False
+            failed.append(f"CONCEPT_CPT4.csv ({e})")
 
     if loaded == 0:
         print("Error: no vocabulary tables were loaded (does the database have the CDM schema, and do the files match?)")
         all_ok = False
+        failed.append("no vocabulary table loaded")
 
     try:
         for _name, sql in saved_indexes:
             con.execute(sql)
     finally:
         con.close()
+    if not all_ok:
+        warnings.warn("load_vocabulary: the vocabulary is incomplete; these loads failed and were rolled back: "
+                      + "; ".join(failed) + ". Mapping against it gives concept 0 for codes it lacks.", UserWarning, stacklevel=2)
     return all_ok
 
 

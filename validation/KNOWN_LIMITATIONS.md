@@ -28,6 +28,8 @@ removes a limitation.
 ## Privacy (OMCP)
 
 - Small-cell suppression is not differential privacy.
+- `with_laplace_noise()` (formerly `with_differential_privacy()`) is the Laplace mechanism only. It keeps no privacy budget
+  and does not bound each person's contribution; the caller must do both before calling a release differentially private.
 - It does not stop differencing (two allowed queries subtracted) or probing with `HAVING COUNT(*) = k`.
 - A mean of a 0/1 indicator (`AVG(CASE WHEN ... THEN 1 ELSE 0 END)`) is not recognised as a share and is returned as it is.
 - A share is allowed only in the outermost `SELECT`; queries that compute one in a CTE or subquery are refused rather than checked.
@@ -36,4 +38,4 @@ removes a limitation.
 ## Software
 
 - Coverage floors are overall only (Python 88%, R 82%); critical-module targets are goals, not enforced. There is no mutation testing.
-- CI runs on Linux; Windows and macOS are checked by hand only.
+- CI runs the R and Python test suites on Linux and Windows; macOS is checked by hand only.

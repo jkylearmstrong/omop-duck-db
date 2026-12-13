@@ -1,5 +1,5 @@
 #!/usr/bin/env Rscript
-# Usage: Rscript inst/scripts/etl_pcornet.R --source-dir "path/to/pcornet_extract" [--db-path omop_cdm.duckdb] [--central-vocab vocab.duckdb] [--site-id 1] [--site-anon "Site A"] [--site-name "Hospital System A"] [--disambiguate-patids] [--auto-resources] [--memory-limit 16GB] [--threads N] [--temp-dir DIR] [--key-check warn|raise|ignore] [--use-enrollment auto|true|false] [--enrollment-type-concept-id N]
+# Usage: Rscript inst/scripts/etl_pcornet.R --source-dir "path/to/pcornet_extract" [--db-path omop_cdm.duckdb] [--central-vocab vocab.duckdb] [--site-id 1] [--site-anon "Site A"] [--site-name "Hospital System A"] [--disambiguate-patids] [--auto-resources] [--memory-limit 16GB] [--threads N] [--temp-dir DIR] [--key-check warn|raise|ignore] [--use-enrollment auto|true|false] [--enrollment-type-concept-id N] [--overwrite]
 if (requireNamespace("pkgload", quietly = TRUE) && file.exists("DESCRIPTION")) {
   pkgload::load_all(".", quiet = TRUE)
 } else {
@@ -42,6 +42,7 @@ etl_pcornet(
   temp_dir = get_arg("--temp-dir"),
   key_check = get_arg("--key-check", "warn"),
   use_enrollment = use_enrollment,
-  enrollment_type_concept_id = as.integer(get_arg("--enrollment-type-concept-id", "0"))
+  enrollment_type_concept_id = as.integer(get_arg("--enrollment-type-concept-id", "0")),
+  overwrite = has_flag("--overwrite")
 )
 

@@ -26,5 +26,10 @@ such as row-order invariance), **Adversarial** (an attempt to get around a contr
 | ET-01 | 3 R/Python ETL parity | `tests/test_etl_parity.py`, `tests/cross_language/` | Other language | Cross-language | — |
 | ET-02 | 3 keys and data quality | `tests/test_schema_keys_numeric.py`, `tests/test_dqd_concept_level.py` | OHDSI DQD | Independent | — |
 | FD-01 | 4 pooling refuses incompatible bundles | `tests/test_run_provenance_0490.py` | — | Regression | 0.49.0 |
+| ET-03 | 3 a second full ETL run refuses without `overwrite`; `overwrite` empties every table the ETL fills | `tests/test_review_2026_12_13.py::test_second_full_run_refuses_without_overwrite`, `test_overwrite_empties_device_payer_and_cost_too` / `tests/testthat/test-review-2026-12-13.R` | README contract | Regression | review 2026-12-13 |
+| ET-04 | 3 `site_id` must be a whole number before it reaches SQL text | `test_site_suffix_refuses_anything_else`, `test_etl_refuses_a_quoted_site_id_before_writing` / R | — | Adversarial | review 2026-12-13 |
+| ET-05 | 3 duplicated source ids keep the same row whatever the input order | `test_duplicate_facility_row_choice_is_order_independent`, `test_source_dedup_has_a_tiebreak_everywhere` / R | — | Property | review 2026-12-13 |
+| ET-06 | 3 a partial vocabulary load warns | `test_partial_vocabulary_load_warns` / R | — | Regression | review 2026-12-13 |
+| PR-03 | 4 Laplace noise: moments of Laplace(0, b), drawn once, inputs checked | `test_laplace_noise_has_laplace_moments`, `test_laplace_noise_is_drawn_once_and_seedable` / R | Analytical (E\|X\| = b, Var = 2b², tail 5%) | Analytical, Regression | review 2026-12-13 |
 
 To do: fill the *Added in* column for older tests, and add rows as Milestones 2 to 5 land.

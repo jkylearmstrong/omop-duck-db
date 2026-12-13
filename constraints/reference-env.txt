@@ -1,0 +1,5 @@
+# The reference environment's exact pyarrow pin (config/reference_env.json "versions"). The package itself accepts the
+# wider ranges in pyproject.toml so it installs next to other libraries; to match the verified release image, install with:
+#   pip install -c constraints/reference-env.txt "omop-duck-db[...]"
+# For the shallow-models paper's DuckDB 1.5.6 path use constraints/paper-duckdb.txt as well.
+pyarrow==23.0.1

@@ -200,7 +200,10 @@ def _section_sites(text: str, heading: str = "Table 5", caption: str | None = r"
     """Site labels in the order they appear in a table section of the document text (the table, not a mention). With ``caption``
     (a regular expression), the section is the last ``Table <n>:`` caption whose title matches it, whatever its number: the manuscript
     numbers tables in reading order, so the cross-site table is not always Table 5. Without a match (or with ``caption=None``) it is
-    the last ``heading:`` caption. The section ends at the next ``Table <n>:`` caption."""
+    the last ``heading:`` caption. The section ends at the next ``Table <n>:`` caption. PDF text extraction can split a word with
+    a kerning space ("T able 5:", "Si te A"), so those splits are joined first."""
+    text = re.sub(r"\bT\s+able(?=\s+[0-9S])", "Table", text)
+    text = re.sub(r"\bSi\s+te(?=\s+[A-Z]{1,2}\b)", "Site", text)
     caps = list(re.finditer(r"Table [0-9S]+\w*\s*:", text))
     hit = [m for m in caps if caption and re.search(caption, re.sub(r"\s+", " ", text[m.end():m.end() + 160]))]
     starts = [hit[-1].start()] if hit else [m.start() for m in re.finditer(re.escape(heading) + r"\s*:", text)]

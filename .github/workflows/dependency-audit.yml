@@ -1,0 +1,46 @@
+name: dependency-audit
+
+# Known-vulnerability scan of the Python dependencies (2026-12-13 review, F19): pip-audit against the PyPI advisory
+# database, for the core install and for the release image's pins (constraints/reference-env.txt).
+on:
+  push:
+    branches: [main]
+    paths: ["pyproject.toml", "python/requirements.txt", "constraints/**", ".github/workflows/dependency-audit.yml"]
+  pull_request:
+    paths: ["pyproject.toml", "python/requirements.txt", "constraints/**", ".github/workflows/dependency-audit.yml"]
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pip-audit:
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [core, reference]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the package
+        run: |
+          python -m venv /tmp/audit
+          if [ "${{ matrix.env }}" = "reference" ]; then
+            /tmp/audit/bin/pip install -c constraints/reference-env.txt .
+          else
+            /tmp/audit/bin/pip install .
+          fi
+      - name: pip-audit
+        run: |
+          python -m pip install pip-audit
+          python -m pip_audit --path "$(/tmp/audit/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" --skip-editable --desc

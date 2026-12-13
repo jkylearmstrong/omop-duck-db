@@ -8,6 +8,7 @@
 #' @return Invisibly, `NULL`.
 #' @export
 gdrive_upload_snapshot <- function() {
+  .require_packages("googledrive", "gdrive_upload_snapshot()")
   drive_folder <- .gdrive_folder()
   for (f in .synced_files()) {
     if (!file.exists(f)) {
@@ -32,6 +33,7 @@ gdrive_upload_snapshot <- function() {
 #' @return Invisibly, `NULL`.
 #' @export
 gdrive_download_latest <- function() {
+  .require_packages("googledrive", "gdrive_download_latest()")
   drive_folder <- .gdrive_folder()
   remote_files <- googledrive::drive_ls(path = drive_folder)
   if (nrow(remote_files) == 0) {

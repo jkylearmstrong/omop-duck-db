@@ -21,7 +21,7 @@ def test_full_mode_rerun_does_not_double_tables(tmp_path):
     db = tmp_path / "cdm.duckdb"
     etl_pcornet(str(SAMPLE_DIR), str(db), build_schema_flag=True, key_check="ignore")
     first = {t: _count(db, t) for t in ("person", "visit_occurrence", "condition_occurrence", "measurement", "care_site")}
-    etl_pcornet(str(SAMPLE_DIR), str(db), build_schema_flag=True, key_check="ignore")
+    etl_pcornet(str(SAMPLE_DIR), str(db), build_schema_flag=True, key_check="ignore", overwrite=True)
     assert {t: _count(db, t) for t in first} == first
     assert first["person"] > 0
 

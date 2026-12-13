@@ -180,15 +180,89 @@ with_cell_suppression <- function(con,
   target
 }
 
-#' Create Privacy-Preserving View with Differential Privacy Laplace Noise
+#' Add Laplace Noise to Count Columns (Laplace Mechanism, Not a DP Guarantee)
+#'
+#' Writes a table holding `view_name` with Laplace(0, `sensitivity` / `epsilon`) noise added to each count column:
+#' each count becomes `GREATEST(0, ROUND(count + noise))`, with a fresh draw per cell taken once, when the table is
+#' written. Reading the table again returns the same values (a view would redraw on every read, and averaging repeated
+#' reads would recover the true counts). The draw is the inverse-CDF Laplace `-b * sign(u) * ln(1 - 2|u|)`,
+#' `u ~ Uniform[-0.5, 0.5)`.
+#'
+#' This is the Laplace mechanism only, not a differential-privacy guarantee for a release. That needs, from the
+#' caller: every person changes each count by at most `sensitivity` (one row per person per cell, or contributions
+#' clamped); `epsilon` is spent per cell and per release, and the budget adds up across cells a person appears in and
+#' across repeated releases (no ledger is kept here); and the noisy counts are not combined with exact ones from the
+#' same data. For disclosure control of shared aggregates use the small-cell suppression helpers instead.
 #'
 #' @param con Active DuckDB connection (DBI::dbConnect).
 #' @param view_name Source view or table name.
-#' @param output_view Target view name (default: `"dp_" || view_name`).
-#' @param epsilon Differential privacy budget parameter (default 1.0).
-#' @param delta Privacy failure bound (default 1e-5).
-#' @param count_columns Optional character vector of count columns to privatize.
-#' @return Name of created privacy view.
+#' @param count_columns Character vector naming the count columns to perturb (no auto-detection).
+#' @param output_table Target table name (default `"noisy_" || view_name`); replaced if it exists.
+#' @param epsilon Privacy-loss parameter of each cell's draw (> 0).
+#' @param sensitivity Most one person can change a count (> 0); the noise scale is `sensitivity / epsilon`.
+#' @param seed Optional value in \[-1, 1\] passed to DuckDB `setseed` first, for reproducible tests.
+#' @return Name of the table written.
+#' @export
+with_laplace_noise <- function(con,
+                               view_name,
+                               count_columns,
+                               output_table = NULL,
+                               epsilon = 1.0,
+                               sensitivity = 1.0,
+                               seed = NULL) {
+  if (!inherits(con, "duckdb_connection")) stop("`con` must be a DuckDB connection.", call. = FALSE)
+  if (!is.numeric(epsilon) || length(epsilon) != 1L || !is.finite(epsilon) || epsilon <= 0) {
+    stop("`epsilon` must be a finite number > 0.", call. = FALSE)
+  }
+  if (!is.numeric(sensitivity) || length(sensitivity) != 1L || !is.finite(sensitivity) || sensitivity <= 0) {
+    stop("`sensitivity` must be a finite number > 0.", call. = FALSE)
+  }
+  if (missing(count_columns) || !is.character(count_columns) || length(count_columns) == 0L) {
+    stop("`count_columns` must name at least one count column.", call. = FALSE)
+  }
+  .check_ident(view_name, "view_name")
+  target <- .check_ident(if (!is.null(output_table)) output_table else paste0("noisy_", sub(".*\\.", "", view_name)),
+                         "output_table")
+  col_names <- DBI::dbGetQuery(con, sprintf("DESCRIBE SELECT * FROM %s LIMIT 0", view_name))$column_name
+  miss <- setdiff(count_columns, col_names)
+  if (length(miss)) stop(sprintf("count_columns not in %s: %s", view_name, paste(miss, collapse = ", ")), call. = FALSE)
+  scale <- as.numeric(sensitivity) / as.numeric(epsilon)
+  if (!is.null(seed)) {
+    if (!is.numeric(seed) || length(seed) != 1L || is.na(seed) || seed < -1 || seed > 1) {
+      stop("`seed` must lie in [-1, 1] (DuckDB setseed).", call. = FALSE)
+    }
+    DBI::dbGetQuery(con, sprintf("SELECT setseed(%.17g)", seed))
+  }
+  targets <- unique(count_columns)
+  draws <- paste(sprintf("random() - 0.5 AS __lap_u%d", seq_along(targets) - 1L), collapse = ", ")
+  select_exprs <- vapply(col_names, function(col) {
+    q <- paste0('"', gsub('"', '""', col, fixed = TRUE), '"')
+    i <- match(col, targets)
+    if (is.na(i)) return(q)
+    u <- sprintf("__lap_u%d", i - 1L)
+    sprintf("GREATEST(0, ROUND(CAST(%s AS DOUBLE) + (-%.17g * sign(%s) * ln(GREATEST(1e-300, 1.0 - 2.0 * abs(%s)))))) AS %s",
+            q, scale, u, u, q)
+  }, character(1))
+  DBI::dbExecute(con, sprintf("CREATE OR REPLACE TABLE %s AS SELECT %s FROM (SELECT *, %s FROM %s) _lap",
+                              target, paste(select_exprs, collapse = ", "), draws, view_name))
+  target
+}
+
+#' Deprecated: Laplace Noise Under an Old Name
+#'
+#' Deprecated name of [with_laplace_noise()]; it never gave an (epsilon, delta) differential-privacy guarantee. Kept so
+#' existing scripts run: it warns, ignores `delta`, picks count columns by name when `count_columns` is `NULL`
+#' (`count`, `n_patients`, `n_subjects`, `_n`, `subjects`), and writes the table `output_view` (default
+#' `"dp_" || view_name`) with the noise drawn once. Before 0.50 it built a view whose noise was redrawn on every read
+#' from two independent uniforms (not a Laplace draw).
+#'
+#' @param con Active DuckDB connection (DBI::dbConnect).
+#' @param view_name Source view or table name.
+#' @param output_view Target table name (default: `"dp_" || view_name`).
+#' @param epsilon Privacy-loss parameter of each cell's draw (default 1.0).
+#' @param delta Ignored (never used).
+#' @param count_columns Optional character vector of count columns.
+#' @return Name of the table written.
 #' @export
 with_differential_privacy <- function(con,
                                       view_name,
@@ -196,36 +270,17 @@ with_differential_privacy <- function(con,
                                       epsilon = 1.0,
                                       delta = 1e-5,
                                       count_columns = NULL) {
-  if (!inherits(con, "duckdb_connection")) stop("`con` must be a DuckDB connection.", call. = FALSE)
-  if (epsilon <= 0) stop("`epsilon` must be strictly positive.", call. = FALSE)
-
-  target <- if (!is.null(output_view)) output_view else paste0("dp_", view_name)
-  cols_df <- DBI::dbGetQuery(con, sprintf("DESCRIBE SELECT * FROM %s LIMIT 0;", view_name))
-  col_names <- cols_df$column_name
-
-  target_counts <- if (!is.null(count_columns)) {
-    count_columns
-  } else {
-    col_names[grepl("(?i)count|n_patients|n_subjects|_n|subjects", col_names)]
+  .Deprecated("with_laplace_noise", msg = paste(
+    "with_differential_privacy() is deprecated: it is Laplace noise, not a differential-privacy guarantee, and delta was",
+    "never used. Call with_laplace_noise() and read its documentation."))
+  if (is.null(count_columns)) {
+    cols <- DBI::dbGetQuery(con, sprintf("DESCRIBE SELECT * FROM %s LIMIT 0;", view_name))$column_name
+    count_columns <- cols[grepl("(?i)count|n_patients|n_subjects|_n|subjects", cols, perl = TRUE)]
   }
-
-  scale <- 1.0 / as.numeric(epsilon)
-  select_exprs <- vapply(col_names, function(col) {
-    if (col %in% target_counts) {
-      laplace_sql <- sprintf(
-        "(CASE WHEN random() <= 0.5 THEN %f * ln(GREATEST(1e-12, 2.0 * random())) ELSE -%f * ln(GREATEST(1e-12, 2.0 * (1.0 - random()))) END)",
-        scale, scale
-      )
-      sprintf("GREATEST(0, ROUND(CAST(%s AS DOUBLE) + %s)) AS %s", col, laplace_sql, col)
-    } else {
-      col
-    }
-  }, character(1))
-
-  sql <- sprintf("CREATE OR REPLACE VIEW %s AS SELECT %s FROM %s;",
-                 target, paste(select_exprs, collapse = ", "), view_name)
-  DBI::dbExecute(con, sql)
-  target
+  if (!length(count_columns)) stop(sprintf("no count columns found in %s; pass count_columns.", view_name), call. = FALSE)
+  with_laplace_noise(con, view_name, count_columns,
+                     output_table = if (!is.null(output_view)) output_view else paste0("dp_", view_name),
+                     epsilon = epsilon)
 }
 
 #' Check Cross-Database Concept Frequency Discrepancy

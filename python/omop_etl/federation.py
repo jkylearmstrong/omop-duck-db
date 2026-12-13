@@ -8,6 +8,7 @@ views (v_person, v_visit_occurrence, etc.) with site provenance.
 from __future__ import annotations
 
 from typing import Any, Dict, Mapping, Optional, Sequence, Union
+import math
 import os
 import re
 import duckdb
@@ -41,6 +42,7 @@ __all__ = [
     "FederatedConsortium",
     "with_cell_suppression",
     "with_differential_privacy",
+    "with_laplace_noise",
     "check_cross_database_discrepancy",
     "federated_meta_analysis",
     "FederatedMetaAnalysisResult",
@@ -229,6 +231,78 @@ def with_cell_suppression(
     return target
 
 
+def _laplace_sql(u: str, scale: float) -> str:
+    """Laplace(0, scale) by inverse CDF from ``u`` ~ Uniform[-0.5, 0.5): ``-scale * sign(u) * ln(1 - 2|u|)``."""
+    return f"(-{scale!r} * sign({u}) * ln(GREATEST(1e-300, 1.0 - 2.0 * abs({u}))))"
+
+
+def with_laplace_noise(
+    con: duckdb.DuckDBPyConnection,
+    view_name: str,
+    count_columns: Sequence[str],
+    output_table: Optional[str] = None,
+    epsilon: float = 1.0,
+    sensitivity: float = 1.0,
+    seed: Optional[float] = None,
+) -> str:
+    """Writes a table holding ``view_name`` with Laplace(0, ``sensitivity`` / ``epsilon``) noise added to each count column.
+
+    Each count becomes ``GREATEST(0, ROUND(count + noise))``, with a fresh noise draw per cell taken once, when the table is
+    written: reading the table again returns the same values (a view would redraw on every read, and averaging repeated
+    reads would recover the true counts).
+
+    This is the Laplace mechanism only, not a differential-privacy guarantee for a release. That needs, from the caller:
+    every person changes each count by at most ``sensitivity`` (one row per person per cell, or contributions clamped);
+    ``epsilon`` is spent per cell and per release, and the budget adds up across cells a person appears in and across
+    repeated releases (no ledger is kept here); and the noisy counts are not combined with exact ones from the same data.
+    For disclosure control of shared aggregates, use the small-cell suppression in ``omop_etl.disclosure``.
+
+    Args:
+        con: Active DuckDB connection.
+        view_name: Source table or view.
+        count_columns: The count columns to perturb (named explicitly; there is no auto-detection).
+        output_table: Target table name (default ``f"noisy_{view_name}"``); replaced if it exists.
+        epsilon: Privacy-loss parameter of each cell's draw (> 0).
+        sensitivity: Most one person can change a count (> 0); the noise scale is ``sensitivity / epsilon``.
+        seed: Optional value in [-1, 1] passed to DuckDB ``setseed`` first, for reproducible tests.
+
+    Returns:
+        The name of the table written.
+    """
+    from omop_etl.sqlsafe import check_ident
+
+    if not (epsilon > 0 and math.isfinite(epsilon)):
+        raise ValueError("epsilon must be a finite number > 0.")
+    if not (sensitivity > 0 and math.isfinite(sensitivity)):
+        raise ValueError("sensitivity must be a finite number > 0.")
+    if isinstance(count_columns, str) or not count_columns:
+        raise ValueError("count_columns must name at least one count column (a list of column names).")
+    check_ident(view_name, "view_name")
+    target = check_ident(output_table or f"noisy_{view_name.split('.')[-1]}", "output_table")
+    col_names = [c[0] for c in con.execute(f"DESCRIBE SELECT * FROM {view_name} LIMIT 0").fetchall()]
+    missing = [c for c in count_columns if c not in col_names]
+    if missing:
+        raise ValueError(f"count_columns not in {view_name}: {missing}")
+    scale = float(sensitivity) / float(epsilon)
+    if seed is not None:
+        if not -1.0 <= float(seed) <= 1.0:
+            raise ValueError("seed must lie in [-1, 1] (DuckDB setseed).")
+        con.execute(f"SELECT setseed({float(seed)!r})")
+    targets = list(dict.fromkeys(count_columns))
+    draws = ", ".join(f"random() - 0.5 AS __lap_u{i}" for i in range(len(targets)))
+    select_exprs = []
+    for col in col_names:
+        q = '"' + col.replace('"', '""') + '"'
+        if col in targets:
+            u = f"__lap_u{targets.index(col)}"
+            select_exprs.append(f"GREATEST(0, ROUND(CAST({q} AS DOUBLE) + {_laplace_sql(u, scale)})) AS {q}")
+        else:
+            select_exprs.append(q)
+    con.execute(f"CREATE OR REPLACE TABLE {target} AS SELECT {', '.join(select_exprs)} "
+                f"FROM (SELECT *, {draws} FROM {view_name}) _lap")
+    return target
+
+
 def with_differential_privacy(
     con: duckdb.DuckDBPyConnection,
     view_name: str,
@@ -237,62 +311,23 @@ def with_differential_privacy(
     delta: float = 1e-5,
     count_columns: Optional[list[str]] = None,
 ) -> str:
-    """Creates a privacy-preserving view adding calibrated Laplace noise to count aggregates.
+    """Deprecated name of :func:`with_laplace_noise`; it never gave an (epsilon, delta) differential-privacy guarantee.
 
-    Implements (epsilon, delta)-Differential Privacy for consortium queries.
-    Adds Laplace(0, 1/epsilon) noise:
-        Count* = GREATEST(0, ROUND(Count + Laplace(0, 1/epsilon)))
-
-    Args:
-        con: Active DuckDB connection.
-        view_name: Source table or view to protect.
-        output_view: Target view name (default: f"dp_{view_name}").
-        epsilon: Differential privacy budget parameter (default 1.0).
-        delta: Privacy failure probability bound (default 1e-5).
-        count_columns: List of count columns to privatize (auto-detected if None).
-
-    Returns:
-        str: Name of created differentially private view.
+    Kept so existing scripts run. It warns, ignores ``delta``, picks count columns by name when ``count_columns`` is None
+    (``count``, ``n_patients``, ``n_subjects``, ``_n``, ``subjects``), and writes the table ``output_view`` (default
+    ``f"dp_{view_name}"``) with the noise drawn once. Before 0.50 it built a view whose noise was redrawn on every read
+    from two independent uniforms (not a Laplace draw). Read :func:`with_laplace_noise` for what the caller must supply.
     """
-    if epsilon <= 0:
-        raise ValueError("Differential privacy budget epsilon must be strictly positive.")
+    import warnings
 
-    target = output_view or f"dp_{view_name}"
-    cols_info = con.execute(f"DESCRIBE SELECT * FROM {view_name} LIMIT 0;").fetchall()
-    col_names = [c[0] for c in cols_info]
-
+    warnings.warn("with_differential_privacy() is deprecated: it is Laplace noise, not a differential-privacy guarantee, and "
+                  "delta was never used. Call with_laplace_noise() and read its docstring.", FutureWarning, stacklevel=2)
     if count_columns is None:
-        target_counts = [
-            c for c in col_names if any(k in c.lower() for k in ("count", "n_patients", "n_subjects", "_n", "subjects"))
-        ]
-    else:
-        target_counts = count_columns
-
-    scale = 1.0 / float(epsilon)
-    select_exprs = []
-    for col in col_names:
-        if col in target_counts:
-            # Calibrated Laplace noise in DuckDB SQL:
-            # If U <= 0.5: scale * ln(2 * U)
-            # If U > 0.5: -scale * ln(2 * (1 - U))
-            laplace_sql = (
-                f"(CASE WHEN random() <= 0.5 "
-                f"THEN {scale} * ln(GREATEST(1e-12, 2.0 * random())) "
-                f"ELSE -{scale} * ln(GREATEST(1e-12, 2.0 * (1.0 - random()))) END)"
-            )
-            select_exprs.append(
-                f"GREATEST(0, ROUND(CAST({col} AS DOUBLE) + {laplace_sql})) AS {col}"
-            )
-        else:
-            select_exprs.append(col)
-
-    sql = f"""
-    CREATE OR REPLACE VIEW {target} AS
-    SELECT {', '.join(select_exprs)}
-    FROM {view_name};
-    """
-    con.execute(sql)
-    return target
+        cols = [c[0] for c in con.execute(f"DESCRIBE SELECT * FROM {view_name} LIMIT 0").fetchall()]
+        count_columns = [c for c in cols if any(k in c.lower() for k in ("count", "n_patients", "n_subjects", "_n", "subjects"))]
+    if not count_columns:
+        raise ValueError(f"no count columns found in {view_name}; pass count_columns.")
+    return with_laplace_noise(con, view_name, count_columns, output_table=output_view or f"dp_{view_name}", epsilon=epsilon)
 
 
 def check_cross_database_discrepancy(

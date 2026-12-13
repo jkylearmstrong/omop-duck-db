@@ -21,7 +21,8 @@
 #'   `c("concept", "concept_relationship")`. Default loads every table found.
 #' @param drop_indexes Drop user indexes on the target tables before the bulk load and recreate them afterwards.
 #' @return `TRUE` if every matched table loaded successfully, `FALSE` if any
-#'   table failed and was rolled back.
+#'   table failed and was rolled back; then a warning names the failed tables, so a caller that ignores the
+#'   return value still hears about a partial vocabulary.
 #' @export
 load_vocabulary <- function(vocab_dir, db_path = "omop_cdm.duckdb", sanitize_cpt4 = TRUE, sanitize_all_null_names = FALSE,
                             tables = NULL, drop_indexes = FALSE) {
@@ -68,10 +69,12 @@ load_vocabulary <- function(vocab_dir, db_path = "omop_cdm.duckdb", sanitize_cpt
   }
 
   all_ok <- TRUE
+  failed <- character(0)
   loaded <- 0L
   for (m in missing_files) {
     cat("Error: no", paste0(m, ".csv"), "found under", vocab_dir, "\n")
     all_ok <- FALSE
+    failed <- c(failed, paste0(m, " (no file)"))
   }
   for (table_name in names(vocab_files)) {
     if (table_name == "concept_cpt4") next # handled separately below
@@ -134,6 +137,7 @@ load_vocabulary <- function(vocab_dir, db_path = "omop_cdm.duckdb", sanitize_cpt
       error = function(e) {
         DBI::dbExecute(con, "ROLLBACK")
         cat("  Error loading", table_name, ":", conditionMessage(e), "- rolled back, table unchanged\n")
+        failed <<- c(failed, sprintf("%s (%s)", table_name, conditionMessage(e)))
         FALSE
       }
     )
@@ -172,16 +176,22 @@ load_vocabulary <- function(vocab_dir, db_path = "omop_cdm.duckdb", sanitize_cpt
       try(DBI::dbExecute(con, "ROLLBACK"), silent = TRUE)
       cat("  Error: failed to load CONCEPT_CPT4.csv:", conditionMessage(e), "- rolled back\n")
       all_ok <<- FALSE
+      failed <<- c(failed, sprintf("CONCEPT_CPT4.csv (%s)", conditionMessage(e)))
     })
   }
 
   if (loaded == 0L) {
     cat("Error: no vocabulary tables were loaded (does the database have the CDM schema, and do the files match?)\n")
     all_ok <- FALSE
+    failed <- c(failed, "no vocabulary table loaded")
   }
 
   for (sql in saved_indexes) DBI::dbExecute(con, sql)
 
+  if (!all_ok) {
+    warning("load_vocabulary: the vocabulary is incomplete; these loads failed and were rolled back: ",
+            paste(failed, collapse = "; "), ". Mapping against it gives concept 0 for codes it lacks.", call. = FALSE)
+  }
   invisible(all_ok)
 }
 

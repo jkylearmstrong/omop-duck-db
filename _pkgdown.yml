@@ -110,6 +110,7 @@ reference:
   - check_cross_database_discrepancy
   - with_cell_suppression
   - with_differential_privacy
+  - with_laplace_noise
   - audit_cell_suppression
   - consortium_privacy_audit
   - consortium_multivariable_risk_factors

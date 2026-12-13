@@ -86,7 +86,7 @@ def audit_code_list_coverage(
         raise ValueError(f"Unknown domain {domain!r}; expected one of {sorted(set(_DOMAIN_TABLE_MAP.keys()))}.")
 
     default_table, concept_id_col, source_val_col, source_concept_col = _DOMAIN_TABLE_MAP[domain_clean]
-    actual_table = table_name or default_table
+    actual_table = check_ident(table_name or default_table, "table_name")
 
     # Verify table existence
     has_table = fetchone(con.execute(
