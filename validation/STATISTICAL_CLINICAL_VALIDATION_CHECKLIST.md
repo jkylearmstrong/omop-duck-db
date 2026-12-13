@@ -35,7 +35,7 @@ This is an ongoing programme, not a one-off review.
 | 1. Immediate correctness | OMCP share classification; survival `alpha`; competing risks with one event type absent; survival inputs and event-time edge cases; AUPRC and weighted-metric reference tests | Package maintainer | In review | Survival, metric and OMCP reference tests in the Milestone 1 PR; AUPRC ties and OMCP casts in PR 175 | 2026-12-12 |
 | 2. Statistical validation | Propensity scores, weights and overlap, matching, survival and competing-risk simulations, calibration and decision curves | Package maintainer, then independent statistician | In review | Reference tests against `survfit`, `cmprsk::crr`, `WeightIt`, `MatchIt` and `glm`; survival simulation (`validation/results/survival_simulation.md`); register rows CR-04/05, SIM-01, PS-01..03, MT-01/02, CA-01/02. No independent statistician has reviewed it | 2026-12-13 |
 | 3. Cohort and ETL validation | Cohort membership fixtures, phenotype concept sets, index dates and outcome windows, OMOP integrity and reconciliation, vocabulary mapping review | Package maintainer | Partly evidenced | Circe parity, DQD, key checks, cross-language parity; membership case table (CO-03); source-to-target reconciliation and rebuild check (ET-03, ET-04); mapping review template (no review recorded) | 2026-12-13 |
-| 4. Clinical validation | Phenotype specifications, independent clinical review, reference-standard validation, sensitivity and PPV, subgroup and external validation | Clinical reviewer (to be named) | Not started | — | — |
+| 4. Clinical validation | Phenotype specifications, independent clinical review, reference-standard validation, sensitivity and PPV, subgroup and external validation | Clinical reviewer (to be named) | Not started | Templates only (specification, review record); a draft specification of the study cohort with the clinical sections open. No clinical reviewer named, no review recorded | 2026-12-13 |
 | 5. Release governance | Enforced CI and coverage thresholds, mutation testing, validation dossier, statistical and clinical approval | Package maintainer | Partly evidenced | CI, overall coverage floors (Python 88%, R 82%), API freeze, environment pins (section 6) | 2026-12-12 |
 
 Status values: Not started, Partly evidenced, In review, Evidence complete (awaiting sign-off), Signed off.
@@ -112,9 +112,9 @@ misspecification, and bootstrap coverage.
 | Cohort definitions run the same as the OHDSI reference | Native Circe compiler vs CirceR: 896 accepted definitions give the same people and dates on samples of real CDMs (`scripts/ohdsi_parity_circe_on_cdm.R`, `scripts/ohdsi_parity_circe_synthetic.R`) |
 | Inclusion/exclusion, index date, washout, observation period | Study decisions tested (`tests/test_study_decisions.py`); `define_study_cohort` golden and oracle tests (`tests/test_define_study_cohort.py`); a reviewer-readable case table, one person per rule edge, with its test in R and Python (CO-03, `validation/fixtures/cohort_membership_cases.csv`). The Circe and SQL target cohort has its own fixture (`tests/test_target_cohort_circe.py`) |
 | Features from vocabulary hierarchies, not hand lists | Project rule; Charlson from `concept_ancestor` checked against FeatureExtraction (`scripts/ohdsi_parity_charlson.R`) |
-| Versioned phenotype specifications and concept sets | Concept sets in `inst/`; no clinical specification documents yet |
+| Versioned phenotype specifications and concept sets | Concept sets in `inst/`; [`PHENOTYPE_SPECIFICATION_TEMPLATE.md`](PHENOTYPE_SPECIFICATION_TEMPLATE.md); a draft for the study cohort and outcome with the definition filled from the code and the clinical sections open (`phenotypes/readmission_study_cohort.md`) |
 | Outcome ascertainment (readmission, death, transfers) | Documented in the study vignettes; no reviewer-approved classification rules |
-| Clinical review of phenotypes | None |
+| Clinical review of phenotypes | None. Record template: [`CLINICAL_REVIEW_RECORD_TEMPLATE.md`](CLINICAL_REVIEW_RECORD_TEMPLATE.md) |
 
 ## 3. OMOP CDM and ETL integrity
 
@@ -175,8 +175,11 @@ summaries in the repository, patient-level adjudication at the site).
 Present: this checklist, [`TEST_REGISTER.md`](TEST_REGISTER.md), [`KNOWN_LIMITATIONS.md`](KNOWN_LIMITATIONS.md), the survival
 simulation script and its results.
 
+Also present: the phenotype specification and clinical review record templates, a draft specification of the study cohort, and
+the vocabulary mapping review template.
+
 Still to write: `VALIDATION_PLAN.md`, `STATISTICAL_VALIDATION_REPORT.md`, `CLINICAL_VALIDATION_REPORT.md`,
-`validation/OMCP_THREAT_MODEL.md`, phenotype specifications, propensity simulations, ETL reconciliation reports, and
+`validation/OMCP_THREAT_MODEL.md`, specifications of the other shipped phenotypes, propensity simulations, ETL reconciliation reports, and
 clinical review and adjudication records (kept where governance requires).
 
 ## 8. Approval criteria
@@ -202,6 +205,6 @@ Each item is meant to be one pull request.
 - ~~**M2d**~~ (implemented, CA-01/02; bootstrap units in KNOWN_LIMITATIONS) Calibration, Brier and decision-curve reference tests; document bootstrap units.
 - ~~**M3a**~~ (implemented, CO-03) Expected-membership fixtures for each shipped cohort (index date, washout, repeated events, overlapping episodes).
 - ~~**M3b**~~ (implemented, ET-03/04; mapping review is a template) ETL reconciliation report (source-to-target counts, idempotence) and a vocabulary-mapping review template.
-- **M4** Phenotype specification template and clinical review record template (needs a named clinical reviewer; no records invented).
+- ~~**M4**~~ (templates and one draft specification; the review itself needs a named clinical reviewer) Phenotype specification template and clinical review record template (needs a named clinical reviewer; no records invented).
 - **M5a** Critical-module coverage targets and required checks (overall floors are in place); **M5b** mutation testing on survival, metrics and OMCP.
 - **Security** `validation/OMCP_THREAT_MODEL.md` and a test that error messages carry no protected values.
