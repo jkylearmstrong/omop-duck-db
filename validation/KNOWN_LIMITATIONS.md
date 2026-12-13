@@ -50,6 +50,16 @@ removes a limitation.
   writes it to the run manifest (`orphan_rows_dropped`). The site databases of the study are built by a separate builder and
   may still hold such rows; `etl_reconciliation_report` shows them there as `orphans`.
 - Interrupted or partial loads are not tested; rerun a full build (`--build-schema`).
+- Lab units: `RESULT_UNIT` maps to a UCUM concept by exact (case-sensitive) code, then only through the reviewed
+  spellings in `inst/extdata/lab_mappings/ucum_unit_variants.csv`. A source that writes a case-sensitive code in the
+  wrong case (`G` for grams, `S` for seconds) gets the concept that code means in UCUM (gauss, siemens), not what the
+  source meant; spellings not in the table stay 0. The ETL prints the unmapped units; the table is reviewed by hand.
+- Qualitative lab results map only through the reviewed list `result_qual_values.csv` and only to SNOMED Meas Value
+  concepts of those exact names; other values (and NI, UN, OT) stay 0. The list has not been checked against every
+  site's `RESULT_QUAL` values; the counts the ETL prints show what is left.
+- A drug era's `gap_days` counts calendar days with no exposure, end dates included (Jan 1-20 then Feb 1-Mar 2 gives 11).
+  OHDSI's era scripts compute `gap_days` from date differences, which gives 12 for the same exposures; the two differ
+  by one day per gap.
 
 ## Privacy (OMCP)
 

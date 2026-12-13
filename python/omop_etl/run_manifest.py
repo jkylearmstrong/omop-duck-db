@@ -30,6 +30,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from omop_etl.jsonio import strict_dumps  # noqa: E402
 from omop_etl._duckdb_compat import fetchone
+from omop_etl._log import get_logger as _debug_log
 
 __all__ = ["RunManifest", "ManifestVerificationError", "verify_manifest", "file_sha256", "vocabulary_info", "database_fingerprint",
            "run_provenance", "check_pooling_compatibility", "PoolingCompatibilityError", "POOLING_CHECKS"]
@@ -83,8 +84,8 @@ def _pkg_versions() -> dict[str, str | None]:
             from omop_etl import __version__
 
             out["omop-duck-db"] = __version__
-        except Exception:
-            pass
+        except Exception as _exc:
+            _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
     return out
 
 
@@ -104,12 +105,12 @@ def vocabulary_info(con: Any) -> dict[str, Any]:
         for a, b in rows:
             if str(a) == "None" and b is not None:
                 info["vocabulary_version"] = str(b)
-    except Exception:
-        pass
+    except Exception as _exc:
+        _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
     try:
         info["n_concepts"] = int(fetchone(con.execute("SELECT COUNT(*) FROM concept"))[0])
-    except Exception:
-        pass
+    except Exception as _exc:
+        _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
     return info
 
 

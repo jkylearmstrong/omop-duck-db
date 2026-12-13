@@ -108,3 +108,15 @@ Mirrors \code{python/omop_etl/build_omop_cdm.py} table-for-table. Both read the
 same PCORnet-format source directory, share the same schema and concept-resolution
 logic, and generate 100\% deterministic surrogate keys and OHDSI v5.4 tables.
 }
+\examples{
+\dontrun{
+# source_dir holds the PCORnet CSVs (demographic.csv, encounter.csv, diagnosis.csv, ...)
+db <- "omop_site.duckdb"
+build_schema(db_path = db)
+load_vocabulary("path/to/athena_vocabulary", db_path = db)
+res <- etl_pcornet("path/to/pcornet_csv", db, site_id = 1)
+attr(res, "orphans_dropped")   # rows dropped because their patient is missing from DEMOGRAPHIC
+# a second full run refuses unless overwrite = TRUE
+etl_pcornet("path/to/pcornet_csv", db, site_id = 1, overwrite = TRUE)
+}
+}

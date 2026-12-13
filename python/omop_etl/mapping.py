@@ -5,6 +5,9 @@ import os
 
 from omop_etl.paths import sql_path_literal
 from omop_etl._duckdb_compat import fetchone
+from omop_etl._log import get_logger
+
+log = get_logger(__name__)
 
 def sql_str(value):
     """Single-quoted SQL string literal with embedded quotes doubled."""
@@ -213,5 +216,5 @@ def export_unmapped_codes(con, table_name, output_csv, min_frequency=1):
         for r in rows:
             writer.writerow(r)
 
-    print(f"Exported {len(rows)} unmapped codes from {tbl} to {output_csv}")
+    log.info(f"Exported {len(rows)} unmapped codes from {tbl} to {output_csv}")
     return len(rows)

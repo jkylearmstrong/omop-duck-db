@@ -489,7 +489,9 @@ get_cohort_summary <- function(con, cohort_id = NULL) {
 # in python/omop_etl/cohort.py function for function.
 # ------------------------------------------------------------------------------------------------------
 
-.STUDY_VISIT_TYPES <- c(inpatient = 9201, emergency = 9203, outpatient = 9202)
+# "inpatient" is every inpatient stay: 9201 and Emergency Room and Inpatient Visit (262, PCORnet EI), as in the shipped
+# Circe target cohort. "inpatient_only" (9201 alone) is what "inpatient" meant before 0.50.0.
+.STUDY_VISIT_TYPES <- list(inpatient = c(262, 9201), inpatient_only = 9201, emergency = 9203, outpatient = 9202)
 .STUDY_SAMPLING_RULES <- c("first", "last", "random", "stable_random")
 .STUDY_SAMPLE_STAY_RULES <- c(random = "stable_random", earliest = "first", latest = "last", all = "stable_random")
 .STUDY_AGE_METHODS <- c("completed_years", "year_difference")
@@ -1340,7 +1342,7 @@ remap_discharge_status <- function(con, schema = NULL, concept_id = 8717L, dry_r
       } else if (grepl("^[0-9]+$", key)) {
         out <- c(out, as.numeric(key))
       } else {
-        stop(sprintf("Unknown %s '%s'. Use 'inpatient', 'emergency', 'outpatient', or explicit visit_concept_ids.",
+        stop(sprintf("Unknown %s '%s'. Use 'inpatient', 'inpatient_only', 'emergency', 'outpatient', or explicit visit_concept_ids.",
                      name, item), call. = FALSE)
       }
     } else {
@@ -1468,7 +1470,8 @@ remap_discharge_status <- function(con, schema = NULL, concept_id = 8717L, dry_r
 #'
 #' @param con Active DuckDB DBI connection to an OMOP CDM v5.4 database. May be read-only (see
 #'   `materialise`).
-#' @param visit_type Index visit type: `"inpatient"` (visit_concept_id 9201), `"emergency"` (9203),
+#' @param visit_type Index visit type: `"inpatient"` (visit_concept_ids 9201 and 262, Emergency Room and Inpatient
+#'   Visit, since 0.50.0), `"inpatient_only"` (9201 alone, what `"inpatient"` meant before 0.50.0), `"emergency"` (9203),
 #'   `"outpatient"` (9202), explicit visit_concept_ids, or a list/vector mixing both
 #'   (`c("inpatient", "emergency")`). `NULL` accepts any visit. Site-specific concepts are passed as ids.
 #' @param study_window `NULL`, or a length-2 vector/list `c(start, end)` of inclusive bounds on the index visit

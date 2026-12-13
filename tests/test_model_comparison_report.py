@@ -406,3 +406,41 @@ def test_run_challenger_writes_schema2_records_that_render(tmp_path):
     d10 = pd.read_csv(rep / "tables" / "D10_running_E2E.csv", dtype=str)
     assert (d10["Scoring time per 1,000 stays (ms)"] != "not recorded").all()
     assert (rep / "figures" / "F8_top_features_E2E.png").is_file() and (rep / "figures" / "F9_group_importance_E2E.png").is_file()
+
+
+# --- running list item 28: report-generator minors --------------------------------------------------------------------
+
+def test_figure_text_is_written_into_the_png_and_scanned(tmp_path):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    from omop_etl.run_privacy import png_text
+
+    fig, ax = plt.subplots()
+    ax.set_title("AUROC by group")
+    ax.set_xticks([0, 1], ["Site B", "overall"])
+    p = M._save_fig(fig, tmp_path / "figures" / "f.png")
+    plt.close(fig)
+    assert "Site B" in png_text(p.read_bytes()) and "AUROC by group" in png_text(p.read_bytes())
+    found = M._privacy_check(tmp_path, {}, [])
+    assert any("f.png: a site letter" in x for x in found["findings"])
+
+
+def test_merge_ledgers_keeps_every_part_attrs(records, tmp_path):
+    a = M.collect_results([f"R1={records / 'R1'}"])
+    b = M.collect_results([f"R2={records / 'R2'}"])
+    for parts in ((a, b), (b, a)):
+        m = M.merge_ledgers(parts)
+        assert set(m.attrs["records"]) == set(a.attrs["records"]) | set(b.attrs["records"])
+        assert len(m) == len(a) + len(b)
+
+
+def test_facts_name_disagreeing_cutoffs_instead_of_the_first(records):
+    led = M.collect_results([f"R1={records / 'R1'}", f"R2={records / 'R2'}"])
+    recs = list(led.attrs["records"].values())
+    for i, r in enumerate(recs):
+        r["cutoff"], r["n_train"] = ("2021-08-01", 1000) if i == 0 else ("2022-01-01", 1200)
+    f = M.comparison_facts(led)
+    assert f["cutoff"] == ["2021-08-01", "2022-01-01"] and f["n_train"] == [1000, 1200]
+    assert "different cutoffs" in M._cutoff_text(f["cutoff"])

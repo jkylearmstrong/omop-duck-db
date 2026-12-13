@@ -39,7 +39,7 @@ import pandas as pd
 from omop_etl.manuscript_report import _check_aggregate, _md_table, _suppress_small
 from omop_etl.run_record import FAMILIES, INPUT_SETS, model_family
 
-__all__ = ["LEDGER_COLUMNS", "BANNER", "collect_results", "load_ledger_csv", "registry_summary", "comparison_facts", "check_findings",
+__all__ = ["LEDGER_COLUMNS", "BANNER", "collect_results", "load_ledger_csv", "merge_ledgers", "registry_summary", "comparison_facts", "check_findings",
            "scrub_site_labels", "render_model_comparison_report"]
 
 LEDGER_COLUMNS = ["run", "model_id", "family", "arch", "inputs", "feature_set_hash", "n_features", "seeds", "tuned", "platform", "n_heldout",
@@ -185,6 +185,33 @@ def _iter_inputs(paths: Iterable[str | Path] | str | Path) -> list[tuple[str, Pa
     return out
 
 
+def _cutoff_text(c: Any) -> str:
+    """One cutoff as itself; records that disagree are named, not hidden behind the first record's value."""
+    if isinstance(c, (list, tuple)):
+        return "different cutoffs in the run records (" + ", ".join(str(x) for x in c) + ")"
+    return str(c)
+
+
+def merge_ledgers(parts: Sequence[pd.DataFrame]) -> pd.DataFrame:
+    """Concatenate ledgers and merge their ``attrs`` (records, tune, attribution by key; pairwise rows appended), so a
+    ledger CSV given with run records loses nothing whichever comes first (item 28)."""
+    parts = list(parts)
+    if not parts:
+        raise ValueError("no ledger to merge")
+    out = parts[0].copy() if len(parts) == 1 else pd.concat(parts, ignore_index=True)
+    attrs: dict[str, Any] = {"records": {}, "tune": {}, "pairwise": [], "attribution": {}}
+    for p_ in parts:
+        for k, v in (p_.attrs or {}).items():
+            if isinstance(v, Mapping):
+                attrs.setdefault(k, {}).update(v)
+            elif isinstance(v, list):
+                attrs.setdefault(k, []).extend(v)
+            elif v is not None:
+                attrs[k] = v
+    out.attrs = attrs
+    return out
+
+
 def collect_results(paths: Iterable[str | Path] | str | Path, *, champion_id: str = "champion v1") -> pd.DataFrame:
     """The results ledger from run-record folders or files. Each entry is a folder (its ``*_report.json`` files are read, not its
     subfolders), a single report file, or ``RUN=path`` to name the run (default: the folder's name). ``<arch>_tune.json``,
@@ -316,7 +343,16 @@ def comparison_facts(ledger: pd.DataFrame, *, config: Mapping[str, Any] | None =
     passing = led[led["gate_passed"] == True]  # noqa: E712
     best = passing.sort_values("auroc", ascending=False).iloc[0] if len(passing) else None
     recs = ledger.attrs.get("records", {})
-    first = next(iter(recs.values()), {})
+
+    def _one_or_all(values):  # the value every record agrees on, else the sorted distinct values (never the first record's)
+        vals = sorted({str(v) for v in values if v is not None and str(v) not in ("", "nan")})
+        return None if not vals else vals[0] if len(vals) == 1 else vals
+    cutoffs = _one_or_all([r.get("cutoff") or (r.get("provenance") or {}).get("cutoff") for r in recs.values()])
+    n_trains = _one_or_all([r.get("n_train") for r in recs.values()])
+    if isinstance(n_trains, str):
+        n_trains = int(float(n_trains))
+    elif isinstance(n_trains, list):
+        n_trains = sorted(int(float(x)) for x in n_trains)
     n_heldout = sorted({int(x) for x in led["n_heldout"].dropna()})
     by_family = {}
     for fam, g in led.groupby("family"):
@@ -328,8 +364,8 @@ def comparison_facts(ledger: pd.DataFrame, *, config: Mapping[str, Any] | None =
     facts = {
         "banner": BANNER, "generated": generated or _dt.date.today().isoformat(), "package_version": package_version or __version__,
         "label": cfg.get("label"), "primary_comparisons": primaries, "n_exploratory": int(len(led) - len(primaries)),
-        "cutoff": first.get("cutoff") or (first.get("provenance") or {}).get("cutoff") or cfg.get("cutoff"),
-        "n_train": first.get("n_train"), "n_heldout": n_heldout[0] if len(n_heldout) == 1 else n_heldout,
+        "cutoff": cutoffs if cutoffs is not None else cfg.get("cutoff"),
+        "n_train": n_trains, "n_heldout": n_heldout[0] if len(n_heldout) == 1 else n_heldout,
         "heldout_event_rate": _r3(led["event_rate"].dropna().iloc[0]) if led["event_rate"].notna().any() else None,
         "champion_id": cfg.get("champion_id", "champion v1"),
         "champion_auroc": _r3(led["champion_auroc"].dropna().median()) if led["champion_auroc"].notna().any() else None,
@@ -381,7 +417,7 @@ def _summary_sentences(f: Mapping[str, Any]) -> list[str]:
     nh = f.get("n_heldout")
     if isinstance(nh, int):
         rate = f" and a 30-day readmission rate of {100 * f['heldout_event_rate']:.1f}%" if f.get("heldout_event_rate") is not None else ""
-        s.append(f"The temporal hold-out (stays admitted on or after {f.get('cutoff')}) has {nh:,} stays{rate}.")
+        s.append(f"The temporal hold-out (stays admitted on or after {_cutoff_text(f.get('cutoff'))}) has {nh:,} stays{rate}.")
     elif nh:
         s.append(f"The records do not share one hold-out size ({', '.join(f'{x:,}' for x in nh)}): read the comparisons with care.")
     if f.get("champion_auroc") is not None:
@@ -676,8 +712,13 @@ def _fam_style(fam: str) -> tuple[str, str]:
 
 
 def _save_fig(fig, path: Path) -> Path:
+    """Save a figure with every text it draws (titles, axis labels, ticks, legend) also written into the PNG's text chunk,
+    so the privacy check reads what the pixels show (item 28: PNGs were not text-scanned)."""
+    from matplotlib.text import Text
+
     path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(str(path), dpi=150, bbox_inches="tight", facecolor="white")
+    drawn = sorted({t.get_text() for t in fig.findobj(Text) if t.get_visible() and t.get_text().strip()})
+    fig.savefig(str(path), dpi=150, bbox_inches="tight", facecolor="white", metadata={"Description": "\n".join(drawn)})
     return path
 
 
@@ -904,10 +945,13 @@ def _attribution_figures(d12: pd.DataFrame, d13: pd.DataFrame, fig_dir: Path, la
 def _privacy_check(folder: Path, tables: Mapping[str, pd.DataFrame], site_names: Sequence[str]) -> dict[str, Any]:
     from omop_etl.run_privacy import scan_files
 
+    from omop_etl.run_privacy import png_text
+
     findings = []
     for f in sorted(folder.rglob("*")):
-        if f.is_file() and f.suffix.lower() in (".md", ".html", ".csv", ".json"):
-            text = f.read_text(encoding="utf-8")
+        if f.is_file() and f.suffix.lower() in (".md", ".html", ".csv", ".json", ".png"):
+            # a PNG's text chunk holds every text the figure draws (_save_fig), so a site letter on an axis is found
+            text = png_text(f.read_bytes()) if f.suffix.lower() == ".png" else f.read_text(encoding="utf-8")
             if _SITE_TOKEN.search(text):
                 findings.append(f"{f.relative_to(folder).as_posix()}: a site letter")
     for name, t in tables.items():
@@ -917,7 +961,8 @@ def _privacy_check(folder: Path, tables: Mapping[str, pd.DataFrame], site_names:
     hits, skipped = scan_files(sorted(folder.rglob("*")), list(site_names), root=folder) if site_names else ([], [])
     findings += [f"{h[0]}: site name #{h[1] + 1} ({h[2]})" for h in hits]
     return {"checked_site_names": bool(site_names), "n_names": len(site_names), "findings": findings,
-            "not_scanned": [s for s in skipped if not s.split(" (")[0].lower().endswith(".png")]}
+            "not_scanned": [s for s in skipped if not s.split(" (")[0].lower().endswith(".png")],
+            "png_note": "figure text is scanned through the PNG text chunk written by _save_fig; pixels are not OCR-read"}
 
 
 def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *, registry: str | Path | pd.DataFrame | None = None,
@@ -1036,7 +1081,7 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
 
         title = cfg.get("title", "Deep-model comparison on the temporal hold-out")
         sent = _summary_sentences(facts)
-        t2 = [f"Every model was fitted on the stays admitted before {facts.get('cutoff')} and judged on the stays admitted on or after it "
+        t2 = [f"Every model was fitted on the stays admitted before {_cutoff_text(facts.get('cutoff'))} and judged on the stays admitted on or after it "
               f"({facts['n_heldout'] if isinstance(facts['n_heldout'], int) else 'see D1'} held-out stays).",
               f"Each model is compared with {facts['champion_id']}, the manuscript's XGBoost refitted before the cutoff, on the same stays (paired bootstrap).",
               "A model that uses inputs outside the manuscript's feature definition is labelled with them in every table and figure.",

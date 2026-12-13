@@ -51,6 +51,17 @@
 #'   latest event dated before today, so events filled with the build date do not set period ends.
 #' @return Invisibly, `db_path`, with attributes `date_audit` and `orphans_dropped` (rows dropped per table because
 #'   their patient is missing from DEMOGRAPHIC).
+#' @examples
+#' \dontrun{
+#' # source_dir holds the PCORnet CSVs (demographic.csv, encounter.csv, diagnosis.csv, ...)
+#' db <- "omop_site.duckdb"
+#' build_schema(db_path = db)
+#' load_vocabulary("path/to/athena_vocabulary", db_path = db)
+#' res <- etl_pcornet("path/to/pcornet_csv", db, site_id = 1)
+#' attr(res, "orphans_dropped")   # rows dropped because their patient is missing from DEMOGRAPHIC
+#' # a second full run refuses unless overwrite = TRUE
+#' etl_pcornet("path/to/pcornet_csv", db, site_id = 1, overwrite = TRUE)
+#' }
 #' @export
 etl_pcornet <- function(
     source_dir,
@@ -432,12 +443,7 @@ load_care_site <- function(con, source_dir, site_id = NULL, site_anon = NULL, si
     LEFT JOIN concept c
       ON c.vocabulary_id = 'NUCC'
      AND c.concept_code = src.PROVIDER_SPECIALTY_PRIMARY
-    LEFT JOIN (
-        SELECT concept_id_1, MIN(concept_id_2) AS concept_id_2
-        FROM concept_relationship
-        WHERE relationship_id = 'Maps to' AND invalid_reason IS NULL
-        GROUP BY concept_id_1
-    ) cr
+    LEFT JOIN @MAPS_TO@ cr
       ON cr.concept_id_1 = c.concept_id
     LEFT JOIN (
         SELECT source_code, MIN(target_concept_id) AS target_concept_id
@@ -739,6 +745,30 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
   )
 }
 
+# Encounters loaded with no parseable DISCHARGE_DATE (mirror of Python _audit_missing_discharge): visit_end_date is
+# required, so it is the admit date and the stay reads as 0 days; counted (inpatient = IP/EI) and printed, never silent.
+.audit_missing_discharge <- function(con, patid_expr = "src.PATID") {
+  # the rows the loader keeps (parseable ADMIT_DATE, one row per ENCOUNTERID chosen as the loader chooses it) whose patient
+  # is in person: encounters of patients missing from DEMOGRAPHIC are dropped after the load and are not counted
+  r <- DBI::dbGetQuery(con, sprintf("
+    WITH kept AS (
+        SELECT src.ENC_TYPE, src.DISCHARGE_DATE, %s AS patid_key FROM _temp_encounter src
+        WHERE src.ENCOUNTERID IS NOT NULL AND parse_omop_date(src.ADMIT_DATE) IS NOT NULL
+        QUALIFY ROW_NUMBER() OVER (PARTITION BY src.ENCOUNTERID ORDER BY CAST(src AS VARCHAR)) = 1
+    )
+    SELECT COUNT(*) FILTER (WHERE UPPER(k.ENC_TYPE) IN ('IP', 'EI')) AS inpatient,
+           COUNT(*) FILTER (WHERE UPPER(k.ENC_TYPE) NOT IN ('IP', 'EI') OR k.ENC_TYPE IS NULL) AS other
+    FROM kept k
+    WHERE parse_omop_date(k.DISCHARGE_DATE) IS NULL
+      AND EXISTS (SELECT 1 FROM person p WHERE p.person_source_value = k.patid_key)", patid_expr))
+  out <- list(inpatient = as.integer(r$inpatient[[1]]), other = as.integer(r$other[[1]]))
+  if (out$inpatient > 0L) {
+    cat(sprintf(paste0("  -> [ENCOUNTER] %d inpatient (IP/EI) stay(s) have no discharge date: visit_end_date = admit date ",
+                       "(a 0-day stay); a cohort with min_los_days >= 1 leaves them out\n"), out$inpatient))
+  }
+  out
+}
+
 .load_visit_occurrence <- function(con, source_dir, site_id = NULL, disambiguate_patids = FALSE) {
   path <- find_source_file(source_dir, "encounter")
   if (is.null(path)) {
@@ -807,6 +837,7 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
     QUALIFY ROW_NUMBER() OVER (PARTITION BY src.ENCOUNTERID ORDER BY CAST(src AS VARCHAR)) = 1;
   ", patid_expr, .TYPE_CONCEPT_EHR_ENCOUNTER, care_site_id_expr, patid_expr))
   audit <- .audit_source_dates(con, "ENCOUNTER", "visit_occurrence", "_temp_encounter", "ENCOUNTERID", "parse_omop_date(src.ADMIT_DATE)")
+  audit$end_date_from_admit <- .audit_missing_discharge(con, patid_expr)
   DBI::dbExecute(con, "DROP VIEW IF EXISTS _temp_encounter;")
 
   # Proactive validation check for unmapped discharge statuses
@@ -898,12 +929,7 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
     LEFT JOIN _dx_codes c2
       ON c2.vocabulary_id = src.dx_other_vocabulary_id
      AND c2.k = src.dx_key
-    LEFT JOIN (
-        SELECT concept_id_1, MIN(concept_id_2) AS concept_id_2
-        FROM concept_relationship
-        WHERE relationship_id = 'Maps to' AND invalid_reason IS NULL
-        GROUP BY concept_id_1
-    ) cr
+    LEFT JOIN @MAPS_TO@ cr
       ON cr.concept_id_1 = COALESCE(c1.concept_id, c2.concept_id)
     LEFT JOIN (
         SELECT source_vocabulary_id, source_code, MIN(target_concept_id) AS target_concept_id
@@ -987,12 +1013,7 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
     LEFT JOIN concept c
       ON c.vocabulary_id = src.px_vocabulary_id
      AND c.concept_code = src.PX
-    LEFT JOIN (
-        SELECT concept_id_1, MIN(concept_id_2) AS concept_id_2
-        FROM concept_relationship
-        WHERE relationship_id = 'Maps to' AND invalid_reason IS NULL
-        GROUP BY concept_id_1
-    ) cr
+    LEFT JOIN @MAPS_TO@ cr
       ON cr.concept_id_1 = c.concept_id
     LEFT JOIN (
         SELECT source_vocabulary_id, source_code, MIN(target_concept_id) AS target_concept_id
@@ -1018,6 +1039,54 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
   invisible(audit)
 }
 
+# Reviewed lab spelling tables (inst/extdata/lab_mappings, shared with Python since 0.50.0). RESULT_UNIT is matched to a UCUM
+# concept_code exactly (UCUM is case-sensitive: g gram / G gauss, s second / S siemens); only when that fails is the
+# upper-cased unit looked up in ucum_unit_variants.csv. RESULT_QUAL goes through result_qual_values.csv to a SNOMED Meas
+# Value concept by exact name. Nothing else is case-folded.
+.lab_mapping_file <- function(name) {
+  f <- system.file("extdata", "lab_mappings", name, package = "omopduckdb")
+  if (!nzchar(f)) f <- file.path("inst", "extdata", "lab_mappings", name)
+  if (!file.exists(f)) stop(sprintf("the bundled lab mapping table %s was not found", name), call. = FALSE)
+  normalizePath(f, winslash = "/")
+}
+
+.load_lab_mapping_tables <- function(con) {
+  for (x in list(c("_lab_ucum_variants", "ucum_unit_variants.csv"), c("_lab_qual_values", "result_qual_values.csv"))) {
+    path <- gsub("'", "''", .lab_mapping_file(x[[2]]))
+    DBI::dbExecute(con, sprintf(paste0("CREATE OR REPLACE TEMP TABLE %s AS SELECT * FROM read_csv('%s', header = true, ",
+                                       "all_varchar = true, delim = ',', quote = '\"')"), x[[1]], path))
+  }
+  invisible(NULL)
+}
+
+# Lab rows (measurement_id > first_id) whose unit or non-numeric result mapped to no concept, with the most common source
+# values (unit strings and result words only). Printed, and returned in the LAB_RESULT_CM date audit.
+.audit_lab_mapping <- function(con, first_id) {
+  fid <- as.numeric(first_id)
+  unit_where <- sprintf("measurement_id > %.0f AND unit_concept_id = 0 AND NULLIF(trim(unit_source_value), '') IS NOT NULL", fid)
+  qual_where <- sprintf(paste0("measurement_id > %.0f AND value_as_concept_id = 0 AND value_as_number IS NULL ",
+                               "AND NULLIF(trim(value_source_value), '') IS NOT NULL ",
+                               "AND upper(trim(value_source_value)) NOT IN ('NI', 'UN', 'OT')"), fid)
+  top <- function(expr, where) {
+    d <- DBI::dbGetQuery(con, sprintf("SELECT %s AS k, COUNT(*) AS n FROM measurement WHERE %s GROUP BY 1 ORDER BY n DESC, 1 LIMIT 10",
+                                      expr, where))
+    stats::setNames(as.list(as.integer(d$n)), as.character(d$k))
+  }
+  cnt <- function(where) as.integer(DBI::dbGetQuery(con, sprintf("SELECT COUNT(*) AS n FROM measurement WHERE %s", where))$n[[1]])
+  out <- list(unit_unmapped = cnt(unit_where), unit_unmapped_top = top("unit_source_value", unit_where),
+              result_unmapped = cnt(qual_where), result_unmapped_top = top("upper(trim(value_source_value))", qual_where))
+  fmt <- function(x) paste(sprintf("%s=%d", names(x), unlist(x)), collapse = ", ")
+  if (out$unit_unmapped > 0L) {
+    cat(sprintf("  -> [LAB_RESULT_CM] %d row(s) have a unit with no UCUM concept (most common: %s)\n",
+                out$unit_unmapped, fmt(out$unit_unmapped_top)))
+  }
+  if (out$result_unmapped > 0L) {
+    cat(sprintf("  -> [LAB_RESULT_CM] %d row(s) have a non-numeric result with no Meas Value concept (most common: %s)\n",
+                out$result_unmapped, fmt(out$result_unmapped_top)))
+  }
+  out
+}
+
 .load_measurement <- function(con, source_dir, site_id = NULL, disambiguate_patids = FALSE) {
   path <- find_source_file(source_dir, "lab_result_cm")
   if (is.null(path)) {
@@ -1028,9 +1097,11 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
     con, "_temp_lab_result", path,
     c("LAB_RESULT_CM_ID", "PATID", "LAB_LOINC", "RESULT_DATE", "RESULT_TIME",
       "RESULT_NUM", "RESULT_UNIT", "PROVIDERID", "ENCOUNTERID", "RAW_LAB_NAME", "RAW_LAB_CODE",
-      "SPECIMEN_DATE", "SPECIMEN_TIME", "LAB_ORDER_DATE", "RAW_RESULT")
+      "SPECIMEN_DATE", "SPECIMEN_TIME", "LAB_ORDER_DATE", "RAW_RESULT", "RESULT_QUAL")
   )
   patid_expr <- .patid_with_site(site_id, disambiguate_patids)
+  .load_lab_mapping_tables(con)
+  first_id <- DBI::dbGetQuery(con, "SELECT COALESCE(MAX(measurement_id), 0) AS m FROM measurement")$m[[1]]
 
   run_insert(con, "MEASUREMENT (from LAB_RESULT_CM)", sprintf("
     INSERT INTO measurement
@@ -1057,8 +1128,8 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
             TRY_CAST(src.RESULT_NUM AS DOUBLE),
             TRY_CAST(regexp_replace(trim(src.RESULT_NUM), '^[<>= ]+|,', '', 'g') AS DOUBLE),
             TRY_CAST(regexp_replace(trim(src.RAW_RESULT), '^[<>= ]+|,', '', 'g') AS DOUBLE)) AS value_as_number,
-        0 AS value_as_concept_id,
-        0 AS unit_concept_id,
+        COALESCE(qv.concept_id, 0) AS value_as_concept_id,
+        COALESCE(uc_exact.concept_id, uc_var.concept_id, 0) AS unit_concept_id,
         NULL AS range_low,
         NULL AS range_high,
         COALESCE(pr.provider_id, pcornet_id(src.PROVIDERID)) AS provider_id,
@@ -1067,8 +1138,8 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
         COALESCE(src.LAB_LOINC, src.RAW_LAB_NAME, src.RAW_LAB_CODE) AS measurement_source_value,
         COALESCE(c.concept_id, 0) AS measurement_source_concept_id,
         src.RESULT_UNIT AS unit_source_value,
-        0 AS unit_source_concept_id,
-        COALESCE(src.RESULT_NUM, src.RAW_RESULT) AS value_source_value,
+        COALESCE(uc_exact.concept_id, uc_var.concept_id, 0) AS unit_source_concept_id,
+        COALESCE(src.RESULT_NUM, src.RAW_RESULT, src.RESULT_QUAL) AS value_source_value,
         NULL AS measurement_event_id,
         0 AS meas_event_field_concept_id
     FROM _temp_lab_result src
@@ -1081,12 +1152,7 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
     LEFT JOIN concept c
       ON c.vocabulary_id = 'LOINC'
      AND c.concept_code = src.LAB_LOINC
-    LEFT JOIN (
-        SELECT concept_id_1, MIN(concept_id_2) AS concept_id_2
-        FROM concept_relationship
-        WHERE relationship_id = 'Maps to' AND invalid_reason IS NULL
-        GROUP BY concept_id_1
-    ) cr
+    LEFT JOIN @MAPS_TO@ cr
       ON cr.concept_id_1 = c.concept_id
     LEFT JOIN (
         SELECT source_code, MIN(target_concept_id) AS target_concept_id
@@ -1097,6 +1163,21 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
         GROUP BY source_code
     ) stcm
       ON stcm.source_code = src.LAB_LOINC
+    LEFT JOIN (
+        SELECT concept_code AS k, MIN(concept_id) AS concept_id FROM concept
+        WHERE vocabulary_id = 'UCUM' AND invalid_reason IS NULL GROUP BY concept_code
+    ) uc_exact ON uc_exact.k = trim(src.RESULT_UNIT)
+    LEFT JOIN _lab_ucum_variants uv ON uv.source_unit = upper(trim(src.RESULT_UNIT))
+    LEFT JOIN (
+        SELECT concept_code AS k, MIN(concept_id) AS concept_id FROM concept
+        WHERE vocabulary_id = 'UCUM' AND invalid_reason IS NULL GROUP BY concept_code
+    ) uc_var ON uc_var.k = uv.ucum_code
+    LEFT JOIN _lab_qual_values qmap ON qmap.source_value = upper(trim(src.RESULT_QUAL))
+    LEFT JOIN (
+        SELECT concept_name AS k, MIN(concept_id) AS concept_id FROM concept
+        WHERE domain_id = 'Meas Value' AND vocabulary_id = 'SNOMED' AND standard_concept = 'S' AND invalid_reason IS NULL
+        GROUP BY concept_name
+    ) qv ON qv.k = qmap.meas_value_name
     WHERE src.LAB_RESULT_CM_ID IS NOT NULL
       AND COALESCE(parse_omop_date(src.RESULT_DATE), parse_omop_date(src.SPECIMEN_DATE),
                    parse_omop_date(src.LAB_ORDER_DATE)) IS NOT NULL
@@ -1107,7 +1188,10 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
     "parse_omop_date(src.RESULT_DATE)",
     list(SPECIMEN_DATE = "parse_omop_date(src.SPECIMEN_DATE)", LAB_ORDER_DATE = "parse_omop_date(src.LAB_ORDER_DATE)")
   )
+  audit$concept_mapping <- .audit_lab_mapping(con, first_id)
   DBI::dbExecute(con, "DROP VIEW IF EXISTS _temp_lab_result;")
+  DBI::dbExecute(con, "DROP TABLE IF EXISTS _lab_ucum_variants;")
+  DBI::dbExecute(con, "DROP TABLE IF EXISTS _lab_qual_values;")
   invisible(audit)
 }
 
@@ -1218,12 +1302,7 @@ load_vital <- function(con, source_dir, site_id = NULL, disambiguate_patids = FA
       LEFT JOIN concept c
         ON c.vocabulary_id = 'LOINC'
        AND c.concept_code = '%s'
-      LEFT JOIN (
-          SELECT concept_id_1, MIN(concept_id_2) AS concept_id_2
-          FROM concept_relationship
-          WHERE relationship_id = 'Maps to' AND invalid_reason IS NULL
-          GROUP BY concept_id_1
-      ) cr
+      LEFT JOIN @MAPS_TO@ cr
         ON cr.concept_id_1 = c.concept_id
       LEFT JOIN (
           SELECT source_code, MIN(target_concept_id) AS target_concept_id
@@ -1343,12 +1422,7 @@ load_vital <- function(con, source_dir, site_id = NULL, disambiguate_patids = FA
       LEFT JOIN concept c
         ON c.vocabulary_id = 'RxNorm'
        AND c.concept_code = src.RXNORM_CUI
-      LEFT JOIN (
-          SELECT concept_id_1, MIN(concept_id_2) AS concept_id_2
-          FROM concept_relationship
-          WHERE relationship_id = 'Maps to' AND invalid_reason IS NULL
-          GROUP BY concept_id_1
-      ) cr
+      LEFT JOIN @MAPS_TO@ cr
         ON cr.concept_id_1 = c.concept_id
       LEFT JOIN (
           SELECT source_code, MIN(target_concept_id) AS target_concept_id
@@ -1430,12 +1504,7 @@ load_vital <- function(con, source_dir, site_id = NULL, disambiguate_patids = FA
              ELSE 'RxNorm'
            END
        AND c.concept_code = COALESCE(src.MEDADMIN_CODE, src.RAW_RX_NDC)
-      LEFT JOIN (
-          SELECT concept_id_1, MIN(concept_id_2) AS concept_id_2
-          FROM concept_relationship
-          WHERE relationship_id = 'Maps to' AND invalid_reason IS NULL
-          GROUP BY concept_id_1
-      ) cr
+      LEFT JOIN @MAPS_TO@ cr
         ON cr.concept_id_1 = c.concept_id
       LEFT JOIN (
           SELECT source_code, source_vocabulary_id, MIN(target_concept_id) AS target_concept_id
@@ -1488,8 +1557,10 @@ load_vital <- function(con, source_dir, site_id = NULL, disambiguate_patids = FA
           ) AS drug_concept_id,
           parse_omop_date(src.DISPENSING_DATE) AS drug_exposure_start_date,
           parse_omop_datetime(src.DISPENSING_DATE, NULL) AS drug_exposure_start_datetime,
-          parse_omop_date(src.DISPENSING_DATE) AS drug_exposure_end_date,
-          parse_omop_datetime(src.DISPENSING_DATE, NULL) AS drug_exposure_end_datetime,
+          CASE WHEN TRY_CAST(src.DISPENSING_SUP AS INTEGER) > 0
+               THEN CAST(parse_omop_date(src.DISPENSING_DATE) AS DATE) + (TRY_CAST(src.DISPENSING_SUP AS INTEGER) - 1)
+               ELSE CAST(parse_omop_date(src.DISPENSING_DATE) AS DATE) END AS drug_exposure_end_date,
+          NULL AS drug_exposure_end_datetime,
           NULL AS verbatim_end_date,
           %d AS drug_type_concept_id,
           NULL AS stop_reason,
@@ -1517,12 +1588,7 @@ load_vital <- function(con, source_dir, site_id = NULL, disambiguate_patids = FA
              ELSE 'NDC'
            END
        AND c.concept_code = src.RAW_RX_NDC
-      LEFT JOIN (
-          SELECT concept_id_1, MIN(concept_id_2) AS concept_id_2
-          FROM concept_relationship
-          WHERE relationship_id = 'Maps to' AND invalid_reason IS NULL
-          GROUP BY concept_id_1
-      ) cr
+      LEFT JOIN @MAPS_TO@ cr
         ON cr.concept_id_1 = c.concept_id
       LEFT JOIN (
           SELECT source_code, source_vocabulary_id, MIN(target_concept_id) AS target_concept_id
@@ -1837,9 +1903,13 @@ cap_observation_period <- function(con, cutoff, dry_run = FALSE, by_end_date = F
 #'   rule only for people with no enrolment record.
 #' @param enrollment_type_concept_id `period_type_concept_id` for enrolment-derived periods (default 0: set your
 #'   site's concept).
+#' @param event_domains `"all"` (default since 0.50.0) takes event dates from visits, conditions, procedures, drugs,
+#'   measurements, observations, devices and death, so a period never ends before a recorded death. `"legacy"` uses only
+#'   the first five, as before 0.50.0 (the shallow-models paper's site databases were built that way).
 #' @export
 build_observation_period <- function(con, min_date = "1900-01-02", max_date = "auto", use_enrollment = FALSE,
-                                      enrollment_type_concept_id = 0L) {
+                                      enrollment_type_concept_id = 0L, event_domains = c("all", "legacy")) {
+  event_domains <- match.arg(event_domains)
   as_iso <- function(x, nm) {
     d <- tryCatch(as.Date(x), error = function(e) NA)
     if (length(d) != 1L || is.na(d)) stop(sprintf("`%s` must be a date like '1900-01-02'.", nm), call. = FALSE)
@@ -1856,6 +1926,18 @@ build_observation_period <- function(con, min_date = "1900-01-02", max_date = "a
       SELECT ROW_NUMBER() OVER (ORDER BY person_id, start_date), person_id, start_date, end_date, %d
       FROM _enrollment_spans;
     ", as.integer(enrollment_type_concept_id)))
+  }
+  extra <- list(
+    observation = "SELECT person_id, observation_date AS event_date FROM observation WHERE observation_date IS NOT NULL",
+    device_exposure = c(
+      "SELECT person_id, device_exposure_start_date AS event_date FROM device_exposure WHERE device_exposure_start_date IS NOT NULL",
+      "SELECT person_id, COALESCE(device_exposure_end_date, device_exposure_start_date) AS event_date FROM device_exposure WHERE device_exposure_start_date IS NOT NULL"),
+    death = "SELECT person_id, death_date AS event_date FROM death WHERE death_date IS NOT NULL")
+  extra_events <- ""
+  if (identical(event_domains, "all")) {
+    have <- tolower(DBI::dbListTables(con))
+    sqls <- unlist(extra[intersect(names(extra), have)], use.names = FALSE)
+    if (length(sqls)) extra_events <- paste0("\n        UNION ALL\n        ", sqls, collapse = "")
   }
   run_insert(con, "OBSERVATION_PERIOD (synthesized)", sprintf("
     INSERT INTO observation_period (
@@ -1880,7 +1962,7 @@ build_observation_period <- function(con, min_date = "1900-01-02", max_date = "a
         UNION ALL
         SELECT person_id, COALESCE(drug_exposure_end_date, drug_exposure_start_date) AS event_date FROM drug_exposure WHERE drug_exposure_start_date IS NOT NULL
         UNION ALL
-        SELECT person_id, measurement_date AS event_date FROM measurement WHERE measurement_date IS NOT NULL
+        SELECT person_id, measurement_date AS event_date FROM measurement WHERE measurement_date IS NOT NULL%s
     ),
     envelopes AS (
         SELECT
@@ -1900,7 +1982,7 @@ build_observation_period <- function(con, min_date = "1900-01-02", max_date = "a
         32827 AS period_type_concept_id
     FROM envelopes
     %s;
-  ", lo, hi, if (isTRUE(use_enrollment)) "WHERE person_id NOT IN (SELECT person_id FROM _enrollment_spans)" else ""))
+  ", extra_events, lo, hi, if (isTRUE(use_enrollment)) "WHERE person_id NOT IN (SELECT person_id FROM _enrollment_spans)" else ""))
   if (is.null(cutoff)) {
     chk <- DBI::dbGetQuery(con, paste0("SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE observation_period_end_date = ", .today_sql(), ") AS at_build FROM observation_period"))
     if (chk$at_build > 0 && chk$at_build >= max(1, 0.01 * chk$total)) {
@@ -1965,15 +2047,99 @@ load_enrollment_spans <- function(con, source_dir, site_id = NULL, disambiguate_
   ", lo, open_hi, hi, patid_expr))
   n <- as.integer(DBI::dbGetQuery(con, "SELECT COUNT(*) AS n FROM _enrollment_spans")$n)
   cat(sprintf("  -> %d enrolment spans from %s\n", n, basename(path)))
+  .audit_enrollment_rows(con, patid_expr, lo, hi, open_hi)
   invisible(n)
 }
 
+# ENROLLMENT rows that give no span, by reason, printed when any (running list item 29): the patient is not in person,
+# the start date is missing or unparseable, or the span is empty after clipping. Mirror of Python _audit_enrollment_rows.
+.audit_enrollment_rows <- function(con, patid_expr, lo, hi, open_hi) {
+  known <- sprintf("EXISTS (SELECT 1 FROM person p WHERE p.person_source_value = %s)", patid_expr)
+  r <- DBI::dbGetQuery(con, sprintf("
+    SELECT COUNT(*) FILTER (WHERE NOT %s) AS unknown_patient,
+           COUNT(*) FILTER (WHERE %s AND parse_omop_date(src.ENR_START_DATE) IS NULL) AS no_start_date,
+           COUNT(*) FILTER (WHERE %s AND parse_omop_date(src.ENR_START_DATE) IS NOT NULL
+                              AND GREATEST(CAST(parse_omop_date(src.ENR_START_DATE) AS DATE), DATE '%s')
+                                  > LEAST(COALESCE(CAST(parse_omop_date(src.ENR_END_DATE) AS DATE), %s), %s)) AS empty_after_clipping
+    FROM _temp_enrollment src", known, known, known, lo, open_hi, hi))
+  out <- lapply(as.list(r[1, ]), as.integer)
+  nz <- out[unlist(out) > 0L]
+  if (length(nz) > 0L) cat(sprintf("  -> [ENROLLMENT] rows left out: %s\n", paste(sprintf("%s=%d", names(nz), unlist(nz)), collapse = ", ")))
+  invisible(out)
+}
+
+# OHDSI drug era (mirror of Python DRUG_ERA_INGREDIENT_SQL): ingredient via concept_ancestor, inclusive dates, a missing
+# end date = start + days_supply - 1 (else the start date), overlapping exposures merged, 30-day persistence,
+# gap_days = calendar days in the era that no exposure covers.
+.DRUG_ERA_INGREDIENT_SQL <- "
+    INSERT INTO drug_era (drug_era_id, person_id, drug_concept_id, drug_era_start_date, drug_era_end_date,
+                          drug_exposure_count, gap_days)
+    WITH src AS (
+        SELECT de.person_id, ca.ancestor_concept_id AS drug_concept_id, de.drug_exposure_start_date AS s,
+               COALESCE(de.drug_exposure_end_date,
+                        CASE WHEN de.days_supply > 0 THEN de.drug_exposure_start_date + (CAST(de.days_supply AS INTEGER) - 1) END,
+                        de.drug_exposure_start_date) AS e
+        FROM drug_exposure de
+        JOIN concept_ancestor ca ON ca.descendant_concept_id = de.drug_concept_id
+        JOIN concept c ON c.concept_id = ca.ancestor_concept_id
+         AND c.vocabulary_id IN ('RxNorm', 'RxNorm Extension') AND c.concept_class_id = 'Ingredient'
+        WHERE de.drug_concept_id != 0 AND de.drug_exposure_start_date IS NOT NULL
+    ),
+    clean AS (SELECT person_id, drug_concept_id, s, GREATEST(e, s) AS e FROM src),
+    sub_mark AS (
+        SELECT *, CASE WHEN s <= MAX(e) OVER (PARTITION BY person_id, drug_concept_id ORDER BY s, e
+                                              ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) THEN 0 ELSE 1 END AS new_sub
+        FROM clean
+    ),
+    sub_grp AS (SELECT *, SUM(new_sub) OVER (PARTITION BY person_id, drug_concept_id ORDER BY s, e
+                                            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS sub_id FROM sub_mark),
+    subs AS (SELECT person_id, drug_concept_id, MIN(s) AS s, MAX(e) AS e, COUNT(*) AS n
+             FROM sub_grp GROUP BY person_id, drug_concept_id, sub_id),
+    era_mark AS (
+        SELECT *, CASE WHEN s <= MAX(e) OVER (PARTITION BY person_id, drug_concept_id ORDER BY s, e
+                                              ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) + INTERVAL 30 DAY
+                       THEN 0 ELSE 1 END AS new_era
+        FROM subs
+    ),
+    era_grp AS (SELECT *, SUM(new_era) OVER (PARTITION BY person_id, drug_concept_id ORDER BY s, e
+                                            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS era_id FROM era_mark)
+    SELECT ROW_NUMBER() OVER (ORDER BY person_id, drug_concept_id, MIN(s)) AS drug_era_id, person_id, drug_concept_id,
+           MIN(s) AS drug_era_start_date, MAX(e) AS drug_era_end_date, CAST(SUM(n) AS INTEGER) AS drug_exposure_count,
+           CAST(date_diff('day', MIN(s), MAX(e)) + 1 - SUM(date_diff('day', s, e) + 1) AS INTEGER) AS gap_days
+    FROM era_grp
+    GROUP BY person_id, drug_concept_id, era_id
+"
+
 #' Synthesize Drug Eras
+#'
+#' `by = "ingredient"` (default since 0.50.0) follows the OHDSI drug-era conventions: eras per RxNorm / RxNorm Extension
+#' ingredient through `concept_ancestor`, inclusive dates, a missing end date = start + `days_supply` - 1 (else the start
+#' date), overlapping exposures merged, the 30-day persistence window, and `gap_days` = the era's calendar days that no
+#' exposure covers. Exposures whose concept has no ingredient
+#' ancestor get no era, and the number is printed. `by = "legacy"` is the pre-0.50.0 rule: eras per `drug_concept_id`,
+#' a missing end date = start date, `gap_days` NULL.
 #' @param con Active DuckDB connection
+#' @param by `"ingredient"` (default) or `"legacy"`.
 #' @export
-build_drug_era <- function(con) {
+build_drug_era <- function(con, by = c("ingredient", "legacy")) {
+  by <- match.arg(by)
   DBI::dbExecute(con, "DELETE FROM drug_era;")
-  run_insert(con, "DRUG_ERA (synthesized)", "
+  if (identical(by, "ingredient")) {
+    n <- run_insert(con, "DRUG_ERA (by ingredient)", .DRUG_ERA_INGREDIENT_SQL)
+    no_ing <- DBI::dbGetQuery(con, "
+      SELECT COUNT(*) AS n FROM drug_exposure de
+      WHERE de.drug_concept_id != 0 AND de.drug_exposure_start_date IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM concept_ancestor ca JOIN concept c ON c.concept_id = ca.ancestor_concept_id
+          WHERE ca.descendant_concept_id = de.drug_concept_id
+            AND c.vocabulary_id IN ('RxNorm', 'RxNorm Extension') AND c.concept_class_id = 'Ingredient')")$n
+    if (no_ing > 0) {
+      cat(sprintf(paste0("  -> DRUG_ERA: %d mapped drug exposure(s) have no RxNorm ingredient in concept_ancestor and get ",
+                         "no era (attach the vocabulary, or build_drug_era(con, by = 'legacy') for eras per drug concept)\n"),
+                  as.integer(no_ing)))
+    }
+    return(invisible(n))
+  }
+  run_insert(con, "DRUG_ERA (legacy, by drug concept)", "
     INSERT INTO drug_era (
         drug_era_id,
         person_id,
@@ -2126,8 +2292,13 @@ build_condition_era <- function(con) {
 #' @param site_id Optional numeric site identifier
 #' @param site_anon Optional publication pseudonym (e.g. "Site A")
 #' @param site_name Optional institutional name
+#' @param cdm_etl_reference Where the ETL code is documented; defaults to this package's URL. A site whose database was
+#'   built by its own code (a fork, a private builder) should name that code or its documentation instead.
+#' @param source_documentation_reference Where the source data are documented; defaults to this package's URL.
 #' @export
-load_cdm_source <- function(con, cdm_source_name = NULL, cdm_holder = NULL, site_id = NULL, site_anon = NULL, site_name = NULL) {
+load_cdm_source <- function(con, cdm_source_name = NULL, cdm_holder = NULL, site_id = NULL, site_anon = NULL, site_name = NULL,
+                            cdm_etl_reference = "https://github.com/jkylearmstrong/omop-duck-db",
+                            source_documentation_reference = "https://github.com/jkylearmstrong/omop-duck-db") {
   DBI::dbExecute(con, "DELETE FROM cdm_source;")
   if (is.null(cdm_source_name)) {
     if (!is.null(site_anon)) {
@@ -2148,6 +2319,8 @@ load_cdm_source <- function(con, cdm_source_name = NULL, cdm_holder = NULL, site
   src_name_esc <- gsub("'", "''", as.character(cdm_source_name))
   src_abbr_esc <- gsub("'", "''", as.character(cdm_source_abbreviation))
   holder_esc <- gsub("'", "''", as.character(cdm_holder))
+  etl_ref_esc <- gsub("'", "''", as.character(cdm_etl_reference))
+  doc_ref_esc <- gsub("'", "''", as.character(source_documentation_reference))
   today_str <- .today_iso()
 
   run_insert(con, "CDM_SOURCE", sprintf("
@@ -2157,14 +2330,14 @@ load_cdm_source <- function(con, cdm_source_name = NULL, cdm_holder = NULL, site
         '%s' AS cdm_source_abbreviation,
         '%s' AS cdm_holder,
         'PCORnet extract mapped to OMOP CDM v5.4 in DuckDB' AS source_description,
-        'https://github.com/jkylearmstrong/omop-duck-db' AS source_documentation_reference,
-        'https://github.com/jkylearmstrong/omop-duck-db' AS cdm_etl_reference,
+        '%s' AS source_documentation_reference,
+        '%s' AS cdm_etl_reference,
         DATE '%s' AS source_release_date,
         DATE '%s' AS cdm_release_date,
         'v5.4' AS cdm_version,
         756265 AS cdm_version_concept_id,
         COALESCE((SELECT vocabulary_version FROM vocabulary WHERE vocabulary_id = 'None' LIMIT 1), 'Unknown') AS vocabulary_version;
-  ", src_name_esc, src_abbr_esc, holder_esc, today_str, today_str))
+  ", src_name_esc, src_abbr_esc, holder_esc, doc_ref_esc, etl_ref_esc, today_str, today_str))
 }
 
 .load_cdm_source <- load_cdm_source

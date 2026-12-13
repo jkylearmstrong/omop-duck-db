@@ -47,6 +47,7 @@ remotes::install_github("jkylearmstrong/omop-duck-db")
 ``` bash
 pip install omop-duck-db            # or: pip install 'omop-duck-db[ml]' for the ML dependencies
 pip install 'omop-duck-db[postgres-embedded]'   # optional: PostgreSQL inside Python, see testing/postgres-in-python.md
+pip install 'omop-duck-db[manuscript]'          # the study manuscript (run_study document=True): jinja2, grateful_py, pypdf
 ```
 
 Working inside this repository with R? `.Rprofile` activates `renv`; run

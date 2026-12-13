@@ -33,6 +33,7 @@ import importlib, json, platform, re, shutil, subprocess, sys
 mods = {"duckdb": "duckdb", "pandas": "pandas", "pyarrow": "pyarrow",
         "scikit-learn": "sklearn", "xgboost": "xgboost", "numpy": "numpy", "torch": "torch"}
 out = {"python": platform.python_version()}
+errors = {}
 for name, mod in mods.items():
     try:
         m = importlib.import_module(mod)
@@ -40,6 +41,11 @@ for name, mod in mods.items():
     except Exception as exc:
         print(f"[check_env] failed to import {name} ({mod}): {type(exc).__name__}: {exc}", file=sys.stderr)
         out[name] = None
+        # not installed = the module itself is absent; anything else (a broken wheel, an ABI or NumPy mismatch, a missing
+        # dependency of the module) is an import error and must not read as "missing"
+        if not (isinstance(exc, ModuleNotFoundError) and (exc.name or "").split(".")[0] == mod.split(".")[0]):
+            errors[name] = f"{type(exc).__name__}: {exc}"[:300]
+out["_import_errors"] = errors
 for cmd, key, pat in ((["R", "--version"], "R", r"R version ([0-9]+\.[0-9]+\.[0-9]+)"),
                       (["quarto", "--version"], "quarto", r"([0-9]+\.[0-9]+\.[0-9]+)")):
     exe = shutil.which(cmd[0])
@@ -140,6 +146,7 @@ def compare_environment(
     if skip_pinned_python:
         pinned.discard("python")
     ranges: dict[str, str] = dict(ref_data.get("compatible_ranges", {}))
+    import_errors: dict[str, str] = dict(actual.get("_import_errors") or {})
 
     rows: list[dict[str, Any]] = []
     for name, ref_ver in versions.items():
@@ -153,13 +160,15 @@ def compare_environment(
         is_pinned = name in pinned
         rng = ranges.get(name)
         compatible = exact if is_pinned else _in_range(clean_got, rng)
-        if got is None and name in optional:
+        if got is None and name in optional and name not in import_errors:
             compatible = True
         status = "match" if exact else ("missing" if got is None else ("compatible_drift" if compatible else "incompatible"))
+        if name in import_errors:  # installed but cannot be imported: never "missing", never compatible
+            status, compatible = "import_error", False
         rows.append({
             "component": name,
             "reference": ref_ver,
-            "actual": got,
+            "actual": got if name not in import_errors else f"error: {import_errors[name]}",
             "pinned": is_pinned,
             "range": rng,
             "exact": exact,
@@ -222,7 +231,12 @@ def main(argv: list[str] | None = None) -> int:
         print("-" * 60)
         for r in rows:
             act = r["actual"] if r["actual"] is not None else "(missing)"
+            if r["status"] == "import_error":
+                act = "(import error)"
             print(f"{r['component']:<15} {r['reference']:<12} {act:<14} {r['status']}")
+        for r in rows:
+            if r["status"] == "import_error":
+                print(f"\n{r['component']} is installed but does not import: {r['actual'][len('error: '):]}")
         if diffs:
             summary = ", ".join(f"{r['component']} ({r['actual'] or 'missing'} vs {r['reference']})" for r in diffs)
             print(f"\nDiffering from reference ({len(diffs)}): {summary}")
