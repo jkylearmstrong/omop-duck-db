@@ -762,3 +762,33 @@ def test_one_maps_to_definition_for_both_etls():
         assert text.count("@MAPS_TO@") >= 8, f
     from omop_etl.build_omop_cdm import maps_to_sql
     assert "relationship_id = 'Maps to' AND invalid_reason IS NULL" in maps_to_sql()
+
+
+def test_validation_register_ids_are_unique():
+    text = (ROOT / "validation" / "TEST_REGISTER.md").read_text(encoding="utf-8")
+    ids = re.findall(r"^\| ([A-Z]+-\d+) \|", text, flags=re.M)
+    assert len(ids) == len(set(ids)), sorted({i for i in ids if ids.count(i) > 1})
+
+
+def test_enrollment_rows_left_out_are_counted(tmp_path, capsys):
+    import shutil
+
+    from omop_etl import build_schema
+    from omop_etl.build_omop_cdm import load_enrollment_spans
+
+    src = tmp_path / "src"
+    shutil.copytree(SAMPLE_DIR, src)
+    (src / "enrollment.csv").write_text("PATID,ENR_START_DATE,ENR_END_DATE\n"
+                                        "FAKE-P001,2020-01-01,2020-12-31\n"
+                                        "FAKE-NOBODY,2020-01-01,2020-12-31\n"
+                                        "FAKE-P002,,2020-12-31\n"
+                                        "FAKE-P002,2021-05-01,2021-01-01\n")
+    db = tmp_path / "cdm.duckdb"
+    c = duckdb.connect(str(db)); build_schema(c); c.close()
+    etl_pcornet(str(src), str(db), key_check="ignore")
+    capsys.readouterr()
+    c = duckdb.connect(str(db))
+    from omop_etl.build_omop_cdm import load_macros
+    load_macros(c)
+    assert load_enrollment_spans(c, str(src), max_date="2024-01-01") == 1
+    assert "rows left out: unknown_patient=1, no_start_date=1, empty_after_clipping=1" in capsys.readouterr().out

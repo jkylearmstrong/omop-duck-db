@@ -2036,7 +2036,25 @@ load_enrollment_spans <- function(con, source_dir, site_id = NULL, disambiguate_
   ", lo, open_hi, hi, patid_expr))
   n <- as.integer(DBI::dbGetQuery(con, "SELECT COUNT(*) AS n FROM _enrollment_spans")$n)
   cat(sprintf("  -> %d enrolment spans from %s\n", n, basename(path)))
+  .audit_enrollment_rows(con, patid_expr, lo, hi, open_hi)
   invisible(n)
+}
+
+# ENROLLMENT rows that give no span, by reason, printed when any (running list item 29): the patient is not in person,
+# the start date is missing or unparseable, or the span is empty after clipping. Mirror of Python _audit_enrollment_rows.
+.audit_enrollment_rows <- function(con, patid_expr, lo, hi, open_hi) {
+  known <- sprintf("EXISTS (SELECT 1 FROM person p WHERE p.person_source_value = %s)", patid_expr)
+  r <- DBI::dbGetQuery(con, sprintf("
+    SELECT COUNT(*) FILTER (WHERE NOT %s) AS unknown_patient,
+           COUNT(*) FILTER (WHERE %s AND parse_omop_date(src.ENR_START_DATE) IS NULL) AS no_start_date,
+           COUNT(*) FILTER (WHERE %s AND parse_omop_date(src.ENR_START_DATE) IS NOT NULL
+                              AND GREATEST(CAST(parse_omop_date(src.ENR_START_DATE) AS DATE), DATE '%s')
+                                  > LEAST(COALESCE(CAST(parse_omop_date(src.ENR_END_DATE) AS DATE), %s), %s)) AS empty_after_clipping
+    FROM _temp_enrollment src", known, known, known, lo, open_hi, hi))
+  out <- lapply(as.list(r[1, ]), as.integer)
+  nz <- out[unlist(out) > 0L]
+  if (length(nz) > 0L) cat(sprintf("  -> [ENROLLMENT] rows left out: %s\n", paste(sprintf("%s=%d", names(nz), unlist(nz)), collapse = ", ")))
+  invisible(out)
 }
 
 # OHDSI drug era (mirror of Python DRUG_ERA_INGREDIENT_SQL): ingredient via concept_ancestor, inclusive dates, a missing

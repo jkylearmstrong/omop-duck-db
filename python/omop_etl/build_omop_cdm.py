@@ -2903,7 +2903,26 @@ def load_enrollment_spans(con, source_dir, site_id=None, disambiguate_patids=Fal
     """)
     n = fetchone(con.execute("SELECT COUNT(*) FROM _enrollment_spans"))[0]
     log.info(f"  -> {n} enrolment spans from {os.path.basename(path)}")
+    _audit_enrollment_rows(con, patid_expr, lo, hi, open_hi)
     return int(n)
+
+
+def _audit_enrollment_rows(con, patid_expr, lo, hi, open_hi) -> dict:
+    """ENROLLMENT rows that give no span, by reason, printed when any (running list item 29; they were left out silently):
+    the patient is not in ``person``, the start date is missing or unparseable, or the span is empty after clipping."""
+    row = fetchone(con.execute(f"""
+        SELECT COUNT(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM person p WHERE p.person_source_value = {patid_expr})),
+               COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM person p WHERE p.person_source_value = {patid_expr})
+                                  AND parse_omop_date(src.ENR_START_DATE) IS NULL),
+               COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM person p WHERE p.person_source_value = {patid_expr})
+                                  AND parse_omop_date(src.ENR_START_DATE) IS NOT NULL
+                                  AND GREATEST(CAST(parse_omop_date(src.ENR_START_DATE) AS DATE), DATE '{lo}')
+                                      > LEAST(COALESCE(CAST(parse_omop_date(src.ENR_END_DATE) AS DATE), {open_hi}), {hi}))
+        FROM _temp_enrollment src"""))
+    out = {"unknown_patient": int(row[0] or 0), "no_start_date": int(row[1] or 0), "empty_after_clipping": int(row[2] or 0)}
+    if any(out.values()):
+        log.info("  -> [ENROLLMENT] rows left out: " + ", ".join(f"{k}={v}" for k, v in out.items() if v))
+    return out
 
 
 # Event domains whose dates set the event-span observation period. "all" (0.50.0) adds observation, device_exposure and

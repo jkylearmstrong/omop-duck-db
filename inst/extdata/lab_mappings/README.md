@@ -16,4 +16,4 @@ the text kept in `value_source_value`.
 
 The ETL prints how many lab rows have a unit or a qualitative result that mapped to no concept, with the most common
 source values, so an unlisted spelling is seen. Add a spelling here only after checking what the source means by it;
-both tables are reviewed with the ETL (validation/TEST_REGISTER.md, ET-08).
+both tables are reviewed with the ETL (validation/TEST_REGISTER.md, ET-11).
