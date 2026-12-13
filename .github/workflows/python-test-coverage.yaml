@@ -34,9 +34,9 @@ jobs:
       OMOP_TEST_ORACLE_URL: oracle+oracledb://omop:omop_ci_pw@localhost:1521/?service_name=FREEPDB1  # secret-scan:allow (throwaway CI container credentials)
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: "pip"
@@ -59,7 +59,7 @@ jobs:
           pytest tests/ --cov=python/omop_etl --cov-report=xml:cobertura-py.xml --cov-report=term
 
       - name: Upload coverage reports to Codecov
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           slug: jkylearmstrong/omop-duck-db
@@ -79,7 +79,7 @@ jobs:
 
       - name: Upload coverage report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: python-coverage-report
           path: ./cobertura-py.xml

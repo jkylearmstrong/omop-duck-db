@@ -40,9 +40,9 @@ jobs:
       RENV_CONFIG_AUTOLOADER_ENABLED: false
       NOT_CRAN: "true"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
@@ -74,7 +74,7 @@ jobs:
       - name: Official DQD vs run_dqd_catalog on the concept-level fixture
         run: Rscript .github/scripts/dqd_official_concept_level.R dqd-official-out
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: dqd-official-concept-level

@@ -23,7 +23,7 @@ jobs:
       RENV_CONFIG_AUTOLOADER_ENABLED: false
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Take R packages from the dated snapshot (duckdb 2.x)
         # One dated snapshot for every R package (binaries for this runner's own Ubuntu release), so CI tests one known
@@ -62,7 +62,7 @@ jobs:
         shell: Rscript {0}
 
       - name: Upload coverage reports to Codecov
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           slug: jkylearmstrong/omop-duck-db
@@ -89,7 +89,7 @@ jobs:
 
       - name: Upload test results
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: coverage-test-failures
           path: ${{ runner.temp }}/package

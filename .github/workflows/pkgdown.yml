@@ -27,7 +27,7 @@ jobs:
     env:
       RENV_CONFIG_AUTOLOADER_ENABLED: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Take R packages from the dated snapshot (duckdb 2.x)
         # One dated snapshot for every R package (binaries for this runner's own Ubuntu release), so CI tests one known
@@ -61,7 +61,7 @@ jobs:
         run: pkgdown::build_site_github_pages(new_process = FALSE, install = FALSE)
         shell: Rscript {0}
 
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: docs
 
@@ -74,4 +74,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

@@ -23,7 +23,7 @@ jobs:
     # Fails the build on a committed credential; fetch-depth 0 lets gitleaks scan the full history.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -35,7 +35,7 @@ jobs:
           printf 'token = "%s"\n' "pypi-Age$(printf 'A%.0s' $(seq 1 60))" > /tmp/planted.txt
           if python scripts/secret_scan.py /tmp/planted.txt; then echo "planted token was NOT detected"; exit 1; fi
 
-      - uses: gitleaks/gitleaks-action@v2
+      - uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -52,7 +52,7 @@ jobs:
       # installs deps directly via r-lib/actions, not through renv::restore().
       RENV_CONFIG_AUTOLOADER_ENABLED: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Take R packages from the dated snapshot (duckdb 2.x)
         # One dated snapshot for every R package (binaries for this runner's own Ubuntu release), so CI tests one known
@@ -100,9 +100,9 @@ jobs:
       # a missing [dev] dependency fails here instead of being skipped (tests/conftest.py)
       OMOP_REQUIRE_TEST_DEPS: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -132,9 +132,9 @@ jobs:
     # fails instead, that guard has regressed.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -161,9 +161,9 @@ jobs:
     env:
       RENV_CONFIG_AUTOLOADER_ENABLED: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -204,12 +204,12 @@ jobs:
             arch: arm64
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
 
       - name: Build image (runs both test suites at build time)
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: false
@@ -238,9 +238,9 @@ jobs:
       RENV_CONFIG_AUTOLOADER_ENABLED: false
       OMOP_EXPECT_DUCKDB: "1.5.6"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
