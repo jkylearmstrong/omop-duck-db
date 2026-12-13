@@ -1,8 +1,9 @@
 """LT-01: the package ETL's drop-and-count audits, run read-only on a site's raw PCORnet extract and its existing OMOP database.
 
-    python scripts/validation/site_etl_audit.py --source-dir <raw pcornet dir> --db <omop site.duckdb> --out <private>.json
-        [--map ENCOUNTER=<file> ...] [--min-date 1900-01-02] [--max-date YYYY-MM-DD]
-    python scripts/validation/site_etl_audit.py --pool <site1>.json <site2>.json ... [--min-cell 11]
+    python scripts/validation/site_etl_audit.py --source-dir <raw pcornet dir> --db <omop site.duckdb> --out <private>.json \
+        --site "Site A" --label C502 [--vocab <central_vocabulary.duckdb>] [--map ENCOUNTER=<file> ...] [--min-date 1900-01-02] \
+        [--max-date YYYY-MM-DD]
+    python scripts/validation/site_etl_audit.py --pool <site1>.json <site2>.json ... [--min-cell 11] [--allow-mixed]
 
 A database built by another builder never runs the package ETL's drop-and-count paths (validation/LIVE_TESTING_ACCEPTANCE.md,
 LT-01), so this script counts, without building anything, what those paths would count on the same extract:
@@ -27,6 +28,12 @@ share of its table at any site (1-decimal %), and the total across sites (under 
 
 Nothing is written to the database or the extract; the database is opened READ_ONLY and the extract through an in-memory
 connection. ``--max-date`` defaults to the database's latest observation_period_end_date (its data cutoff).
+
+Every per-site JSON records how it was made (``provenance``: run label, anonymous site label, time, package, git, DuckDB and
+vocabulary versions, database fingerprint, parameters, input files; ``_site_views.stamp``) and which source tables were expected,
+found, missing, or found without a PATID column (``source_tables``). ``--pool`` refuses results of another kind or version, a
+site label or database seen twice, or different run labels, versions or parameters (``--allow-mixed`` pools anyway and prints
+the problems), and says how many sites lacked each expected table.
 """
 
 from __future__ import annotations
@@ -44,7 +51,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "python"))
 sys.path.insert(0, str(HERE))
 
-from _site_views import min_cell
+from _site_views import check_poolable, min_cell, pool_header, stamp
 from omop_etl._duckdb_compat import fetchone
 from omop_etl.build_omop_cdm import _source_relation, load_macros
 
@@ -85,11 +92,12 @@ def source_counts(source_dir: Path, overrides: dict[str, str], lo: str, hi: str)
     con = duckdb.connect()
     load_macros(con, temporary=True, skip_unresolved=True)
     out: dict[str, dict[str, int]] = {}
-    found: dict[str, str] = {}
+    found: dict[str, Path] = {}
+    no_patid: list[str] = []
     demo = find_file(source_dir, "DEMOGRAPHIC", overrides)
     if demo is None:
         raise SystemExit("no DEMOGRAPHIC file found: pass --map DEMOGRAPHIC=<file>")
-    found["DEMOGRAPHIC"] = demo.name
+    found["DEMOGRAPHIC"] = demo
     con.execute(f"CREATE TEMP VIEW src_demographic AS SELECT * FROM {_source_relation(str(demo))}")
     con.execute("CREATE TEMP TABLE patients AS SELECT PATID FROM src_demographic WHERE PATID IS NOT NULL GROUP BY PATID")
     n_pat = fetchone(con.execute("SELECT count(*) FROM patients"))[0]
@@ -100,9 +108,10 @@ def source_counts(source_dir: Path, overrides: dict[str, str], lo: str, hi: str)
         path = find_file(source_dir, table, overrides)
         if path is None:
             continue
-        found[table] = path.name
+        found[table] = path
         rel = _source_relation(str(path))
         if "PATID" not in _cols(con, rel):
+            no_patid.append(table)  # found, but nothing could be counted: recorded, not silent
             continue
         n, orphan = fetchone(con.execute(
             f"SELECT count(*), count(*) FILTER (WHERE s.PATID IS NULL OR NOT EXISTS (SELECT 1 FROM patients p WHERE p.PATID = s.PATID)) "
@@ -138,7 +147,7 @@ def source_counts(source_dir: Path, overrides: dict[str, str], lo: str, hi: str)
                                "enrollment_clipped", "enrollment_open_end"), row[1:]):
                 out[key] = {"n": int(v), "of": n_enr}
     con.close()
-    return out, found
+    return out, found, no_patid
 
 
 def db_counts(db: Path) -> tuple[dict, str | None]:
@@ -169,31 +178,48 @@ def db_counts(db: Path) -> tuple[dict, str | None]:
     return out, cutoff
 
 
-def audit(source_dir: Path, db: Path, overrides: dict[str, str], min_date: str, max_date: str | None) -> dict:
+EXPECTED_TABLES = ("DEMOGRAPHIC", *PATIENT_TABLES)
+
+
+def audit(source_dir: Path, db: Path, overrides: dict[str, str], min_date: str, max_date: str | None, *, site: str = "Site X",
+          label: str = "unlabelled", vocab: Path | None = None) -> dict:
     t0 = time.time()
     dbc, cutoff = db_counts(db)
     hi = max_date or cutoff or time.strftime("%Y-%m-%d")
-    src, found = source_counts(source_dir, overrides, min_date, hi)
-    return {"kind": "site_etl_audit", "version": 1, "min_date": min_date, "max_date": hi,
+    src, found, no_patid = source_counts(source_dir, overrides, min_date, hi)
+    params = {"min_date": min_date, "max_date_argument": max_date, "mapped_tables": sorted(overrides)}
+    prov = stamp(db, site=site, label=label, vocab=vocab, params=params, inputs=[found[t] for t in sorted(found)])
+    return {"kind": "site_etl_audit", "version": 2, "provenance": prov, "min_date": min_date, "max_date": hi,
             "max_date_from": "argument" if max_date else ("database cutoff" if cutoff else "today"),
-            "source_files": sorted(found), "counts": {**src, **dbc}, "seconds": round(time.time() - t0, 1)}
+            "source_files": sorted(found),
+            "source_tables": {"expected": list(EXPECTED_TABLES), "found": sorted(found),
+                              "missing": [t for t in EXPECTED_TABLES if t not in found], "found_without_patid": no_patid},
+            "counts": {**src, **dbc}, "seconds": round(time.time() - t0, 1)}
 
 
 def write_private(res: dict, out: Path) -> None:
     out.write_text(json.dumps(res, indent=2), encoding="utf-8")
     lines = ["# Site ETL audit (LT-01) - PRIVATE: per-site counts, keep at the site", "",
              f"Enrolment clipping window: {res['min_date']} to {res['max_date']} ({res['max_date_from']}).",
-             f"Source tables found: {', '.join(res['source_files'])}.", "", "| count | n | of | % |", "| --- | --- | --- | --- |"]
+             f"Source tables found: {', '.join(res['source_files'])}.",
+             (f"Expected source tables missing: {', '.join(res['source_tables']['missing']) or 'none'}; found without PATID: "
+              f"{', '.join(res['source_tables']['found_without_patid']) or 'none'}."), "", "| count | n | of | % |", "| --- | --- | --- | --- |"]
     for k, v in res["counts"].items():
         pct = f"{100 * v['n'] / v['of']:.1f}" if v["of"] else ""
         lines.append(f"| {k} | {v['n']} | {v['of']} | {pct} |")
     out.with_suffix(".md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def pool(paths: list[Path], k: int) -> str:
+def pool(paths: list[Path], k: int, *, allow_mixed: bool = False) -> str:
     res = [json.loads(p.read_text(encoding="utf-8")) for p in paths]
+    problems = check_poolable(res, "site_etl_audit", allow_mixed=allow_mixed)
     keys = sorted({key for r in res for key in r["counts"]})
-    lines = [f"Site ETL audit pooled over {len(res)} site(s): totals across sites only.", "",
+    missing = {t: sum(1 for r in res if t in r["source_tables"]["missing"]) for t in res[0]["source_tables"]["expected"]}
+    no_patid = {t: sum(1 for r in res if t in r["source_tables"]["found_without_patid"]) for t in res[0]["source_tables"]["expected"]}
+    gaps = ([f"{t} missing at {n} of {len(res)}" for t, n in missing.items() if n]
+            + [f"{t} without PATID at {n} of {len(res)}" for t, n in no_patid.items() if n])
+    lines = [f"Site ETL audit pooled over {len(res)} site(s): totals across sites only.", *pool_header(res, problems),
+             f"Expected source tables not counted: {'; '.join(gaps) if gaps else 'none (every expected table found at every site)'}.", "",
              "| count | zero at all sites | nonzero at all sites | largest share of its table (%) | total across sites | sites with the table |",
              "| --- | --- | --- | --- | --- | --- |"]
     for key in keys:
@@ -216,17 +242,22 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-date", default=None)
     ap.add_argument("--pool", nargs="+", type=Path, help="per-site JSONs to pool (prints the repository-safe summary)")
     ap.add_argument("--min-cell", type=int, default=11)
+    ap.add_argument("--site", help="anonymous site label, e.g. 'Site A' (recorded in the private JSON)")
+    ap.add_argument("--label", help="run label, e.g. C502")
+    ap.add_argument("--vocab", help="central vocabulary file the database's vocabulary views point at (for its release)")
+    ap.add_argument("--allow-mixed", action="store_true", help="--pool: pool results made differently, printing the problems")
     a = ap.parse_args(argv)
     if a.pool:
-        print(pool(a.pool, a.min_cell))
+        print(pool(a.pool, a.min_cell, allow_mixed=a.allow_mixed))
         return 0
-    if not (a.source_dir and a.db and a.out):
-        ap.error("--source-dir, --db and --out are needed (or --pool)")
+    if not (a.source_dir and a.db and a.out and a.site and a.label):
+        ap.error("--source-dir, --db, --out, --site and --label are needed (or --pool)")
     overrides = {}
     for m in a.map:
         t, _, p = m.partition("=")
         overrides[t.strip().upper()] = p
-    res = audit(Path(a.source_dir), Path(a.db), overrides, a.min_date, a.max_date)
+    res = audit(Path(a.source_dir), Path(a.db), overrides, a.min_date, a.max_date, site=a.site, label=a.label,
+                vocab=Path(a.vocab) if a.vocab else None)
     write_private(res, Path(a.out))
     nz = sum(1 for v in res["counts"].values() if v["n"])
     print(f"wrote {a.out} (private): {len(res['counts'])} counts, {nz} nonzero, {res['seconds']} s")

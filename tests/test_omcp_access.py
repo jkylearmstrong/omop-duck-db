@@ -1,5 +1,5 @@
 """OMCP access control (external technical acceptance of 0.50.0, condition C-3): local only by default, opt-in bearer token that
-fails closed, never shown. Register PR-04."""
+fails closed, never shown. Register PR-05 (PR-06: empty token, the HTTP-app helper, duplicate headers)."""
 
 from __future__ import annotations
 
@@ -143,3 +143,37 @@ def test_real_mcp_server_builds_and_its_http_app_is_guarded(tmp_path, monkeypatc
     assert isinstance(app, om.BearerTokenMiddleware)
     sent = _call(app)
     assert sent[0]["status"] == 401
+
+
+def test_an_empty_token_argument_is_refused_not_a_way_to_switch_the_check_off(monkeypatch):
+    monkeypatch.setenv(om.AUTH_TOKEN_ENV, TOKEN)
+    with pytest.raises(om.OmcpAuthError, match="not a token"):
+        om.resolve_auth_token("")
+    assert om.resolve_auth_token(None) == TOKEN  # None means: use the environment
+    monkeypatch.setenv(om.AUTH_TOKEN_ENV, "")
+    assert om.resolve_auth_token() is None  # an empty variable is not set, as in a shell
+
+
+def test_empty_token_argument_stops_the_server_before_it_listens(fake_server, tmp_path, monkeypatch):
+    monkeypatch.setenv(om.AUTH_TOKEN_ENV, TOKEN)
+    with pytest.raises(om.OmcpAuthError):
+        om.serve_omcp(tmp_path / "x.duckdb", transport="streamable-http", auth_token="")
+    assert "host" not in fake_server
+
+
+def test_duplicate_authorization_headers_are_refused_in_either_order():
+    app = om.BearerTokenMiddleware(_ok_app, TOKEN)
+    good, bad = (b"authorization", f"Bearer {TOKEN}".encode()), (b"authorization", b"Bearer wrong")
+    for headers in ([good, bad], [bad, good], [good, good], [good, (b"Authorization", f"Bearer {TOKEN}".encode())]):
+        assert _call(app, headers)[0]["status"] == 401
+
+
+def test_http_app_helper_follows_the_same_listen_rules_as_serve_omcp(fake_server, tmp_path, monkeypatch):
+    server = om.build_fastmcp_server(tmp_path / "x.duckdb")
+    with pytest.raises(om.OmcpAuthError, match="local-only"):
+        om.omcp_http_app(server, host="0.0.0.0")
+    with pytest.raises(om.OmcpAuthError, match="needs a token"):
+        om.omcp_http_app(server, host="0.0.0.0", allow_remote=True)
+    assert om.omcp_http_app(server) is _ok_app  # loopback without a token: allowed, as serve_omcp
+    app = om.omcp_http_app(server, host="0.0.0.0", allow_remote=True, auth_token=TOKEN)
+    assert isinstance(app, om.BearerTokenMiddleware) and fake_server["app_host"] == "0.0.0.0"

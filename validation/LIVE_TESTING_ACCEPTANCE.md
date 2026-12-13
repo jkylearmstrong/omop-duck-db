@@ -19,7 +19,7 @@ Rules, as in the [checklist](STATISTICAL_CLINICAL_VALIDATION_CHECKLIST.md#how-th
 ## Coverage by the C500 run
 
 C500 is the 0.50.0 start-to-finish rerun of the study on real data, compared with the paper of record (C372). It answers parts of
-items LT-01, LT-03, LT-04 and LT-11 only. Two limits apply to what it can show:
+items LT-03, LT-04 and LT-11 only; it does not cover LT-01 (see the first limit). Two limits apply to what it can show:
 
 - The study's site databases are built by a separate builder, not by the package's PCORnet ETL, so the package's drop-and-count
   paths (LT-01) do not run in C500.
@@ -41,7 +41,9 @@ sites, never which site.
 | LT-04(b) | `scripts/validation/cohort_path_comparison.py` | `define_study_cohort` (the run's cohort settings) against `target_cohort.sql`, `target_cohort.circe.json` and `diabetes_phenotype.circe.json` on the same databases; patient-level differences attributed rule by rule, with the HbA1c raw-value part (F4) separated (CO-05, CO-07) | Sequential attribution in a fixed order; the residual is reported, not explained away |
 | LT-06 | `scripts/validation/site_dqd.py` | `run_dqd_full` (hand-written checks, the DQD 2.9.1 catalog and its 472 concept-level checks) on each database with the central vocabulary attached; failing check names with their number of sites (ET-02) | The package's DQD catalog, not the official R DataQualityDashboard (parity of the two is CI's `dqd-official` job); classes start as "undecided" |
 
-The scripts are tested on synthetic data in `tests/test_live_testing_scripts.py` (register CO-08, ET-15, ET-16).
+The scripts are tested on synthetic data in `tests/test_live_testing_scripts.py` (register CO-08, CO-10, ET-15, ET-16, ET-22, FD-04).
+
+Each per-site result records how it was made: the run label (`--label`), an anonymous site label (`--site "Site A"`; a real name is refused), the time, the package, git, DuckDB and vocabulary versions, the database fingerprint, the parameters and their hash, and the input files. `--pool` refuses results of another kind or version, a site label or database seen twice, and different run labels, versions or parameters; `--allow-mixed` pools anyway and prints each problem above the table. Conditions that could hide a result are reported, not dropped: `define_study_cohort` warnings and unexposed tables (LT-04(b)), expected source tables missing or without PATID (LT-01), and a DQD headline that says "clean at every site" only when the vocabulary was attached, the concept-level checks ran and every table was exposed at every site (LT-06).
 
 ## Items
 
@@ -61,6 +63,13 @@ independent reviewers, not yet named.
 | LT-09 | ETL runtime and DuckDB file size at site scale are workable but noticeable: the largest site notices build time and memory, and at least one operational rough edge (vocabulary attach, container resources, r-universe install lag) costs someone an afternoon. | Every site builds with no operational friction at all. | Each site's build recorded: wall time, peak memory, database file size (ranges across sites, not per site), and an issue or note for each operational problem met and its fix. | Site, Maintainer | Not covered: C500 times the study run, not a package ETL build | Proposed |
 | LT-10 | OMCP and `read_only_query` on real data: small-count suppression fires routinely on stratified queries; the documented residuals (differencing, `AVG(CASE ...)` shares) stay theoretical unless someone looks for them ([threat model](OMCP_THREAT_MODEL.md)). | A disclosure-relevant result produced by an ordinary query. | A log of real exploratory sessions at a site (queries kept at the site): share of queries with suppressed cells; any result judged disclosure-relevant, with the query pattern added as an adversarial test (PR-01..03). | Site, Maintainer | Not covered | Proposed |
 | LT-11 | Live testing finds at least one defect class that synthetic data structurally could not reveal (real coding variation, missingness patterns, scale). Finding one is the testing working. | Live testing finds nothing new. Then the first question is whether 0.50.0 is unusually ready for 1.0.0 or the testing did not reach the corners. | Each live-found defect recorded as an issue tagged as live-found, with a fix and a regression test in [`TEST_REGISTER.md`](TEST_REGISTER.md); if none is found, a written account of which items above were actually run. | Maintainer, then Statistician | Partly: C500 step 3e reports any unexplained difference | Proposed |
+
+## Record templates and the defect log
+
+Items without a script of their own (LT-02, LT-05, LT-07, LT-08, LT-09, LT-10) have a blank record template in
+[`live_testing/`](live_testing/README.md), which also says how each item's evidence is made. Every defect found while running any
+item goes into the [LT-11 defect log](live_testing/LT-11_defect_log.md) the day it is found. Owner of the log: Kyle (to confirm);
+its deadline is set by the owner, proposed as before the first item is scored.
 
 ## Scoring
 

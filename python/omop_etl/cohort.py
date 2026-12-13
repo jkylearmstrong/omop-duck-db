@@ -2019,6 +2019,9 @@ def define_study_cohort(
     ... )  # doctest: +SKIP
     >>> cohort.attrs["attrition"]  # doctest: +SKIP
     """
+    from omop_etl.db_build import warn_if_stale
+
+    warn_if_stale(con)  # a database built under older stored rules, or by an unknown builder, is named once (item 47)
     sampling_rule, one_per_patient, random_state, study_window = _apply_protocol_aliases(
         sample_stay_rule, random_seed, min_admit_date, max_admit_date, sampling_rule=sampling_rule,
         one_per_patient=one_per_patient, random_state=random_state, study_window=study_window)

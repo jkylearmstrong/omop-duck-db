@@ -531,6 +531,8 @@ def handle_build(args: argparse.Namespace) -> int:
                            cdm_table=r["cdm_table"], fallback_by_column=r["fallback_by_column"])
                 for r in report],
             orphan_callback=lambda dropped: m.add_step("orphan_rows_dropped", sum(dropped.values()), by_table=dropped),
+            encounter_fields_callback=lambda r: m.add_step("encounter_fields", int(r.get("matched", 0)),
+                                                           **{k: v for k, v in r.items() if k != "matched"}),
         )
         con = duckdb.connect(args.target, read_only=True)
         try:

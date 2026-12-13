@@ -146,7 +146,7 @@ def test_keyed_and_unkeyed_builds_hold_identical_rows(keyed_builds, when):
                 "SELECT table_name FROM duckdb_tables() WHERE database_name = 'a' ORDER BY table_name").fetchall()]
             assert "measurement" in tables and "person" in tables
             for t in tables:
-                if t == "cdm_source":  # carries the build date; compared on its other columns below
+                if t in ("cdm_source", "omop_duck_db_build"):  # carry the build time; cdm_source compared below
                     continue
                 n_a = con.execute(f"SELECT count(*) FROM a.{t}").fetchone()[0]
                 n_b = con.execute(f"SELECT count(*) FROM b.{t}").fetchone()[0]

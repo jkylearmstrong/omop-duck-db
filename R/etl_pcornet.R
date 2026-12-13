@@ -207,6 +207,10 @@ etl_pcornet <- function(
   cat(sprintf("Date audit summary: %d row(s) dated by fallback, %d undated row(s) dropped across %d clinical source table(s).\n",
               tot_fb, tot_drop, length(date_report)))
   if (!is.null(date_audit_callback)) date_audit_callback(date_report)
+  # which package and stored rules built this database (review item 47): read by check_database_build()
+  .record_build(con, if (append) "append" else "build",
+                detail = list(source = "pcornet", data_cutoff = as.character(cutoff %||% NA_character_),
+                              use_enrollment = isTRUE(enrolled)))
   out_res <- db_path
   attr(out_res, "date_audit") <- date_report
   attr(out_res, "orphans_dropped") <- orphans

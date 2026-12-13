@@ -75,6 +75,43 @@ print(backfill_all(con, "path/to/raw_pcornet", dry_run=False))
 con.close()
 ```
 
+### Upgrading a database built by an earlier release
+
+Some changes of a release live in stored tables, so a database built by an earlier release keeps the old rule until it is
+rewritten. Since 0.50.1 every package build writes a stamp to the table `omop_duck_db_build`: the package version and the
+version of each stored rule it applied. `check_database_build(con)` (R and Python) compares it with the running package, and
+`define_study_cohort()` warns once per database when it is stale or has no stamp.
+
+| Release | Stored rule | Where | If your database was built by an earlier package release |
+| --- | --- | --- | --- |
+| 0.50.0 | Rows of patients missing from DEMOGRAPHIC dropped | clinical tables | migrate, or rebuild |
+| 0.50.0 | A dispensing ends on `start + days_supply - 1` | `drug_exposure` | migrate (uses the stored `days_supply`), or rebuild |
+| 0.50.0 | Lab unit and qualitative-result concepts | `measurement` | migrate (from the stored source values; see the limit below), or rebuild |
+| 0.50.0 | Observation periods also use observations, devices and death | `observation_period` | migrate (enrolment spans kept), or rebuild |
+| 0.50.0 | Drug eras per RxNorm ingredient with `gap_days` | `drug_era` | migrate, or rebuild |
+
+Read-time changes (`visit_type = "inpatient"` with 262, the HbA1c NGSP scale, the readmission estimand, SMDs) need nothing:
+an old database gets them when the new package reads it.
+
+```python
+import duckdb
+from omop_etl import check_database_build, migrate_database
+
+with duckdb.connect("omop_site.duckdb", read_only=True) as con:
+    print(check_database_build(con))      # status: current, stale, unstamped or newer
+# a package build from before stamps existed: say so; the dry run changes nothing
+print(migrate_database("omop_site.duckdb", assume_builder="omop-duck-db", central_vocab="central_vocabulary.duckdb"))
+# back up the file, then apply (data_cutoff: "auto" as the ETL, or the date the database was built with)
+print(migrate_database("omop_site.duckdb", dry_run=False, assume_builder="omop-duck-db",
+                       central_vocab="central_vocabulary.duckdb", data_cutoff="auto"))
+```
+
+In R, `migrate_database(db_path, ...)` calls the same Python function through `reticulate`. A migrated database holds the
+same rows as a fresh build of the same source, with one limit: the raw `RESULT_QUAL` is not stored, so a lab row with both a
+number and a result word keeps `value_as_concept_id = 0` where a fresh build maps the word. A database built by another
+builder (no stamp) is never migrated: use the backfills above or rebuild it. Keep the default rule only where a paper must
+reproduce an earlier run; then pin that earlier release instead of migrating.
+
 ## 2b. Get the vocabulary and check its release
 
 Sign in to [Athena](https://athena.ohdsi.org/), download the vocabularies the hub names, and unpack and load them once:

@@ -1084,6 +1084,9 @@ def test_read_only_connection_supports_materialise_false_but_not_writing(tmp_pat
 def test_default_materialise_auto_writes_when_writable_and_warns_when_read_only(tmp_path, recwarn):
     path = tmp_path / "auto.duckdb"
     c = _two_patient_cdm(path)
+    from omop_etl.db_build import record_build
+
+    record_build(c.con)  # stamped as a current package build, so the build check has nothing to say
     df = define_study_cohort(c.con, washin_days=0, sampling_rule="first", cohort_definition_id=4)
     assert len(_cohort_rows(c.con, 4)) == 2 and "summary" in df.attrs   # writable: materialised like the builders
     assert not [w for w in recwarn.list if issubclass(w.category, UserWarning)]

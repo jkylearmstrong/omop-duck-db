@@ -11,8 +11,13 @@ recodes those discharge source values to a transfer (8717), and ``observation_pe
 
 from __future__ import annotations
 
+import hashlib
+import json
+import re
 from collections.abc import Sequence
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import duckdb
 
@@ -87,3 +92,106 @@ def skipped(con: duckdb.DuckDBPyConnection) -> list[str]:
 def min_cell(n: int, k: int = 11) -> str:
     """A total for a report that leaves the site: under ``k`` (but not 0) prints as ``<k``."""
     return "0" if n == 0 else (f"<{k}" if n < k else f"{n:,}")
+
+
+# --- Provenance of a per-site result, and the checks before pooling (review items 42 and 44) -----------------------------------
+
+#: An anonymous site label ("Site A", "Site 7"): a real name must never reach a result file.
+SITE_LABEL = re.compile(r"Site [A-Z0-9]{1,3}")
+#: Inputs larger than this are recorded by size and modification time only (hashing a raw extract would take too long).
+HASH_LIMIT_BYTES = 64 * 1024 * 1024
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def input_record(path: str | Path) -> dict[str, Any]:
+    """Name, size and modification time of an input file; its SHA-256 too when it is under :data:`HASH_LIMIT_BYTES`."""
+    p = Path(path)
+    st = p.stat()
+    rec: dict[str, Any] = {"name": p.name, "bytes": st.st_size,
+                           "modified_utc": datetime.fromtimestamp(st.st_mtime, timezone.utc).isoformat(timespec="seconds")}
+    rec["sha256"] = _sha256(p) if st.st_size <= HASH_LIMIT_BYTES else None
+    return rec
+
+
+def params_sha256(params: Any) -> str:
+    return "sha256:" + hashlib.sha256(json.dumps(params, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def stamp(db: str | Path, *, site: str, label: str, vocab: str | Path | None = None, params: Any = None,
+          inputs: Sequence[str | Path] = ()) -> dict[str, Any]:
+    """What a per-site result records about how it was made: run label, anonymous site label, UTC time, the package, git
+    commit, Python, DuckDB and vocabulary versions, the database fingerprint (``omop_etl.run_manifest.database_fingerprint``:
+    tables, columns and row counts, no path), the parameters and their hash, and the input files (name, size, time, hash).
+
+    The database (and vocabulary) are attached READ_ONLY. ``site`` must look like ``Site A``: never a real name."""
+    from omop_etl.run_manifest import _git_commit, run_provenance
+
+    if not SITE_LABEL.fullmatch(str(site or "")):
+        raise SystemExit(f"--site must be an anonymous label such as 'Site A' (got {site!r}); never a real name.")
+    if not str(label or "").strip():
+        raise SystemExit("--label (the run label, e.g. C502) is needed.")
+    con = duckdb.connect()
+    try:
+        if vocab is not None:
+            con.execute(f"ATTACH {_lit(vocab)} AS central_vocab (READ_ONLY)")
+        con.execute(f"ATTACH {_lit(db)} AS site_db (READ_ONLY)")
+        con.execute("USE site_db")
+        prov = run_provenance(con)
+    finally:
+        con.close()
+    return {"run_label": str(label).strip(), "site": site, "made_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "git_commit": _git_commit(Path(__file__).resolve().parents[2]), **prov,
+            "vocabulary_file_attached": vocab is not None, "params": params, "params_sha256": params_sha256(params),
+            "inputs": [input_record(p) for p in inputs]}
+
+
+#: What must agree across the sites of one pooled table (a difference is refused unless --allow-mixed).
+POOL_SAME = ("run_label", "package_version", "git_commit", "duckdb_version", "vocabulary_version", "params_sha256")
+
+
+def check_poolable(results: Sequence[dict], kind: str, *, allow_mixed: bool = False) -> list[str]:
+    """Refuse to pool per-site results that are not of one kind and version, not from distinct sites and databases, or not
+    made the same way (:data:`POOL_SAME`). With ``allow_mixed`` the problems are returned (to print above the pooled table)
+    instead of stopping. The messages name site labels and versions only, never a count."""
+    problems: list[str] = []
+    kinds = {(r.get("kind"), r.get("version")) for r in results}
+    if any(k != kind for k, _ in kinds) or len(kinds) != 1:
+        raise SystemExit(f"cannot pool: expected {kind} results of one version, got {sorted(map(str, kinds))}")
+    unstamped = sum(1 for r in results if not isinstance(r.get("provenance"), dict))
+    if unstamped:
+        problems.append(f"{unstamped} result(s) carry no provenance (made before provenance was recorded): re-run them")
+    prov = [r.get("provenance") or {} for r in results]
+    sites = [p.get("site") for p in prov]
+    dup = sorted({s for s in sites if s and sites.count(s) > 1})
+    if dup:
+        problems.append(f"the same site label appears more than once: {', '.join(dup)}")
+    fps = [p.get("database_fingerprint") for p in prov if p.get("database_fingerprint")]
+    if len(fps) != len(set(fps)):
+        problems.append("two results come from the same database (same fingerprint): a site counted twice")
+    if any(p and not p.get("database_fingerprint") for p in prov):
+        problems.append("a database could not be fingerprinted")
+    for key in POOL_SAME:
+        vals = sorted({str(p.get(key)) for p in prov if p})
+        if len(vals) > 1:
+            problems.append(f"{key} differs across sites: {', '.join(vals)}")
+    if problems and not allow_mixed:
+        raise SystemExit("cannot pool these results:\n  " + "\n  ".join(problems) +
+                         "\nRe-run the sites the same way, or pass --allow-mixed to pool anyway (the problems are then printed).")
+    return problems
+
+
+def pool_header(results: Sequence[dict], problems: Sequence[str]) -> list[str]:
+    """Lines above a pooled table: how many sites, the run label and versions they share, and any --allow-mixed problems."""
+    prov = [r.get("provenance") or {} for r in results]
+    shared = {k: prov[0].get(k) for k in ("run_label", "package_version", "git_commit", "duckdb_version", "vocabulary_version")
+              if prov and all(p.get(k) == prov[0].get(k) for p in prov)}
+    lines = [f"Provenance: {len(results)} site(s); " + "; ".join(f"{k} {v}" for k, v in shared.items() if v is not None) + "."]
+    lines += [f"WARNING (pooled with --allow-mixed): {p}" for p in problems]
+    return lines

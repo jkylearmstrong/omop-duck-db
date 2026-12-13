@@ -151,8 +151,10 @@ prefer the official tool for anything you publish.
 - **Disclosure.** Aggregate helpers suppress counts from 1 to `min_cell_count - 1` (default 11) and blank what could be
   recovered from them by subtraction. Only the duplicate/overlap helpers and the site-summary export were audited;
   treat other helpers' output as pre-suppression. Details: [`vignette("disclosure_and_site_packages")`](https://jkylearmstrong.github.io/omop-duck-db/articles/disclosure_and_site_packages.html).
-- **Vocabulary.** Athena downloads omit CPT4 concept names (AMA licence); until the licensed tool is run, CPT4
-  procedures map to concept 0. A few source fields (e.g. admission source) are not mapped yet.
+- **Vocabulary.** Athena downloads give CPT4 codes without their names (AMA licence). `load_vocabulary()` (R and Python) keeps
+  the CPT4 concepts, from `CONCEPT.csv` or a separate `CONCEPT_CPT4.csv`, and names an unnamed one `CPT4 <code>`, so CPT4
+  procedures map by code; run the licensed CPT4 tool only for the real names. A vocabulary loaded by other means without the CPT4
+  rows leaves CPT4 procedures at concept 0. A few source fields (e.g. admission source) are not mapped yet.
 - **Post-build backfills.** Fresh builds via `etl_pcornet()` in both R and Python natively parse censored lab values (`operator_concept_id`), map `VITAL.TOBACCO` when `SMOKING` is absent, and route `MED_ADMIN` / `drug_exposure` records to their OMOP v5.4 domain tables (`route_drug_domains()`). Post-build repair functions for databases built by an older or external builder (`backfill_all()`, `backfill_condition_concepts()`, `backfill_drug_concepts()`, `backfill_lab_values()`, `backfill_vital_tobacco()`, `backfill_med_admin()`, `repair_routed_med_admin_values()`) are implemented in Python (`omop_etl`); the R package provides `reticulate` wrappers of the same names that raise a clear error when Python / `omop_etl` is not configured. See [`vignette("sister_site_guide")`](https://jkylearmstrong.github.io/omop-duck-db/articles/sister_site_guide.html).
 - **Not run live.** The BigQuery sync and Oracle cohort-SQL translation are unit-tested only. Oracle transfers
   (`to_sql` / `verify_transfer`) and the DGX Spark image (`gpu-check`, `dgx-smoke`) have each been run on one real

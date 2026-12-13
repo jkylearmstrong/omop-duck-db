@@ -30,7 +30,8 @@ aid inside the site. It is not an export path: what leaves the site goes through
 | The connected model and its provider | Sees every result returned | The site's data use agreement must allow it |
 | A prompt or document fed to the model | Untrusted | May try to make the model run probing queries |
 | Anyone the results are passed to | Outside the site | Must receive only suppressed, aggregate outputs |
-| Anyone else who can reach the machine or its network | Untrusted | Kept out by C9 and C10 below |
+| Anyone else who can reach the machine's network | Untrusted | Kept off by C9 (loopback unless `allow_remote`, which needs a token) and C10 |
+| Other accounts or processes on the same machine | Untrusted | Not kept out of a loopback HTTP listener that has no token: only stdio or a token (C10) keeps them out (R10) |
 
 ## 4. Controls
 
@@ -44,8 +45,8 @@ aid inside the site. It is not an export path: what leaves the site goes through
 | C6 | Small counts inside a share | A share is a count over a count in the outermost `SELECT`; both checked as hidden columns, the share suppressed if either is small; other divisions refused | `tests/test_omcp_rate_classification.py` (PR-02) |
 | C7 | Values and counts in error messages | A run-time error (conversion, overflow, invalid input, `error()`) shows only its kind; errors found before any row is read keep their message | `tests/test_omcp_error_messages.py` (PR-03) |
 | C8 | Very large results | At most 1000 rows, with a note when rows were left out | `tests/test_review_0490.py::test_omcp_caps_the_rows_and_says_so` |
-| C9 | Someone other than the analyst connecting | `serve_omcp()` / `python -m omop_etl.omcp_server`: stdio by default (the client starts the server on the same machine, no listener); an HTTP transport binds to 127.0.0.1 unless `allow_remote=True`, which refuses to start without a token | `tests/test_omcp_access.py` (PR-05) |
-| C10 | Unauthenticated HTTP requests | Opt-in shared secret (`$OMCP_AUTH_TOKEN`, at least 32 characters): every HTTP request needs `Authorization: Bearer <token>`, compared with `hmac.compare_digest`; otherwise 401 before any tool runs. The token is read from the environment, never the command line, and never printed, logged or put in `repr`; a token that is set but too short stops the server instead of being ignored | `tests/test_omcp_access.py` (PR-05) |
+| C9 | Someone other than the analyst connecting | `serve_omcp()` / `python -m omop_etl.omcp_server`: stdio by default (the client starts the server on the same machine, no listener); an HTTP transport binds to 127.0.0.1 unless `allow_remote=True`, which refuses to start without a token. `omcp_http_app()` follows the same rules, so it is not a way around them | `tests/test_omcp_access.py` (PR-05, PR-06) |
+| C10 | Unauthenticated HTTP requests | Opt-in shared secret (`$OMCP_AUTH_TOKEN`, at least 32 characters): every HTTP request needs `Authorization: Bearer <token>`, compared with `hmac.compare_digest`; otherwise 401 before any tool runs. The token is read from the environment, never the command line, and never printed, logged or put in `repr`; a token that is set but too short stops the server instead of being ignored; an explicit empty `auth_token` is refused (it would otherwise switch the check off over a set `$OMCP_AUTH_TOKEN`); a request with more than one `Authorization` header gets 401 | `tests/test_omcp_access.py` (PR-05, PR-06) |
 
 ## 5. Residual risks (not prevented)
 
@@ -58,8 +59,9 @@ aid inside the site. It is not an export path: what leaves the site goes through
 | R5 | Free-text columns that are not blocked (for example `drug_exposure.sig`, `stop_reason`, `lot_number`, `device_exposure.unique_device_id`, `specimen.specimen_source_id`) | Kept open so the tool does not block insight; at the study sites these fields hold no patient names | A site whose data hold identifiers there should block them or empty them in the analysis copy |
 | R6 | Column names in compile-time errors (DuckDB suggests similar column names, blocked ones included) | Names only, no values | None needed |
 | R7 | No audit log | The server keeps none | Keep the assistant's transcript where a record is needed |
-| R8 | One shared token, not per-user identity; no TLS of its own | A token is a shared secret; HTTPS needs a certificate the site controls | For more than one person, or any network beyond the machine, put the server behind the site's authenticating gateway with TLS; rotate the token when someone leaves |
+| R8 | One shared token, not per-user identity; no TLS of its own | A token is a shared secret; HTTPS needs a certificate the site controls | For more than one person, or any network beyond the machine, put the server behind the site's authenticating gateway with TLS. Rotate or revoke: set a new `OMCP_AUTH_TOKEN` and restart the server (the token is read once at start; the old one stops working at the restart); give clients the new token |
 | R9 | `build_fastmcp_server()` started by other means (for example the caller's own `.run("sse")`) | The returned object has no access control of its own | Start it with `serve_omcp()`; the docstring says so |
+| R10 | Other accounts on the same machine reaching a loopback HTTP listener with no token | Loopback stops the network, not other local users; the token is opt in | Use stdio (the default), or set a token even on loopback, on any machine that other people can log in to |
 
 Small-cell suppression is not differential privacy and must not be described as such.
 

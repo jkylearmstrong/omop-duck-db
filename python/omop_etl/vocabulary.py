@@ -224,8 +224,10 @@ def load_vocabulary(vocab_dir, db_path="omop_cdm.duckdb", sanitize_cpt4=True, sa
                     all_varchar = true
                 );
             """)
+            # replace rows with the same concept_id; INSERT OR REPLACE needs a primary key, and keys are off by default
+            con.execute("DELETE FROM concept WHERE concept_id IN (SELECT TRY_CAST(concept_id AS INTEGER) FROM _temp_cpt4_raw)")
             con.execute("""
-                INSERT OR REPLACE INTO concept
+                INSERT INTO concept
                 SELECT
                     TRY_CAST(concept_id AS INTEGER),
                     COALESCE(concept_name, 'CPT4 ' || concept_code) AS concept_name,

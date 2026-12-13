@@ -907,3 +907,12 @@ __all__ += [
     "repair_routed_med_admin_values",
     "route_drug_domains",
 ]
+
+from omop_etl.db_build import (  # noqa: E402
+    DatabaseBuildWarning,
+    check_database_build,
+    migrate_database,
+    read_build_history,
+)
+
+__all__ += ["DatabaseBuildWarning", "check_database_build", "migrate_database", "read_build_history"]

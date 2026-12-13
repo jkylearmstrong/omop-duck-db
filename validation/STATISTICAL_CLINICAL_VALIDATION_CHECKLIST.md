@@ -293,7 +293,8 @@ Next, from the proposed review standard (2026-12-13), in this order:
 - **D6** A versioned validation report: cohort reconciliation, mapping decisions, test evidence, open limitations, reviewer approvals.
 
 From live testing of 0.50.0 ([`LIVE_TESTING_ACCEPTANCE.md`](LIVE_TESTING_ACCEPTANCE.md)); the C500 rerun covers parts of LT-03,
-LT-04 and LT-11 only:
+LT-04 and LT-11 only, and not LT-01; C502 covers LT-01 (equivalent counts), LT-04b and LT-06. Items without a script have a record
+template in [`live_testing/`](live_testing/README.md):
 
 - **LT-01** Package PCORnet ETL drop-and-count audit on real site extracts.
 - **LT-02** Vocabulary stamping and the pooling stop across sister sites.
@@ -304,3 +305,7 @@ LT-04 and LT-11 only:
 - **LT-08** Drug eras vs the OHDSI era scripts on the same exposures (`gap_days` 11 vs 12).
 - **LT-09** Site-scale ETL runtime, memory, file size and operational friction.
 - **LT-10** OMCP and `read_only_query` on real exploratory sessions.
+- **LT-11** Keep the [live-found defect log](live_testing/LT-11_defect_log.md) from the first live run on (owner: Kyle, to confirm;
+  deadline set by the owner).
+
+Follow-ups with an owner, date and closure criterion: [`FOLLOW_UPS.md`](FOLLOW_UPS.md).

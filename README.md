@@ -174,10 +174,14 @@ official tool for anything you publish.
   from them by subtraction. Only the duplicate/overlap helpers and the
   site-summary export were audited; treat other helpers’ output as
   pre-suppression. Details: [`vignette("disclosure_and_site_packages")`](https://jkylearmstrong.github.io/omop-duck-db/articles/disclosure_and_site_packages.html).
-- **Vocabulary.** Athena downloads omit CPT4 concept names (AMA
-  licence); until the licensed tool is run, CPT4 procedures map to
-  concept 0. A few source fields (e.g. admission source) are not mapped
-  yet.
+- **Vocabulary.** Athena downloads give CPT4 codes without their
+  names (AMA licence). `load_vocabulary()` (R and Python) keeps the
+  CPT4 concepts, from `CONCEPT.csv` or a separate `CONCEPT_CPT4.csv`,
+  and names an unnamed one `CPT4 <code>`, so CPT4 procedures map by
+  code; run the licensed CPT4 tool only for the real names. A
+  vocabulary loaded by other means without the CPT4 rows leaves CPT4
+  procedures at concept 0. A few source fields (e.g. admission source)
+  are not mapped yet.
 - **Post-build backfills.** Fresh builds via `etl_pcornet()` in both R
   and Python natively parse censored lab values (`operator_concept_id`),
   map `VITAL.TOBACCO` when `SMOKING` is absent, and route `MED_ADMIN` /
