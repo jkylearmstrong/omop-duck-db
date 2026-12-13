@@ -6,7 +6,6 @@ from __future__ import annotations
 import math
 import re
 import sys
-import tomllib
 import warnings
 from pathlib import Path
 
@@ -15,6 +14,11 @@ import pytest
 
 from omop_etl import etl_pcornet
 from omop_etl.build_omop_cdm import _FULL_RELOAD_TABLES, _site_suffix_sql
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10
+    tomllib = None
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE_DIR = Path(__file__).resolve().parent / "fixtures" / "pcornet_sample"
@@ -225,6 +229,8 @@ def test_partial_vocabulary_load_warns(tmp_path):
 # --- F3 / F21: dependency manifests -------------------------------------------------------------------------------
 
 def test_pyarrow_range_is_wide_in_the_package_and_exact_in_the_constraints():
+    if tomllib is None:
+        pytest.skip("tomllib needs Python 3.11")
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     core = [d for d in pyproject["project"]["dependencies"] if d.startswith("pyarrow")]
     assert core == ["pyarrow>=23.0.1,<27.0"]
@@ -237,6 +243,8 @@ def test_pyarrow_range_is_wide_in_the_package_and_exact_in_the_constraints():
 
 
 def test_requirements_txt_lists_every_core_dependency():
+    if tomllib is None:
+        pytest.skip("tomllib needs Python 3.11")
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     req = (ROOT / "python" / "requirements.txt").read_text(encoding="utf-8").splitlines()
     names = {re.split(r"[<>=!~ ;\[]", r, maxsplit=1)[0].lower() for r in req if r.strip() and not r.startswith("#")}

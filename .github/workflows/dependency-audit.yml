@@ -35,6 +35,7 @@ jobs:
       - name: Install the package
         run: |
           python -m venv /tmp/audit
+          /tmp/audit/bin/python -m pip install --upgrade pip  # audit the package's dependencies, not the runner's bundled pip
           if [ "${{ matrix.env }}" = "reference" ]; then
             /tmp/audit/bin/pip install -c constraints/reference-env.txt .
           else
