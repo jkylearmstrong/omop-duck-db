@@ -18,16 +18,21 @@ such as row-order invariance), **Adversarial** (an attempt to get around a contr
 | CR-03 | 1.2 custom event codes | `test_custom_event_codes_are_honoured` | `survfit` | Regression | Milestone 1 PR |
 | CR-04 | 1.2 Fine-Gray coefficient and sandwich SE | `test_fine_gray_matches_cmprsk_crr` / `test-survival-validation.R` (live when `cmprsk` is installed) | `cmprsk::crr` | Independent | M2 PR (M2c) |
 | CR-05 | 1.2 CIF standard errors and log intervals | `test_cif_standard_errors_and_intervals_match_survfit` / R live comparison | `survfit` multi-state `std.err` | Independent | M2 PR (M2c) |
+| CR-06 | 1.2 Fine-Gray group must be two non-missing values; custom `alpha` labelled in summaries, print and plots | `tests/test_survival_group_and_conf_level.py` / `tests/testthat/test-survival-group-and-conf-level.R` | Analytical | Regression | Review 2026-12-13 (F2, F3) |
 | SIM-01 | 1.5 KM, CIF, Fine-Gray coverage, bias, SE ratio | `tests/test_survival_simulation.py` (200 reps); full run `scripts/validation/simulate_survival.py` → `validation/results/survival_simulation.md` | Known truth | Simulation | M2 PR (M2c) |
 | PS-01 | 1.3 PS, ATE/ATT/stabilized weights, coefficients | `tests/test_propensity_reference.py::test_propensity_model_matches_glm_and_weightit` / `test-propensity-reference.R` (live when `WeightIt` is installed) | `WeightIt`, `glm` | Independent | M2 PR (M2a) |
 | PS-02 | 1.3 effective sample size, weight shares, overlap | `test_effective_sample_size_matches_weightit`, `test_overlap_share_outside_other_range` | `summary(weightit)`, Analytical | Independent, Analytical | M2 PR (M2a) |
 | PS-03 | 1.3 truncation counted; missing covariates and separation warn | `test_truncation_is_counted_and_untruncated_scores_kept`, `test_missing_covariates_warn_and_name_the_column`, `test_separation_warns` | — | Regression | M2 PR (M2a) |
+| PS-04 | 1.3 SMD with zero pooled SD (separated and constant covariates), pre and post weighting; reconciliation SMD | `tests/test_propensity_input_validation.py` / `tests/testthat/test-propensity-input-validation.R` (live when `cobalt` is installed) | `cobalt::col_w_smd` 5.1.0 | Independent, Regression | Review 2026-12-13 (F1) |
+| PS-05 | 1.3 one group, equal ids, `trim` < 0 or ≥ 0.5 refused; boundaries accepted | Same files | Analytical | Regression | Review 2026-12-13 (F6) |
 | MT-01 | 1.3 matching 1:1, 1:2, with and without replacement, caliper | `test_matching_weights_match_matchit` / R live comparison | `MatchIt` nearest | Independent | M2 PR (M2b) |
 | MT-02 | 1.3 matching does not depend on row order; unmatched treated counted | `test_matching_does_not_depend_on_row_order`, `test_unmatched_treated_are_reported` | — | Property, Regression | M2 PR (M2b) |
+| MT-03 | 1.3 unmatched treated give a warning naming the estimand change | `tests/test_cluster_bootstrap_and_matching_warning.py` / `tests/testthat/test-cluster-bootstrap-and-matching-warning.R` | — | Regression | Review 2026-12-13 (item 4) |
 | CA-01 | 1.4 calibration slope, intercept, SEs, CITL, Brier | `tests/test_calibration_reference.py` / `tests/testthat/test-calibration-reference.R` | R `glm` | Independent | M2 PR (M2d) |
 | CA-02 | 1.4 decision curve net benefit; invalid inputs refused | Same files | Analytical | Analytical, Regression | M2 PR (M2d) |
 | PM-01 | 1.4 AUROC and AUPRC helpers, ties, row order | `tests/test_metric_reference.py` / `tests/testthat/test-metric-reference.R` | scikit-learn | Independent, Property | Milestone 1 PR |
 | PM-02 | 1.4 `model_ablation` AUPRC ties, weighted bootstrap | `tests/test_auprc_ties.py` / `tests/testthat/test-auprc-ties.R` | scikit-learn, repeated rows | Independent, Regression | PR 175 |
+| PM-03 | 1.4 `model_ablation` patient cluster bootstrap and folds (`cluster=`); default unchanged | Same files | Property (repeated rows widen the interval) | Property, Regression | Review 2026-12-13 (item 4) |
 | PR-01 | 4 counts as text, arithmetic, casts, CTEs | `tests/test_omcp_cast_suppression.py` | — | Adversarial | PR 175 |
 | PR-02 | 4 shares, scalar-subquery and aggregate denominators | `tests/test_omcp_rate_classification.py` | — | Adversarial, Regression | Milestone 1 PR |
 | PR-03 | 4 error messages do not quote values or suppressed counts | `tests/test_omcp_error_messages.py` | — | Adversarial, Regression | M5 PR (security) |
@@ -36,6 +41,7 @@ such as row-order invariance), **Adversarial** (an attempt to get around a contr
 | CO-01 | 2 Circe compiler vs CirceR | `scripts/ohdsi_parity_circe_on_cdm.R`, `scripts/ohdsi_parity_circe_synthetic.R` | CirceR | Independent | 0.49.0 |
 | CO-02 | 2 Charlson from the vocabulary | `scripts/ohdsi_parity_charlson.R` | FeatureExtraction | Independent | 0.49.0 |
 | CO-03 | 2 expected membership: index stay, age, length of stay, wash-in, in-hospital death, follow-up, outcome window edges, repeated and overlapping stays | `tests/test_cohort_membership_cases.py` / `tests/testthat/test-cohort-membership-cases.R`, cases in `validation/fixtures/cohort_membership_cases.csv` | Documented rules | Analytical | M3 PR (M3a) |
+| CO-04 | 2 diabetes phenotype HbA1c on the NGSP % scale: % and mmol/mol equivalents agree, unconvertible units unused, unitless range | `tests/test_hba1c_units.py` / `tests/testthat/test-hba1c-units.R` | IFCC-NGSP master equation | Analytical, Regression | Review 2026-12-13 (F4) |
 | ET-03 | 3 source-to-target counts explained (duplicate, missing id, unknown patient, undated) | `tests/test_etl_reconciliation.py` | Analytical | Analytical, Regression | M3 PR (M3b) |
 | ET-05 | 3 rows of patients missing from DEMOGRAPHIC are dropped and counted (R and Python) | `test_orphan_rows_are_dropped_and_reported`; `test-etl-pcornet.R` | Analytical | Regression | PR 181 |
 | ET-04 | 3 rebuild from the same source gives the same rows | `test_two_builds_from_the_same_source_hold_the_same_rows` | Previous build | Property | M3 PR (M3b) |

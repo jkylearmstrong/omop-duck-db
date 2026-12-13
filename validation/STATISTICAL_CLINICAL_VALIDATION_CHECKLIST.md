@@ -74,15 +74,16 @@ The **Repository evidence** column names what exists today. "None" means no evid
 | CIFs non-decreasing; sum ≤ 1 | Same tests (sum equals 1 − all-cause KM) |
 | Cause-specific hazard vs Fine-Gray distinguished | `fine_gray_estimator()` fits the Fine-Gray model with censoring weights and equals `cmprsk::crr` (coefficient and sandwich SE) for one covariate (CR-04); single covariate only (KNOWN_LIMITATIONS) |
 | CIF intervals | Aalen-Johansen SE equal to `survfit` (CR-05); log-scale intervals with 95-96% simulated coverage (SIM-01) |
+| Fine-Gray group input; custom confidence level labelled | A group column must hold exactly two non-missing values (multilevel, one-level, missing and unknown columns refused; they were silently pooled before). `conf_level` carried in KM, CIF and Fine-Gray results, summary keys, print output and plots (CR-06, review 2026-12-13 F2/F3) |
 
 ### 1.3 Propensity scores and matching
 
 | Requirement | Repository evidence |
 | --- | --- |
-| PS estimation, ATE/ATT/stabilised weights, SMD, matching | Scores, weights and coefficients equal `WeightIt` / `glm` (PS-01). SMD tables are not compared with `cobalt` yet. AIPW (R `estimate_ate_aipw`, stratified) and `scripts/ohdsi_parity_cohortmethod.R` |
-| Missing covariates, separation, poor overlap, extreme weights | Missing covariates and separation warn (PS-03); overlap share and largest-weight share in `weight_diagnostics()` (PS-02) |
+| PS estimation, ATE/ATT/stabilised weights, SMD, matching | Scores, weights and coefficients equal `WeightIt` / `glm` (PS-01). Pre- and post-weighting SMD equal `cobalt::col_w_smd` (continuous columns, pooled SD) including a zero pooled SD, which now falls back to the whole-sample SD as cobalt does; a perfectly separated covariate reported SMD 0 before (PS-04, review 2026-12-13 F1). cobalt's default for binary columns (raw difference) is not used. AIPW (R `estimate_ate_aipw`, stratified) and `scripts/ohdsi_parity_cohortmethod.R` |
+| Missing covariates, separation, poor overlap, extreme weights | Missing covariates and separation warn (PS-03); one group only, equal target and comparator ids, and `trim` outside [0, 0.5) are refused (PS-05, review 2026-12-13 F6); overlap share and largest-weight share in `weight_diagnostics()` (PS-02) |
 | Weight distributions, effective sample size, trimming, estimand changes | `weight_diagnostics()` ESS equals `summary(weightit)` (PS-02); truncation counted, untruncated score kept (PS-03); estimand changes documented in KNOWN_LIMITATIONS |
-| Matching with/without replacement, caliper, ratio, row-order invariance | Equals `MatchIt` nearest for 1:1 and 1:2, with and without replacement, caliper 0.2 SD; row-order free; unmatched treated counted (MT-01, MT-02). Fixed in the M2 PR (matched in row order before) |
+| Matching with/without replacement, caliper, ratio, row-order invariance | Equals `MatchIt` nearest for 1:1 and 1:2, with and without replacement, caliper 0.2 SD; row-order free; unmatched treated counted and warned about, naming the estimand change (MT-01, MT-02, MT-03). Fixed in the M2 PR (matched in row order before) |
 
 ### 1.4 Prediction and model performance
 
@@ -92,7 +93,7 @@ The **Repository evidence** column names what exists today. "None" means no evid
 | AUPRC including ties | Same tests; `model_ablation` fixed in PR 175 (`tests/test_auprc_ties.py`) |
 | Row-order invariance | Same tests |
 | Weighted metrics | `model_ablation` weighted bootstrap equals repeated rows (PR 175); study report uses scikit-learn `sample_weight`; pooled `auprc_weighted` is an n-weighted mean, not exact (documented in `telemetry`) |
-| Bootstrap intervals and resampling unit | Documented in KNOWN_LIMITATIONS (rows or patients in `study_report`, rows in `model_ablation`; single-class resamples skipped). No coverage simulation yet |
+| Bootstrap intervals and resampling unit | Documented in KNOWN_LIMITATIONS (rows or patients in `study_report`; rows by default in `model_ablation`, patients with `cluster=`, which also keeps a patient's rows in one fold (PM-03); `compare_model_runs` requires one row per patient; single-class resamples skipped). No coverage simulation yet |
 | Calibration-in-the-large, slope, Brier | `telemetry.calibration_fit` equals R `glm` (CA-01) |
 | Decision curves / net benefit | Hand-calculated reference, row-order free; non-0/1 outcomes and bad probabilities refused (CA-02) |
 | Empty, single-class, imbalanced outcomes; non-finite predictions | Single-class tested for `transport`; others not yet |
@@ -113,6 +114,7 @@ misspecification, and bootstrap coverage.
 | Inclusion/exclusion, index date, washout, observation period | Study decisions tested (`tests/test_study_decisions.py`); `define_study_cohort` golden and oracle tests (`tests/test_define_study_cohort.py`); a reviewer-readable case table, one person per rule edge, with its test in R and Python (CO-03, `validation/fixtures/cohort_membership_cases.csv`). The Circe and SQL target cohort has its own fixture (`tests/test_target_cohort_circe.py`) |
 | Features from vocabulary hierarchies, not hand lists | Project rule; Charlson from `concept_ancestor` checked against FeatureExtraction (`scripts/ohdsi_parity_charlson.R`) |
 | Versioned phenotype specifications and concept sets | Concept sets in `inst/`; [`PHENOTYPE_SPECIFICATION_TEMPLATE.md`](PHENOTYPE_SPECIFICATION_TEMPLATE.md); a draft for the study cohort and outcome with the definition filled from the code and the clinical sections open (`phenotypes/readmission_study_cohort.md`) |
+| Diabetes phenotype HbA1c threshold and units | Values put on the NGSP % scale before `>= 6.5`: mmol/mol (LOINC 59261-8, unit 9579) converted with the IFCC-NGSP master equation, other recorded units not used, unitless values read as % only up to 20 (CO-04, review 2026-12-13 F4). Was unit-blind (40 mmol/mol counted). The Circe/SQL portable diabetes definitions are still unit-blind. Rules need clinical review |
 | Outcome ascertainment (readmission, death, transfers) | Documented in the study vignettes; no reviewer-approved classification rules |
 | Clinical review of phenotypes | None. Record template: [`CLINICAL_REVIEW_RECORD_TEMPLATE.md`](CLINICAL_REVIEW_RECORD_TEMPLATE.md) |
 

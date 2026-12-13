@@ -27,7 +27,9 @@ With `s` the admission date and `e` the discharge date of a stay:
   on or before `s - 365`.
 - **Diabetes (patient-level, on or before admission):** a condition with ICD-9-CM 249/250 or ICD-10-CM E08–E13 source codes or one
   of 11 listed standard concepts; or a drug record whose source text names one of ten antidiabetic drugs (`diabetes_drug_rule =
-  "names"`; `"atc_a10"` uses the ATC A10 hierarchy instead); or an HbA1c result of 6.5 or more (listed concepts or LOINC codes).
+  "names"`; `"atc_a10"` uses the ATC A10 hierarchy instead); or an HbA1c result of 6.5 % or more (listed concepts or LOINC codes) on the NGSP % scale: mmol/mol results (LOINC
+  59261-8, unit 9579) converted with the IFCC-NGSP master equation, results in any other recorded unit not used, unitless results
+  read as % only up to 20 (review 2026-12-13 F4; needs clinical review).
 - **Excluded stays:** discharged to "Patient died" (4216643) or a death record on or before `e`; discharged to another acute-care
   hospital (8717); discharge status "SH" (still in hospital at extraction).
 - **Excluded patients:** metformin as the only antidiabetic drug with prediabetes or polycystic ovary syndrome and no diabetes
