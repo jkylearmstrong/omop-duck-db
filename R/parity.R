@@ -81,8 +81,8 @@ audit_matrix_parity <- function(legacy_df, omop_df, key_col, columns = NULL, tol
       num$right_mean <- if (any(!mb)) mean(b, na.rm = TRUE) else NA_real_
       num$left_sd <- if (sum(!ma) > 1L) stats::sd(a, na.rm = TRUE) else NA_real_
       num$right_sd <- if (sum(!mb) > 1L) stats::sd(b, na.rm = TRUE) else NA_real_
-      pooled <- sqrt((ifelse(is.na(num$left_sd), 0, num$left_sd)^2 + ifelse(is.na(num$right_sd), 0, num$right_sd)^2) / 2)
-      num$smd <- if (pooled > 0) (num$left_mean - num$right_mean) / pooled else if (isTRUE(num$left_mean == num$right_mean)) 0 else NA_real_
+      # a pooled SD of 0 falls back to the SD of both columns together, as cobalt::col_w_smd (R/smd.R)
+      num$smd <- .smd_continuous(num$left_mean, num$left_sd, sum(!ma), num$right_mean, num$right_sd, sum(!mb))
       num$correlation <- if (length(x) > 2L && stats::sd(x) > 0 && stats::sd(y) > 0) stats::cor(x, y) else NA_real_
       num$ccc <- ccc(x, y)
       num$mean_abs_diff <- if (length(x)) mean(abs(x - y)) else NA_real_

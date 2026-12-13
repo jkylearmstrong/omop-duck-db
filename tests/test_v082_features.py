@@ -333,7 +333,7 @@ def test_circe_json_is_consistent_with_the_authoritative_sql():
         sql = (_COHORTS / f"{name}.sql").read_text(encoding="utf-8")
         sql_ids = sorted(int(x) for x in re.search(r"visit_concept_id IN \(([\d, ]+)\)", sql).group(1).split(","))
         assert ids == sql_ids == [262, 9201]
-        assert "AUTHORITATIVE" in sql
+        assert "define_study_cohort" in sql and "portable" in sql  # canonical = define_study_cohort (2026-12-13, F7)
     target = json.loads((_COHORTS / "target_cohort.circe.json").read_text(encoding="utf-8"))
     visit = target["PrimaryCriteria"]["CriteriaList"][0]["VisitOccurrence"]
     assert visit["Age"]["Value"] == 18 and target["PrimaryCriteria"]["ObservationWindow"]["PostDays"] == 30

@@ -100,6 +100,30 @@ def _folds(y: np.ndarray, k: int, rng: np.random.Generator) -> np.ndarray:
     return fold
 
 
+def _cluster_folds(y: np.ndarray, codes: np.ndarray, k: int, rng: np.random.Generator) -> np.ndarray:
+    """Folds by cluster (all rows of a patient in one fold), stratified on whether the cluster has any event."""
+    n_cl = int(codes.max()) + 1
+    has_event = np.zeros(n_cl, dtype=int)
+    np.maximum.at(has_event, codes, y.astype(int))
+    cl_fold = np.empty(n_cl, dtype=int)
+    for cls in (0, 1):
+        idx = np.flatnonzero(has_event == cls)
+        rng.shuffle(idx)
+        cl_fold[idx] = np.arange(len(idx)) % k
+    return cl_fold[codes]
+
+
+def _cluster_codes(cluster: Any, n: int) -> np.ndarray | None:
+    if cluster is None:
+        return None
+    ids = pd.Series(np.asarray(cluster).ravel())
+    if len(ids) != n:
+        raise ValueError("cluster must have one id per row of features")
+    if ids.isna().any():
+        raise ValueError("cluster has missing ids")
+    return pd.factorize(ids, sort=True)[0].astype(np.int64)
+
+
 def _oof(x: np.ndarray, y: np.ndarray, fold: np.ndarray, fit_predict: Callable) -> np.ndarray:
     out = np.empty(len(y), dtype=float)
     for f in np.unique(fold):
@@ -139,13 +163,18 @@ class _WeightedMetrics:
 
 
 def _paired_bootstrap(y: np.ndarray, p_a: np.ndarray, p_b: np.ndarray, metrics: Sequence[str], n_boot: int,
-                      rng: np.random.Generator) -> dict[str, np.ndarray]:
-    """Differences ``b - a`` of each metric over ``n_boot`` resamples of the patients (the same resample for both)."""
+                      rng: np.random.Generator, codes: np.ndarray | None = None) -> dict[str, np.ndarray]:
+    """Differences ``b - a`` of each metric over ``n_boot`` resamples (the same resample for both). Rows are resampled, or whole
+    clusters (``codes``: 0..k-1 per row, e.g. one code per patient) so that repeated stays of a patient move together."""
     out = {m: [] for m in metrics}
     n = len(y)
     a, b = _WeightedMetrics(y, p_a), _WeightedMetrics(y, p_b)
+    n_cl = int(codes.max()) + 1 if codes is not None else 0
     for _ in range(n_boot):
-        counts = np.bincount(rng.integers(0, n, n), minlength=n)
+        if codes is None:
+            counts = np.bincount(rng.integers(0, n, n), minlength=n)
+        else:
+            counts = np.bincount(rng.integers(0, n_cl, n_cl), minlength=n_cl)[codes]
         ma, mb = a.metrics(counts), b.metrics(counts)
         if ma is None:
             continue
@@ -174,6 +203,7 @@ def ablate_feature_groups(
     n_boot: int = 200,
     ci_level: float = 0.95,
     seed: int = 0,
+    cluster: Any = None,
 ) -> pd.DataFrame:
     """How much does each group of features contribute?
 
@@ -182,7 +212,12 @@ def ablate_feature_groups(
     (``mode='drop'``), kept alone together with the ungrouped columns (``mode='only'``), or both (``mode='both'``), using the same
     stratified cross-validation folds, so every difference is paired. Differences are ``without - full`` for ``'drop'`` (negative = the
     group helps for AUROC/AUPRC, positive for Brier) and ``only - full`` for ``'only'``; the interval is a paired bootstrap over
-    patients of the out-of-fold predictions and ``p_boot`` is the two-sided share of resamples on the other side of zero.
+    rows of the out-of-fold predictions and ``p_boot`` is the two-sided share of resamples on the other side of zero.
+
+    The default resamples rows and assigns folds by row, which treats rows as independent: right when there is one row per
+    patient (the study cohort keeps one index stay per patient), too narrow when a patient has several stays. Pass ``cluster``
+    (one patient id per row) to keep each patient's rows in one fold and resample whole patients (a cluster bootstrap). Without
+    ``cluster`` the results are unchanged from earlier releases.
 
     Returns one row per ``(mode, group)`` plus the full model (``mode='full'``): the number of features, the number of rows and
     events, and for each metric in :data:`METRICS` the full value, the variant's value, ``delta``, ``delta_lo``, ``delta_hi`` and
@@ -205,8 +240,9 @@ def ablate_feature_groups(
         if not members:
             raise ValueError(f"group {name!r} is empty")
     fit = fit_predict or ridge_logistic_fit_predict
+    codes = _cluster_codes(cluster, len(y))
     rng = np.random.default_rng(seed)
-    fold = _folds(y, folds, rng)
+    fold = _folds(y, folds, rng) if codes is None else _cluster_folds(y, codes, folds, rng)
     grouped = {c for m in groups.values() for c in m}
     base = [c for c in cols if c not in grouped]
 
@@ -226,7 +262,7 @@ def ablate_feature_groups(
                                    **{f"{m}_full": _METRIC_FN[m](y, full_pred) for m in METRICS}}]
     for kind, name, use in variants:
         pred = run(use)
-        draws = _paired_bootstrap(y, full_pred, pred, METRICS, n_boot, rng)
+        draws = _paired_bootstrap(y, full_pred, pred, METRICS, n_boot, rng, codes)
         row: dict[str, Any] = {"mode": kind, "group": name, "n_features": len(use), "n": len(y), "events": int(y.sum())}
         for m in METRICS:
             lo, hi, p = _interval(draws[m], ci_level)

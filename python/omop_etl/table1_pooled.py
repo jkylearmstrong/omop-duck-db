@@ -94,16 +94,20 @@ def pool_table1_summaries(summaries: Mapping[str, pd.DataFrame] | Sequence[pd.Da
     return pd.DataFrame(out, columns=SUMMARY_COLUMNS)
 
 
-def _smd_cont(m1, s1, m0, s0):
+def _smd_cont(m1, s1, m0, s0, n1=1.0, n0=1.0):
+    """Signed SMD; a pooled SD of 0 falls back to the SD of both groups together (``omop_etl._smd``, as cobalt)."""
+    from ._smd import smd_continuous
+
     if any(pd.isna(x) for x in (m1, m0)):
         return np.nan
-    pooled = np.sqrt((np.nan_to_num(s1) ** 2 + np.nan_to_num(s0) ** 2) / 2)
-    return (m1 - m0) / pooled if pooled > 0 else (0.0 if m1 == m0 else np.nan)
+    return smd_continuous(float(m1), float(np.nan_to_num(s1)), float(n1), float(m0), float(np.nan_to_num(s0)), float(n0))
 
 
-def _smd_prop(p1, p0):
-    d = np.sqrt((p1 * (1 - p1) + p0 * (1 - p0)) / 2)
-    return (p1 - p0) / d if d > 0 else (0.0 if p1 == p0 else np.nan)
+def _smd_prop(p1, p0, n1=1.0, n0=1.0):
+    """Signed SMD of two proportions; both 0/1 falls back to sqrt(p(1 - p)) of the combined proportion (as cobalt)."""
+    from ._smd import smd_binary
+
+    return smd_binary(float(p1), float(n1), float(p0), float(n0))
 
 
 def build_table1(summary: pd.DataFrame, *, group_order: Sequence[str] | None = None, overall: bool = True, smd: bool = True,
@@ -188,9 +192,9 @@ def build_table1(summary: pd.DataFrame, *, group_order: Sequence[str] | None = N
                 ra, rb = keyed.loc[(variable, level, a)], keyed.loc[(variable, level, b)]
                 hidden = bool(ra["hidden"] or rb["hidden"])
                 if kind == "continuous":
-                    val = _smd_cont(ra["mean"], ra["sd"], rb["mean"], rb["sd"])
+                    val = _smd_cont(ra["mean"], ra["sd"], rb["mean"], rb["sd"], ra["n"], rb["n"])
                 else:
-                    val = _smd_prop(ra["count"] / ra["n"], rb["count"] / rb["n"]) if (ra["n"] and rb["n"] and not hidden) else np.nan
+                    val = _smd_prop(ra["count"] / ra["n"], rb["count"] / rb["n"], ra["n"], rb["n"]) if (ra["n"] and rb["n"] and not hidden) else np.nan
             except KeyError:
                 val, hidden = np.nan, True
             nrec["SMD"] = np.nan if hidden else val

@@ -20,25 +20,35 @@ removes a limitation.
   splines, interactions, or other estimators (GBM, CBPS, entropy balancing). Missing covariates are set to the median (with a
   warning); there is no multiple imputation or missingness indicator. Separation is warned about, not handled.
 - **Post-weighting SMD uses the pre-weighting pooled SD** and weighted means only (no weighted variance); `cobalt` reports the same
-  default. Balance tables are not compared with `cobalt` yet.
+  default. A zero pooled SD falls back to the whole-sample SD, as `cobalt::col_w_smd` does (PS-04). Every column is standardised as
+  continuous (n - 1 variances); `cobalt`'s default for binary columns is the raw difference in proportions.
 - **Matching is greedy nearest neighbour only** (as `MatchIt` `method = "nearest"`, distance logit PS). No optimal, full or
   genetic matching, no exact matching on covariates, no Mahalanobis distance. Dropping unmatched treated units changes the estimand
-  to the ATT of the matched treated; the count is reported (`n_treated_unmatched`) but no warning is given.
+  to the effect in the matched treated; the count is reported (`n_treated_unmatched`) and a warning is given.
 - **Bootstrap units.** `study_report.bootstrap_ci` is a 95% percentile bootstrap over rows, or over patients when `groups` is given
   (cluster bootstrap by weights). Resamples with one outcome class are skipped without notice, and a metric with no valid resample
-  shows `(0, 0)`. `model_ablation` paired bootstrap resamples rows (stays), not patients, so repeated stays of one patient are
-  treated as independent. `fine_gray_estimator` and the survival intervals are analytic, not bootstrap.
+  shows `(0, 0)`. `model_ablation.ablate_feature_groups` resamples rows and assigns folds by row by default (right for the
+  one-stay-per-patient study cohort); pass `cluster` (patient id per row) for repeated stays. `compare_model_runs` requires one row
+  per patient. `fine_gray_estimator` and the survival intervals are analytic, not bootstrap.
 - **Decision curves** give net benefit and the treat-all / treat-none curves; no interval and no interpolation between thresholds.
 - **Pooled AUPRC** across sites is an n-weighted mean of site values, not the AUPRC of the pooled data.
 
 ## Cohorts and phenotypes
 
-- **Deaths after discharge leave the readmission cohort.** With the readmission defaults, a death is not follow-up evidence, so a
-  patient who dies within 30 days of discharge without a readmission or another record is dropped as not followed up (case C16
-  in `validation/fixtures/cohort_membership_cases.csv`). Readmission is then estimated among survivors; a composite outcome
-  (`readmission_or_death`) or `followup_evidence` including `death` changes this.
+- **Deaths after discharge leave the readmission cohort by default.** With the readmission defaults
+  (`readmission_estimand = "survivors"`, Kyle's decision 2026-12-13), a death is not follow-up evidence, so a patient who dies
+  within 30 days of discharge without a readmission or another record is dropped as not followed up (case C16 in
+  `validation/fixtures/cohort_membership_cases.csv`). The estimand is readmission among 30-day survivors, and the cohort holds no
+  competing deaths: CIF and Fine-Gray on it describe survivors only. `readmission_estimand = "population"` keeps those patients
+  (a death after discharge completes follow-up) for population-level risk with death as a competing event. Adding `"death"` to
+  `followup_evidence` alone does not do this: it only counts deaths on or after day 30.
 - **A stay starting on the discharge day is not a readmission** (transfers and overlapping records, case C05);
   `merge_episodes_days` is the sensitivity analysis.
+
+- **HbA1c units in the diabetes phenotype** (`define_study_cohort(require_diabetes = TRUE)`): values are put on the NGSP % scale
+  before `>= 6.5` (mmol/mol converted, other recorded units not used, unitless values read as % only up to 20). The unitless rule
+  keeps the legacy reading of the SAS extraction's codes and needs clinical review. The portable Circe/SQL diabetes definitions
+  still compare the raw value with 6.5.
 
 - No phenotype has had independent clinical review or reference-standard validation. Circe parity shows the compiler matches
   CirceR; it does not show that a definition captures the intended patients.

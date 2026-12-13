@@ -119,7 +119,7 @@ class SurvivalResult:
                 step="post",
                 alpha=0.2,
                 color="#1f77b4",
-                label="95% CI",
+                label=f"{_level_text(self._summary_stats.get('conf_level', 0.95))}% CI",
             )
             ax.set_ylabel("Survival Probability S(t)")
             ax.set_title(title or "Kaplan-Meier Survival Curve")
@@ -135,6 +135,11 @@ class SurvivalResult:
         if show:
             plt.show()
         return fig
+
+
+def _level_text(conf_level: float) -> str:
+    """``0.95`` -> ``"95"``, ``0.8`` -> ``"80"``, ``0.975`` -> ``"97.5"``: the level as used in labels and summary keys."""
+    return f"{round(100.0 * float(conf_level), 6):g}"
 
 
 def _z_critical(alpha: float) -> float:
@@ -395,6 +400,7 @@ def estimate_km_survival(
         "median_survival_time": median_time,
         "has_competing_risks": has_competing,
         "final_survival": float(surv_list[-1]),
+        "conf_level": 1.0 - float(alpha),
     }
     if has_competing:
         summary_stats["final_cif_primary"] = float(cif_1_list[-1])
@@ -666,13 +672,18 @@ class FineGrayResult:
         self.group_name = group_name
 
     def summary(self) -> dict[str, Any]:
+        """Estimates and counts. The interval is under ``ci_lower`` / ``ci_upper`` and, for continuity with earlier releases,
+        under level-named keys (``ci_lower_95`` at the default, ``ci_lower_80`` for ``alpha=0.2``); ``conf_level`` says which."""
+        lvl = _level_text(self.conf_level)
         return {
             "group": self.group_name,
             "subdistribution_hazard_ratio": self.shr,
             "log_shr": self.log_shr,
             "std_err": self.std_err,
-            "ci_lower_95": self.ci_lower,
-            "ci_upper_95": self.ci_upper,
+            "ci_lower": self.ci_lower,
+            "ci_upper": self.ci_upper,
+            f"ci_lower_{lvl}": self.ci_lower,
+            f"ci_upper_{lvl}": self.ci_upper,
             "conf_level": self.conf_level,
             "z_statistic": self.z_stat,
             "p_value": self.p_value,
@@ -687,7 +698,7 @@ class FineGrayResult:
     def __repr__(self) -> str:
         return (
             f"<FineGrayResult: {self.group_name} sHR = {self.shr:.3f} "
-            f"({self.conf_level:.0%} CI: [{self.ci_lower:.3f}, {self.ci_upper:.3f}]), p = {self.p_value:.4e}>"
+            f"({_level_text(self.conf_level)}% CI: [{self.ci_lower:.3f}, {self.ci_upper:.3f}]), p = {self.p_value:.4e}>"
         )
 
 
@@ -775,7 +786,8 @@ def fine_gray_estimator(
         data: DataFrame containing survival follow-up.
         time_col: Follow-up duration column.
         status_col: 3-state status column (0=censor, 1=primary event, 2=competing risk).
-        group_col: Binary exposure or group column (0 vs 1, or string/factor).
+        group_col: Binary exposure or group column (0 vs 1, or string/factor) with exactly two values and no missing
+            values; the second sorted value is the exposed group. Anything else is refused.
         event_code: Integer indicator for primary event (default 1).
         competing_code: Integer indicator for competing risk (default 2).
         alpha: Significance level for the confidence interval (default 0.05 for a 95% CI).
@@ -819,16 +831,22 @@ def fine_gray_estimator(
     n_events = int(np.sum(statuses == event_code))
     n_competing = int(np.sum(statuses == competing_code))
 
-    if group_col is not None and group_col in df.columns:
-        group_raw = df[group_col].to_numpy()
-        # Convert group to binary 0/1
-        u_vals = np.unique(group_raw)
-        if len(u_vals) >= 2:
-            z_cov = (group_raw == u_vals[1]).astype(float)
-            group_name = f"{group_col} ({u_vals[1]} vs {u_vals[0]})"
-        else:
-            z_cov = np.zeros(n_samples, dtype=float)
-            group_name = str(group_col)
+    if group_col is not None:
+        if group_col not in df.columns:
+            raise ValueError(f"group_col {group_col!r} not found. Available columns: {list(df.columns)}")
+        group_raw = df[group_col]
+        n_missing = int(group_raw.isna().sum())
+        if n_missing:
+            raise ValueError(f"group_col {group_col!r} has {n_missing} missing value(s); drop or recode them first.")
+        u_vals = np.unique(group_raw.to_numpy())
+        if len(u_vals) != 2:
+            raise ValueError(
+                f"group_col {group_col!r} must hold exactly two values (reference and exposed); it has {len(u_vals)}. "
+                "Make a binary column for the contrast you want (or filter to two groups) rather than pooling levels."
+            )
+        # The second sorted value is the exposed group, the first the reference.
+        z_cov = (group_raw.to_numpy() == u_vals[1]).astype(float)
+        group_name = f"{group_col} ({u_vals[1]} vs {u_vals[0]})"
     else:
         # Default indicator for high risk
         z_cov = np.ones(n_samples, dtype=float)
@@ -888,7 +906,7 @@ def plot_cif(
             step="post",
             alpha=0.18,
             color="#1f77b4",
-            label="95% CI (Readmission)",
+            label=f"{_level_text(cif_result.summary().get('conf_level', 0.95))}% CI (Readmission)",
         )
 
     if "cif_competing" in df.columns and df["cif_competing"].max() > 0:
