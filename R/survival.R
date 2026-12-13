@@ -37,6 +37,116 @@
   list(times = times, statuses = statuses)
 }
 
+# Infinitesimal-jackknife standard errors of the two Aalen-Johansen CIFs (status 1 and 2) at
+# each `grid` time. Subjects with the same time and status have the same influence, so the sum
+# runs over those groups. Matches survival::survfit on multi-state data. Same as the Python
+# omop_etl.survival._aalen_johansen_se.
+.surv_aj_se <- function(times, statuses, grid) {
+  u <- as.numeric(grid)
+  m <- length(u)
+  Y <- vapply(u, function(x) sum(times >= x), numeric(1))
+  d1 <- vapply(u, function(x) sum(times == x & statuses == 1L), numeric(1))
+  d2 <- vapply(u, function(x) sum(times == x & statuses == 2L), numeric(1))
+  d <- d1 + d2
+  Ys <- ifelse(Y > 0, Y, 1)
+  S <- cumprod(ifelse(Y > 0, 1 - d / Ys, 1))
+  Sm <- c(1, S[-m])
+  den <- Y - d
+  dens <- ifelse(den > 0, den, 1)
+  key <- paste(times, statuses)
+  grp <- !duplicated(key)
+  tg <- times[grp]
+  sg <- statuses[grp]
+  ng <- as.numeric(table(factor(key, levels = key[grp])))
+  out <- vector("list", 2)
+  for (k in 1:2) {
+    dk <- if (k == 1) d1 else d2
+    lam <- dk / Ys
+    v <- numeric(m)
+    for (g in seq_along(tg)) {
+      Yg <- as.numeric(u <= tg[g])
+      at <- as.numeric(u == tg[g])
+      dMk <- at * (sg[g] == k) - Yg * dk / Ys
+      dM <- at * (sg[g] > 0) - Yg * d / Ys
+      r <- ifelse(den > 0, dM / dens, 0)
+      ifs_minus <- -Sm * c(0, cumsum(r)[-m])
+      IF <- cumsum(Sm * dMk / Ys + lam * ifs_minus)
+      v <- v + ng[g] * IF^2
+    }
+    out[[k]] <- sqrt(v)
+  }
+  out
+}
+
+# Log-transformed interval f * exp(+-z se / f), clipped to [0, 1]; (0, 0) where f is 0.
+.surv_log_ci <- function(f, se, z) {
+  pos <- f > 0
+  w <- ifelse(pos, z * se / ifelse(pos, f, 1), 0)
+  list(lower = ifelse(pos, pmin(pmax(f * exp(-w), 0), 1), 0),
+       upper = ifelse(pos, pmin(pmax(f * exp(w), 0), 1), 0))
+}
+
+# Fine-Gray model with one covariate z, as cmprsk::crr: list(beta, se = crr's sandwich SE,
+# se_model). Subjects with the same time, status and covariate are grouped. Returns beta 0 and
+# NA standard errors when z does not vary or there is no primary event. Mirrors the Python
+# omop_etl.survival._fine_gray_fit.
+.surv_fine_gray_fit <- function(times, statuses, z, ev, cr, tol = 1e-12, max_iter = 100L) {
+  key <- paste(times, statuses, z)
+  first <- !duplicated(key)
+  tg <- times[first]
+  sg <- statuses[first]
+  zg <- as.numeric(z[first])
+  ng <- as.numeric(table(factor(key, levels = key[first])))
+  evt <- sort(unique(tg[sg == ev]))
+  none <- list(beta = 0, se = NA_real_, se_model = NA_real_)
+  if (length(evt) == 0 || length(unique(zg)) < 2) return(none)
+  ut <- sort(unique(tg))
+  at_risk <- vapply(ut, function(u) sum(ng[tg >= u]), numeric(1))
+  n_cens <- vapply(ut, function(u) sum(ng[tg == u & sg == 0]), numeric(1))
+  G <- cumprod(1 - n_cens / at_risk)
+  g_minus <- function(x) {
+    i <- findInterval(x, ut, left.open = TRUE)
+    ifelse(i > 0, G[pmax(i, 1)], 1)
+  }
+  comp <- sg == cr
+  W <- outer(evt, tg, function(t, x) as.numeric(x >= t))
+  later <- outer(evt, tg, function(t, x) x < t) & matrix(comp, length(evt), length(tg), byrow = TRUE)
+  ratio <- outer(g_minus(evt), g_minus(tg), "/")
+  W[later] <- ratio[later]
+  is_ev <- outer(evt, tg, function(t, x) x == t) & matrix(sg == ev, length(evt), length(tg), byrow = TRUE)
+  D <- as.numeric(is_ev %*% ng)
+  Zd <- as.numeric(is_ev %*% (ng * zg))
+  sums <- function(beta) {
+    e <- exp(beta * zg)
+    list(e = e, S0 = as.numeric(W %*% (ng * e)), S1 = as.numeric(W %*% (ng * e * zg)),
+         S2 = as.numeric(W %*% (ng * e * zg * zg)))
+  }
+  beta <- 0
+  for (it in seq_len(max_iter)) {
+    s <- sums(beta)
+    info <- sum(D * (s$S2 / s$S0 - (s$S1 / s$S0)^2))
+    if (info <= 0) return(none)
+    step <- sum(Zd - D * s$S1 / s$S0) / info
+    beta <- beta + step
+    if (abs(step) < tol) break
+  }
+  s <- sums(beta)
+  zbar <- s$S1 / s$S0
+  info <- sum(D * (s$S2 / s$S0 - zbar^2))
+  dL <- D / s$S0
+  zdiff <- outer(zbar, zg, function(a, b) b - a)
+  eta <- colSums(zdiff * (is_ev - W * matrix(s$e, length(evt), length(tg), byrow = TRUE) * dL))
+  A <- zdiff * W * matrix(s$e * ng * comp, length(evt), length(tg), byrow = TRUE) * dL
+  psi <- numeric(length(tg))
+  for (u in sort(unique(tg[sg == 0]))) {
+    pi_u <- sum(ng[tg >= u])
+    q <- sum(A[evt >= u, tg < u, drop = FALSE])
+    dlc <- sum(ng[tg == u & sg == 0]) / pi_u
+    psi <- psi + (q / pi_u) * (as.numeric(tg == u & sg == 0) - (tg >= u) * dlc)
+  }
+  list(beta = beta, se = sqrt(sum(ng * (eta + psi)^2)) / info, se_model = 1 / sqrt(info))
+}
+
 .surv_input_df <- function(df_or_list) {
   if (is.list(df_or_list) && !is.data.frame(df_or_list) && "data" %in% names(df_or_list)) {
     df_or_list$data
@@ -360,15 +470,18 @@ estimate_cif <- function(df_or_list,
     tl$events_primary <- tl$n_events
     tl$events_competing <- 0L
   } else {
+    # Aalen-Johansen standard errors by the infinitesimal jackknife (as survival::survfit for
+    # multi-state data), with log-transformed intervals (survfit's default for multi-state curves).
     z_crit <- .surv_z_critical(alpha)
-    ev1 <- tl$events_primary
-    nar <- tl$n_at_risk
-    denom <- nar * pmax(1L, nar - ev1)
-    var_terms <- ifelse(nar > ev1, ev1 / denom, 0.0)
-    var_est <- (tl$cif_primary^2) * cumsum(var_terms)
-    se_cif <- sqrt(pmax(0.0, var_est))
-    tl$cif_primary_ci_lower <- pmax(0.0, tl$cif_primary - z_crit * se_cif)
-    tl$cif_primary_ci_upper <- pmin(1.0, tl$cif_primary + z_crit * se_cif)
+    se <- .surv_aj_se(as.numeric(coded$time), coded$status, tl$time)
+    for (k in 1:2) {
+      col <- c("cif_primary", "cif_competing")[k]
+      f <- tl[[col]]
+      tl[[paste0(col, "_se")]] <- se[[k]]
+      ci <- .surv_log_ci(f, se[[k]], z_crit)
+      tl[[paste0(col, "_ci_lower")]] <- ci$lower
+      tl[[paste0(col, "_ci_upper")]] <- ci$upper
+    }
   }
 
   summary_stats <- surv_res$summary
@@ -531,38 +644,14 @@ fine_gray_estimator <- function(df_or_list,
     group_name <- "Overall"
   }
 
-  event_times <- sort(unique(times[statuses == event_code]))
-  score_num <- 0.0
-  score_denom <- 0.0
+  # Fine and Gray (1999) for one covariate, as cmprsk::crr (IPCW risk set, Breslow ties,
+  # Newton-Raphson, crr's sandwich variance with the censoring-estimation term).
+  fit <- .surv_fine_gray_fit(times, statuses, z_cov, event_code, competing_code)
+  log_shr <- fit$beta
+  se_beta <- fit$se
 
-  for (t in event_times) {
-    in_risk <- (times >= t) | ((times < t) & (statuses == competing_code))
-    n_risk <- sum(in_risk)
-    if (n_risk <= 0) next
-
-    z_risk <- z_cov[in_risk]
-    mean_z <- mean(z_risk)
-    # risk-set (population) variance, as in the Python estimator and the Cox score information
-    var_z <- mean((z_risk - mean_z)^2)
-
-    ev_mask <- (times == t) & (statuses == event_code)
-    d_ev <- sum(ev_mask)
-    z_ev <- sum(z_cov[ev_mask])
-
-    score_num <- score_num + (z_ev - d_ev * mean_z)
-    score_denom <- score_denom + (d_ev * var_z)
-  }
-
-  if (score_denom > 1e-6) {
-    log_shr <- score_num / score_denom
-    se_beta <- 1.0 / sqrt(score_denom)
-  } else {
-    log_shr <- 0.0
-    se_beta <- 1.0
-  }
-
-  z_stat <- if (se_beta > 0) log_shr / se_beta else 0.0
-  p_val <- 2.0 * stats::pnorm(abs(z_stat), lower.tail = FALSE)
+  z_stat <- if (is.finite(se_beta) && se_beta > 0) log_shr / se_beta else NA_real_
+  p_val <- if (is.finite(z_stat)) 2.0 * stats::pnorm(abs(z_stat), lower.tail = FALSE) else NA_real_
   shr <- exp(log_shr)
   ci_low <- exp(log_shr - z_crit * se_beta)
   ci_high <- exp(log_shr + z_crit * se_beta)
@@ -580,6 +669,7 @@ fine_gray_estimator <- function(df_or_list,
     n_samples = n_samples,
     n_events = n_events,
     n_competing = n_competing,
+    std_err_model = fit$se_model,
     conf_level = 1 - alpha
   )
   class(res) <- c("fine_gray_result", "list")

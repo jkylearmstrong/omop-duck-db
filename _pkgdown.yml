@@ -479,6 +479,7 @@ reference:
   - leakage_scan
   - manuscript
   - match_nearest_neighbor
+  - weight_diagnostics
   - missingness_by_outcome
   - negative_controls
   - numbers_of_record

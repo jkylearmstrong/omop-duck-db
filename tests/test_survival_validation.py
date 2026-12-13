@@ -26,6 +26,13 @@ LL80_HI = [0.9761440, 0.9290653, 0.8084024, 0.7323786, 0.6498040, 0.5459069, 0.5
 # survfit(Surv(time, factor(status, 0:2)) ~ 1)$pstate: Aalen-Johansen cumulative incidence
 CIF1 = [0.08333333, 0.16666667, 0.25, 0.25, 0.3452381, 0.3452381, 0.3452381, 0.52380952, 0.52380952]
 CIF2 = [0.0, 0.0, 0.08333333, 0.17857143, 0.17857143, 0.29761905, 0.29761905, 0.29761905, 0.29761905]
+# survfit multi-state $std.err (infinitesimal jackknife) and log-interval bounds for the primary CIF
+CIF1_SE = [0.07978559231, 0.10758287073, 0.125, 0.125, 0.14074520726, 0.14074520726, 0.14074520726, 0.17515389981, 0.17515389981]
+CIF2_SE = [0.0, 0.0, 0.07978559231, 0.11487147929, 0.11487147929, 0.14586659115, 0.14586659115, 0.14586659115, 0.14586659115]
+CIF1_LO = [0.01276013656, 0.04703276554, 0.09382946435, 0.09382946435, 0.15527604651, 0.15527604651, 0.15527604651, 0.27198478035, 0.27198478035]
+CIF1_HI = [0.5442296335, 0.5906048148, 0.6661020654, 0.6661020654, 0.7675964521, 0.7675964521, 0.7675964521, 1.0, 1.0]
+# cmprsk::crr(time, status, g, gtol = 1e-14): coefficient and sqrt(var), with g = 0, 1, 0, 1, ...
+CRR_BETA, CRR_SE = -0.383807424521095, 0.847000199949529
 
 
 def test_km_matches_survfit_with_time_zero_and_ties():
@@ -69,6 +76,24 @@ def test_cif_matches_aalen_johansen():
     # each CIF is non-decreasing, and together they never pass 1 - S (all-cause)
     assert (np.diff(tl["cif_primary"]) >= -1e-12).all() and (np.diff(tl["cif_competing"]) >= -1e-12).all()
     np.testing.assert_allclose(tl["cif_primary"] + tl["cif_competing"], 1 - tl["survival"], atol=1e-9)
+
+
+def test_cif_standard_errors_and_intervals_match_survfit():
+    tl = estimate_cif(REF).cif_table
+    np.testing.assert_allclose(tl["cif_primary_se"], CIF1_SE, atol=1e-9)
+    np.testing.assert_allclose(tl["cif_competing_se"], CIF2_SE, atol=1e-9)
+    np.testing.assert_allclose(tl["cif_primary_ci_lower"], CIF1_LO, atol=1e-9)
+    np.testing.assert_allclose(tl["cif_primary_ci_upper"], CIF1_HI, atol=1e-9)
+    assert (tl["cif_competing_ci_lower"] <= tl["cif_competing"]).all() and (tl["cif_competing"] <= tl["cif_competing_ci_upper"]).all()
+
+
+def test_fine_gray_matches_cmprsk_crr():
+    fg = fine_gray_estimator(REF.assign(g=[0, 1] * 6), group_col="g")
+    assert fg.log_shr == pytest.approx(CRR_BETA, abs=1e-10)
+    assert fg.std_err == pytest.approx(CRR_SE, abs=1e-10)
+    # no covariate variation: no estimate rather than a made-up one
+    overall = fine_gray_estimator(REF)
+    assert overall.shr == 1.0 and np.isnan(overall.std_err) and np.isnan(overall.p_value)
 
 
 def test_only_competing_events_are_not_counted_as_primary():

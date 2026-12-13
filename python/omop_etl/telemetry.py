@@ -78,6 +78,9 @@ def average_precision(y: np.ndarray, p: np.ndarray) -> float:
 
 def calibration_fit(y: np.ndarray, p: np.ndarray) -> dict[str, float | None]:
     """Logistic recalibration ``logit P(y=1) = a + b*logit(p)``: slope b, intercept a (+ SEs), and calibration-in-the-large."""
+    y, p = np.asarray(y, dtype=float), np.asarray(p, dtype=float)
+    if not np.all(np.isin(y, (0.0, 1.0))) or not np.all(np.isfinite(p)) or np.any((p < 0) | (p > 1)):
+        raise ValueError("calibration_fit needs 0/1 outcomes and finite probabilities in [0, 1], with no missing values.")
     z = np.log(np.clip(p, 1e-9, 1 - 1e-9) / (1 - np.clip(p, 1e-9, 1 - 1e-9)))
     X = np.column_stack([np.ones_like(z), z])
     beta = np.zeros(2)

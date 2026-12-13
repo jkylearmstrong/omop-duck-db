@@ -33,11 +33,19 @@ If \code{NULL}, auto-detects all numeric columns excluding cohort identifiers.}
 \value{
 An object of class \code{c("omop_propensity_result", "list")} containing:
 \describe{
-\item{data}{\code{data.frame} with added columns \code{propensity_score}, \code{iptw_ate}, \code{iptw_att}, and \code{iptw_stabilized_ate}.}
+\item{data}{\code{data.frame} with added columns \code{propensity_score} (truncated by \code{trim}),
+\code{propensity_score_untruncated}, \code{iptw_ate}, \code{iptw_att}, and \code{iptw_stabilized_ate}.}
 \item{balance}{\code{data.frame} of pre- and post-weighting SMDs and means for each covariate.}
-\item{coefficients}{Named numeric vector of logistic regression coefficients.}
+\item{coefficients}{Named numeric vector of logistic regression coefficients on the original
+covariate scale (the same as \code{glm} on the raw covariates).}
 \item{max_post_smd}{Numeric maximum post-weighting ATE SMD across all evaluated covariates.}
+\item{converged}{Whether the propensity model converged.}
+\item{n_truncated}{Number of scores changed by \code{trim}.}
 }
+
+Missing covariate values are set to the column median, with a warning. A warning is also
+given when the model does not converge or a score is 0 or 1 (separation). Scores, weights and
+coefficients equal \code{WeightIt::weightit(method = "glm")} (tests/testthat/test-propensity-reference.R).
 }
 \description{
 Computes logistic regression propensity scores, Inverse Probability of Treatment

@@ -16,11 +16,19 @@
 #'
 #' @return An object of class `c("omop_propensity_result", "list")` containing:
 #' \describe{
-#'   \item{data}{`data.frame` with added columns `propensity_score`, `iptw_ate`, `iptw_att`, and `iptw_stabilized_ate`.}
+#'   \item{data}{`data.frame` with added columns `propensity_score` (truncated by `trim`),
+#'     `propensity_score_untruncated`, `iptw_ate`, `iptw_att`, and `iptw_stabilized_ate`.}
 #'   \item{balance}{`data.frame` of pre- and post-weighting SMDs and means for each covariate.}
-#'   \item{coefficients}{Named numeric vector of logistic regression coefficients.}
+#'   \item{coefficients}{Named numeric vector of logistic regression coefficients on the original
+#'     covariate scale (the same as `glm` on the raw covariates).}
 #'   \item{max_post_smd}{Numeric maximum post-weighting ATE SMD across all evaluated covariates.}
+#'   \item{converged}{Whether the propensity model converged.}
+#'   \item{n_truncated}{Number of scores changed by `trim`.}
 #' }
+#'
+#' Missing covariate values are set to the column median, with a warning. A warning is also
+#' given when the model does not converge or a score is 0 or 1 (separation). Scores, weights and
+#' coefficients equal `WeightIt::weightit(method = "glm")` (tests/testthat/test-propensity-reference.R).
 #' @export
 generate_propensity_weights <- function(con = NULL,
                                         cohort_table = "cohort",
@@ -55,7 +63,7 @@ generate_propensity_weights <- function(con = NULL,
     exclude_cols <- c(
       treatment_col, ".treatment_z", "cohort_definition_id", "subject_id",
       "person_id", "cohort_start_date", "cohort_end_date", "visit_occurrence_id",
-      "propensity_score", "iptw_ate", "iptw_att"
+      "propensity_score", "iptw_ate", "iptw_att", "iptw_stabilized_ate", "propensity_score_untruncated"
     )
     covariate_cols <- names(df)[sapply(df, is.numeric) & !(names(df) %in% exclude_cols)]
   }
@@ -66,6 +74,7 @@ generate_propensity_weights <- function(con = NULL,
 
   # Prepare covariate matrix with median imputation for missing values
   X_df <- data.frame(row.names = seq_len(nrow(df)))
+  imputed <- integer(0)
   for (col in covariate_cols) {
     vals <- as.numeric(df[[col]])
     if (all(is.na(vals))) {
@@ -73,8 +82,13 @@ generate_propensity_weights <- function(con = NULL,
     } else {
       med <- stats::median(vals, na.rm = TRUE)
     }
+    if (anyNA(vals)) imputed[col] <- sum(is.na(vals))
     vals[is.na(vals)] <- med
     X_df[[col]] <- vals
+  }
+  if (length(imputed) > 0) {
+    warning(sprintf("Missing covariate values were set to the column median before fitting the propensity model: %s. Median imputation assumes the values are missing at random; consider a missingness indicator.",
+                    paste(sprintf("%s (%d)", names(imputed), imputed), collapse = ", ")), call. = FALSE)
   }
 
   # Scale covariates for numerical stability in logistic regression
@@ -87,17 +101,25 @@ generate_propensity_weights <- function(con = NULL,
   }
 
   fit_df <- cbind(z_outcome = z, X_scaled)
-  fit <- stats::glm(z_outcome ~ ., data = fit_df, family = stats::binomial())
+  fit <- suppressWarnings(stats::glm(z_outcome ~ ., data = fit_df, family = stats::binomial(),
+                                     control = stats::glm.control(epsilon = 1e-10, maxit = 100)))
 
   eta <- stats::predict(fit, type = "link")
   eta <- pmin(pmax(eta, -30.0), 30.0)
-  e_raw <- 1.0 / (1.0 + exp(-eta))
+  e_raw <- as.numeric(1.0 / (1.0 + exp(-eta)))
+  if (!isTRUE(fit$converged) || any(e_raw < 1e-8) || any(e_raw > 1 - 1e-8)) {
+    warning("The propensity model did not converge or gives scores of 0 or 1: the covariates separate the groups completely or almost completely. Weights are unreliable; drop or combine the separating covariates, or restrict the cohort to the region of overlap.", call. = FALSE)
+  }
 
+  # `trim` truncates (bounds) the scores; no subject is dropped. Truncation changes the weights,
+  # so it changes the estimand slightly: the number of truncated scores is in `n_truncated`.
   if (!is.null(trim) && trim > 0) {
     e <- pmin(pmax(e_raw, trim), 1.0 - trim)
   } else {
     e <- pmin(pmax(e_raw, 1e-6), 1.0 - 1e-6)
   }
+  n_truncated <- sum(e != e_raw)
+  df[["propensity_score_untruncated"]] <- e_raw
 
   # Compute IPTW weights
   ate <- (z / e) + ((1.0 - z) / (1.0 - e))
@@ -179,93 +201,170 @@ generate_propensity_weights <- function(con = NULL,
 
   df[[".treatment_z"]] <- NULL
 
+  # Coefficients on the original covariate scale (the same as glm on the raw covariates)
+  sc_coef <- stats::coef(fit)
+  ctr <- attr(scale(X_df), "scaled:center")
+  sds <- attr(scale(X_df), "scaled:scale")
+  slope <- sc_coef[-1] / sds
+  slope[!is.finite(slope)] <- NA_real_
+  raw_coef <- c(`(Intercept)` = unname(sc_coef[1] - sum((slope * ctr)[is.finite(slope)])), slope)
+  names(raw_coef) <- c("(Intercept)", covariate_cols)
+
   res <- list(
     data = df,
     balance = balance_df,
-    coefficients = stats::coef(fit),
-    max_post_smd = max_post_smd
+    coefficients = raw_coef,
+    max_post_smd = max_post_smd,
+    converged = isTRUE(fit$converged),
+    n_truncated = n_truncated
   )
   class(res) <- c("omop_propensity_result", "list")
   res
 }
 
+#' Weight and Overlap Diagnostics for Propensity Weights
+#'
+#' @description
+#' One row per weight column and treatment group (1 = treated, 0 = comparator): `n`,
+#' `sum_weights`, `ess` (Kish effective sample size, (sum w)^2 / sum w^2), `min_weight`,
+#' `p50_weight`, `p99_weight`, `max_weight`, `max_weight_share` (largest weight / sum of
+#' weights), the group's propensity-score range, and `share_outside_other_range` (the share of
+#' the group whose score lies outside the other group's range). Same as the Python
+#' `omop_etl.propensity.weight_diagnostics()`.
+#'
+#' @param df Data frame with the treatment indicator, weights and propensity score.
+#' @param treatment_col 0/1 (or logical) treatment column.
+#' @param weight_cols Weight columns to describe (those present are used).
+#' @param propensity_score_col Propensity score column.
+#' @return A data.frame.
+#' @export
+weight_diagnostics <- function(df, treatment_col = "treatment",
+                               weight_cols = c("iptw_ate", "iptw_att", "iptw_stabilized_ate"),
+                               propensity_score_col = "propensity_score") {
+  tr <- as.integer(df[[treatment_col]])
+  ps <- if (propensity_score_col %in% names(df)) as.numeric(df[[propensity_score_col]]) else rep(NA_real_, nrow(df))
+  rng <- lapply(c(`0` = 0L, `1` = 1L), function(g) if (any(tr == g)) range(ps[tr == g], na.rm = TRUE) else c(NA_real_, NA_real_))
+  rows <- list()
+  for (col in intersect(weight_cols, names(df))) {
+    w_all <- as.numeric(df[[col]])
+    for (g in c(1L, 0L)) {
+      w <- w_all[tr == g]
+      if (length(w) == 0) next
+      other <- rng[[as.character(1L - g)]]
+      p <- ps[tr == g]
+      s <- sum(w)
+      rows[[length(rows) + 1]] <- data.frame(
+        weight = col, group = g, n = length(w), sum_weights = s,
+        ess = if (sum(w^2) > 0) s^2 / sum(w^2) else 0,
+        min_weight = min(w), p50_weight = stats::median(w),
+        p99_weight = unname(stats::quantile(w, 0.99, type = 7)), max_weight = max(w),
+        max_weight_share = if (s > 0) max(w) / s else NA_real_,
+        ps_min = rng[[as.character(g)]][1], ps_max = rng[[as.character(g)]][2],
+        share_outside_other_range = if (all(is.finite(other))) mean(p < other[1] | p > other[2]) else NA_real_,
+        stringsAsFactors = FALSE)
+    }
+  }
+  if (length(rows) == 0) return(data.frame())
+  do.call(rbind, rows)
+}
+
 #' 1:k Nearest-Neighbor Caliper Matching on Propensity Scores
 #'
 #' @description
-#' Performs greedy nearest-neighbor matching on the logit of the propensity score
-#' within a user-specified standard deviation caliper.
+#' Greedy nearest-neighbor matching on the logit of the propensity score within a caliper, as
+#' `MatchIt::matchit(method = "nearest")`. Treated units are matched in `order` (`"largest"`
+#' propensity score first by default, as MatchIt; ties by row position), so the result does not
+#' depend on how the rows are sorted. Without replacement, matching runs in `ratio` rounds; with
+#' replacement each treated unit takes its `ratio` nearest controls. Treated units with no control
+#' inside the caliper are dropped, which changes the estimand to the ATT of the matched treated
+#' units (`attr(matched_data, "n_treated_unmatched")`).
 #'
 #' @param df Data frame containing propensity scores and treatment indicators.
 #' @param propensity_score_col Column name holding estimated propensity scores.
 #' @param treatment_col Binary indicator column (1 = target/treated, 0 = comparator/control).
-#' @param caliper Caliper distance in units of SD of logit(PS) (default 0.2).
+#' @param caliper Caliper in standard deviations of logit(PS) over all units (default 0.2); `NULL` for none.
 #' @param ratio Number of comparator subjects to match per target subject (default 1L).
+#' @param replacement Match controls with replacement (default `FALSE`).
+#' @param order `"largest"`, `"smallest"` or `"data"` (row order).
 #'
-#' @return A list with `matched_data` (subset of matched rows) and `pairs` (pairing ledger).
+#' @return A list with `matched_data` (matched rows with `matched` and `match_weight`, MatchIt's
+#'   weights) and `pairs` (pairing ledger with `round`).
 #' @export
 match_nearest_neighbor <- function(df,
                                    propensity_score_col = "propensity_score",
                                    treatment_col = "treatment",
                                    caliper = 0.2,
-                                   ratio = 1L) {
-  if (!propensity_score_col %in% names(df)) {
-    stop(sprintf("Column '%s' not found in df.", propensity_score_col))
+                                   ratio = 1L,
+                                   replacement = FALSE,
+                                   order = c("largest", "smallest", "data")) {
+  order <- match.arg(order)
+  for (col in c(propensity_score_col, treatment_col)) {
+    if (!col %in% names(df)) stop(sprintf("Column '%s' not found in df.", col), call. = FALSE)
   }
-  if (!treatment_col %in% names(df)) {
-    stop(sprintf("Column '%s' not found in df.", treatment_col))
+  ratio <- as.integer(ratio)
+  if (ratio < 1L) stop("`ratio` must be at least 1.", call. = FALSE)
+  ps <- suppressWarnings(as.numeric(df[[propensity_score_col]]))
+  if (any(!is.finite(ps))) stop(sprintf("'%s' has missing or non-finite propensity scores.", propensity_score_col), call. = FALSE)
+  tr <- df[[treatment_col]]
+  if (anyNA(tr) || !all(tr %in% c(0, 1))) stop(sprintf("'%s' must hold only 0 and 1.", treatment_col), call. = FALSE)
+  t_pos <- which(tr == 1)
+  c_pos <- which(tr == 0)
+  empty <- df[0, , drop = FALSE]
+  if (length(t_pos) == 0 || length(c_pos) == 0) {
+    return(list(matched_data = empty, pairs = data.frame()))
   }
-
-  ps <- df[[propensity_score_col]]
-  ps_clipped <- pmin(pmax(ps, 1e-6), 1.0 - 1e-6)
-  logit_ps <- log(ps_clipped / (1.0 - ps_clipped))
-
-  sd_logit <- stats::sd(logit_ps)
-  if (is.na(sd_logit) || sd_logit <= 1e-9) {
-    max_dist <- caliper
+  ps <- pmin(pmax(ps, 1e-6), 1 - 1e-6)
+  lg <- log(ps / (1 - ps))
+  sdl <- if (length(lg) > 1) stats::sd(lg) else 0
+  cal <- if (is.null(caliper)) Inf else if (sdl > 1e-12) caliper * sdl else caliper
+  t_order <- switch(order,
+                    largest = t_pos[base::order(-lg[t_pos], seq_along(t_pos))],
+                    smallest = t_pos[base::order(lg[t_pos], seq_along(t_pos))],
+                    data = t_pos)
+  key <- as.character(t_order)
+  matches <- stats::setNames(vector("list", length(t_order)), key)
+  for (k in key) matches[[k]] <- data.frame(control = integer(0), dist = numeric(0), round = integer(0))
+  if (isTRUE(replacement)) {
+    for (i in t_order) {
+      d <- abs(lg[c_pos] - lg[i])
+      ok <- which(d <= cal)
+      sel <- utils::head(ok[base::order(d[ok], ok)], ratio)
+      matches[[as.character(i)]] <- data.frame(control = c_pos[sel], dist = d[sel], round = rep(1L, length(sel)))
+    }
   } else {
-    max_dist <- caliper * sd_logit
-  }
-
-  t_idx <- which(df[[treatment_col]] == 1)
-  c_idx <- which(df[[treatment_col]] == 0)
-
-  used_controls <- rep(FALSE, length(c_idx))
-  names(used_controls) <- as.character(c_idx)
-
-  matched_target_idx <- integer(0)
-  matched_control_idx <- integer(0)
-  pair_rows <- list()
-
-  for (t_i in t_idx) {
-    t_logit <- logit_ps[t_i]
-    avail_controls <- c_idx[!used_controls[as.character(c_idx)]]
-    if (length(avail_controls) == 0) next
-
-    dists <- abs(logit_ps[avail_controls] - t_logit)
-    ord <- order(dists)
-
-    matched_for_this_t <- 0L
-    for (k in ord) {
-      if (dists[k] <= max_dist && matched_for_this_t < ratio) {
-        c_i <- avail_controls[k]
-        used_controls[as.character(c_i)] <- TRUE
-        matched_target_idx <- c(matched_target_idx, t_i)
-        matched_control_idx <- c(matched_control_idx, c_i)
-        pair_rows[[length(pair_rows) + 1]] <- data.frame(
-          target_row = t_i,
-          control_row = c_i,
-          logit_distance = dists[k],
-          stringsAsFactors = FALSE
-        )
-        matched_for_this_t <- matched_for_this_t + 1L
+    free <- rep(TRUE, length(c_pos))
+    for (rnd in seq_len(ratio)) {
+      for (i in t_order) {
+        m <- matches[[as.character(i)]]
+        if (nrow(m) != rnd - 1L) next
+        d <- ifelse(free, abs(lg[c_pos] - lg[i]), Inf)
+        j <- which.min(d)
+        if (!is.finite(d[j]) || d[j] > cal) next
+        free[j] <- FALSE
+        matches[[as.character(i)]] <- rbind(m, data.frame(control = c_pos[j], dist = d[j], round = rnd))
       }
     }
   }
-
-  all_matched_idx <- unique(c(matched_target_idx, matched_control_idx))
-  matched_df <- df[all_matched_idx, , drop = FALSE]
-  matched_df$matched <- 1L
-
+  w <- numeric(nrow(df))
+  pair_rows <- list()
+  sub <- 0L
+  for (i in t_order) {
+    m <- matches[[as.character(i)]]
+    if (nrow(m) == 0) next
+    sub <- sub + 1L
+    w[i] <- 1
+    for (r in seq_len(nrow(m))) w[m$control[r]] <- w[m$control[r]] + 1 / nrow(m)
+    pair_rows[[length(pair_rows) + 1]] <- data.frame(subclass_id = sub, target_row = i, control_row = m$control,
+                                                     logit_distance = m$dist, round = m$round)
+  }
+  cw <- w[c_pos]
+  if (sum(cw) > 0) w[c_pos] <- cw * (sum(cw > 0) / sum(cw))
+  keep <- which(w > 0)
+  matched_df <- df[keep, , drop = FALSE]
+  matched_df$matched <- rep(1L, length(keep))
+  matched_df$match_weight <- w[keep]
+  attr(matched_df, "n_treated_unmatched") <- sum(vapply(matches, nrow, integer(1)) == 0)
+  attr(matched_df, "caliper_logit") <- cal
   pairs_df <- if (length(pair_rows) > 0) do.call(rbind, pair_rows) else data.frame()
   list(matched_data = matched_df, pairs = pairs_df)
 }

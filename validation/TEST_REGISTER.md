@@ -16,7 +16,16 @@ such as row-order invariance), **Adversarial** (an attempt to get around a contr
 | CR-01 | 1.2 Aalen-Johansen CIF; CIFs non-decreasing, sum = 1 − KM | `test_cif_matches_aalen_johansen` | `survfit` multi-state | Independent, Property | Milestone 1 PR |
 | CR-02 | 1.2 one event type absent | `test_only_competing_events_are_not_counted_as_primary`, `test_only_primary_events_give_one_minus_km` | Analytical | Regression | Milestone 1 PR |
 | CR-03 | 1.2 custom event codes | `test_custom_event_codes_are_honoured` | `survfit` | Regression | Milestone 1 PR |
-| CR-04 | 1.2 Fine-Gray R/Python agreement | `test-survival-validation.R` "Fine-Gray matches the Python estimator" | Python estimator | Cross-language | Milestone 1 PR |
+| CR-04 | 1.2 Fine-Gray coefficient and sandwich SE | `test_fine_gray_matches_cmprsk_crr` / `test-survival-validation.R` (live when `cmprsk` is installed) | `cmprsk::crr` | Independent | M2 PR (M2c) |
+| CR-05 | 1.2 CIF standard errors and log intervals | `test_cif_standard_errors_and_intervals_match_survfit` / R live comparison | `survfit` multi-state `std.err` | Independent | M2 PR (M2c) |
+| SIM-01 | 1.5 KM, CIF, Fine-Gray coverage, bias, SE ratio | `tests/test_survival_simulation.py` (200 reps); full run `scripts/validation/simulate_survival.py` → `validation/results/survival_simulation.md` | Known truth | Simulation | M2 PR (M2c) |
+| PS-01 | 1.3 PS, ATE/ATT/stabilized weights, coefficients | `tests/test_propensity_reference.py::test_propensity_model_matches_glm_and_weightit` / `test-propensity-reference.R` (live when `WeightIt` is installed) | `WeightIt`, `glm` | Independent | M2 PR (M2a) |
+| PS-02 | 1.3 effective sample size, weight shares, overlap | `test_effective_sample_size_matches_weightit`, `test_overlap_share_outside_other_range` | `summary(weightit)`, Analytical | Independent, Analytical | M2 PR (M2a) |
+| PS-03 | 1.3 truncation counted; missing covariates and separation warn | `test_truncation_is_counted_and_untruncated_scores_kept`, `test_missing_covariates_warn_and_name_the_column`, `test_separation_warns` | — | Regression | M2 PR (M2a) |
+| MT-01 | 1.3 matching 1:1, 1:2, with and without replacement, caliper | `test_matching_weights_match_matchit` / R live comparison | `MatchIt` nearest | Independent | M2 PR (M2b) |
+| MT-02 | 1.3 matching does not depend on row order; unmatched treated counted | `test_matching_does_not_depend_on_row_order`, `test_unmatched_treated_are_reported` | — | Property, Regression | M2 PR (M2b) |
+| CA-01 | 1.4 calibration slope, intercept, SEs, CITL, Brier | `tests/test_calibration_reference.py` / `tests/testthat/test-calibration-reference.R` | R `glm` | Independent | M2 PR (M2d) |
+| CA-02 | 1.4 decision curve net benefit; invalid inputs refused | Same files | Analytical | Analytical, Regression | M2 PR (M2d) |
 | PM-01 | 1.4 AUROC and AUPRC helpers, ties, row order | `tests/test_metric_reference.py` / `tests/testthat/test-metric-reference.R` | scikit-learn | Independent, Property | Milestone 1 PR |
 | PM-02 | 1.4 `model_ablation` AUPRC ties, weighted bootstrap | `tests/test_auprc_ties.py` / `tests/testthat/test-auprc-ties.R` | scikit-learn, repeated rows | Independent, Regression | PR 175 |
 | PR-01 | 4 counts as text, arithmetic, casts, CTEs | `tests/test_omcp_cast_suppression.py` | — | Adversarial | PR 175 |

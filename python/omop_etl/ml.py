@@ -520,6 +520,15 @@ class ConsortiumCalibration:
         return f"<ConsortiumCalibration: {len(self._site_metrics)} site(s)>\n{self._site_metrics.to_string(index=False)}"
 
 
+def _check_outcome_and_probability(y: np.ndarray, p: np.ndarray) -> None:
+    """Refuse outcomes other than 0/1 and probabilities that are missing, non-finite or outside [0, 1]: such rows would
+    otherwise be counted silently (a missing probability as "below every threshold")."""
+    if not np.all(np.isin(y, (0.0, 1.0))):
+        raise ValueError("y_true must hold only 0 and 1 (no missing values).")
+    if not np.all(np.isfinite(p)) or np.any((p < 0) | (p > 1)):
+        raise ValueError("y_prob must hold finite probabilities between 0 and 1 (no missing values).")
+
+
 def _fit_logistic_calibration(y: np.ndarray, p: np.ndarray) -> tuple[float, float]:
     """Fit logistic calibration: logit(y) ~ alpha + beta * logit(p) via IRLS."""
     eps = 1e-7
@@ -808,6 +817,7 @@ def decision_curve_analysis(
         raise ValueError(f"Lengths of y_true ({len(y)}) and y_prob ({len(p)}) must match.")
     if len(y) == 0:
         raise ValueError("Input arrays must not be empty.")
+    _check_outcome_and_probability(y, p)
 
     n = len(y)
     events = float(np.sum(y))

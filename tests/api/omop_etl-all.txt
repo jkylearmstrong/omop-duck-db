@@ -461,6 +461,7 @@ verify_postgres_copy
 verify_transfer
 vocabulary_info
 vocabulary_preflight
+weight_diagnostics
 with_cell_suppression
 with_differential_privacy
 with_laplace_noise

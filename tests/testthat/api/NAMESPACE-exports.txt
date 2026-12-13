@@ -459,6 +459,7 @@ validate_table1_reconciliation
 vectorized_strptime
 verify_manifest
 vocabulary_preflight
+weight_diagnostics
 with_cell_suppression
 with_differential_privacy
 with_laplace_noise

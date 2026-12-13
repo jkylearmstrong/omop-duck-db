@@ -65,6 +65,9 @@ Suggests:
     dplyr,
     withr,
     survival,
+    cmprsk,
+    MatchIt,
+    WeightIt,
     readxl,
     knitr,
     rmarkdown
