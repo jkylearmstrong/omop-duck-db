@@ -36,8 +36,9 @@ Name of the table written.
 Writes a table holding \code{view_name} with Laplace(0, \code{sensitivity} / \code{epsilon}) noise added to each count column:
 each count becomes \code{GREATEST(0, ROUND(count + noise))}, with a fresh draw per cell taken once, when the table is
 written. Reading the table again returns the same values (a view would redraw on every read, and averaging repeated
-reads would recover the true counts). The draw is the inverse-CDF Laplace \verb{-b * sign(u) * ln(1 - 2|u|)},
-\verb{u ~ Uniform[-0.5, 0.5)}.
+reads would recover the true counts). The draw is the inverse-CDF Laplace \verb{b * sign(u) * ln(1 - 2|u|)},
+\verb{u ~ Uniform[-0.5, 0.5)}: the textbook form with its minus sign dropped, which gives \code{-X} for \code{X}, and Laplace(0, b)
+is symmetric, so the distribution is the same.
 }
 \details{
 This is the Laplace mechanism only, not a differential-privacy guarantee for a release. That needs, from the

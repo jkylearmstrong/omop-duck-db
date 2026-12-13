@@ -8,6 +8,10 @@ import duckdb
 
 from .build_omop_cdm import _connection_is_read_only, load_macros
 from omop_etl._duckdb_compat import fetchone
+from omop_etl._log import get_logger
+from omop_etl._log import get_logger as _debug_log
+
+log = get_logger(__name__)
 
 EXPECTED_VOCAB_TABLES = [
     "concept",
@@ -62,8 +66,8 @@ def check_vocabulary_version(con):
                     LIMIT 10
                 """).fetchall()
             ]
-    except Exception:
-        pass
+    except Exception as _exc:
+        _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
 
     return {
         "vocabulary_version": version,
@@ -135,18 +139,18 @@ def load_vocabulary(vocab_dir, db_path="omop_cdm.duckdb", sanitize_cpt4=True, sa
         if wanted is not None and table_name not in wanted:
             continue
         if table_name not in existing_tables:
-            print(f"Skipping {table_name} - no matching table in schema")
+            log.info(f"Skipping {table_name} - no matching table in schema")
             continue
 
         file_path = vocab_files.get(table_name)
         if not file_path:
             if wanted is not None:
-                print(f"Error: no {table_name}.csv found in {vocab_dir}")
+                log.error(f"Error: no {table_name}.csv found in {vocab_dir}")
                 all_ok = False
                 failed.append(f"{table_name} (no file)")
             continue
 
-        print(f"Reloading {table_name.upper()} from {os.path.basename(file_path)} ...")
+        log.info(f"Reloading {table_name.upper()} from {os.path.basename(file_path)} ...")
         con.execute("BEGIN TRANSACTION")
         try:
             con.execute(f"DELETE FROM {table_name}")
@@ -196,18 +200,18 @@ def load_vocabulary(vocab_dir, db_path="omop_cdm.duckdb", sanitize_cpt4=True, sa
                 raise ValueError(f"Table {table_name} loaded with zero rows")
 
             con.execute("COMMIT")
-            print(f"  -> {row_count} rows (committed)")
+            log.info(f"  -> {row_count} rows (committed)")
             loaded += 1
         except Exception as e:
             con.execute("ROLLBACK")
-            print(f"  Error loading {table_name}: {e} - rolled back, table unchanged")
+            log.error(f"  Error loading {table_name}: {e} - rolled back, table unchanged")
             all_ok = False
             failed.append(f"{table_name} ({e})")
 
     # 2. If separate CONCEPT_CPT4.csv exists, ingest/sanitize it into concept
     if "concept_cpt4" in vocab_files and "concept" in existing_tables and (wanted is None or "concept" in wanted):
         cpt4_path = vocab_files["concept_cpt4"]
-        print(f"Ingesting separate CPT4 concepts from {os.path.basename(cpt4_path)} ...")
+        log.info(f"Ingesting separate CPT4 concepts from {os.path.basename(cpt4_path)} ...")
         con.execute("BEGIN TRANSACTION")
         try:
             con.execute(f"""
@@ -237,15 +241,15 @@ def load_vocabulary(vocab_dir, db_path="omop_cdm.duckdb", sanitize_cpt4=True, sa
             """)
             con.execute("DROP VIEW IF EXISTS _temp_cpt4_raw;")
             con.execute("COMMIT")
-            print("  -> CPT4 concepts sanitized and merged")
+            log.info("  -> CPT4 concepts sanitized and merged")
         except Exception as e:
             con.execute("ROLLBACK")
-            print(f"  Error: failed to load CONCEPT_CPT4.csv: {e} - rolled back")
+            log.error(f"  Error: failed to load CONCEPT_CPT4.csv: {e} - rolled back")
             all_ok = False
             failed.append(f"CONCEPT_CPT4.csv ({e})")
 
     if loaded == 0:
-        print("Error: no vocabulary tables were loaded (does the database have the CDM schema, and do the files match?)")
+        log.error("Error: no vocabulary tables were loaded (does the database have the CDM schema, and do the files match?)")
         all_ok = False
         failed.append("no vocabulary table loaded")
 

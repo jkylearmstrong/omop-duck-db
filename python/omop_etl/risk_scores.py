@@ -14,6 +14,7 @@ import duckdb
 import pandas as pd
 
 from omop_etl.comorbidity import extract_charlson_index
+from omop_etl._log import get_logger as _debug_log
 
 
 def calculate_bedside_scores(
@@ -149,8 +150,8 @@ def calculate_bedside_scores(
                     con.execute(f"SELECT 1 FROM {cand} LIMIT 0")
                     anc_ref = cand
                     break
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
             onc_anc_expr = (
                 f"cond.condition_concept_id IN (SELECT descendant_concept_id FROM {anc_ref} WHERE ancestor_concept_id = 443392)"
                 if anc_ref

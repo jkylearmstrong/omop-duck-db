@@ -12,7 +12,8 @@ build_schema(db_path = "omop_cdm.duckdb", regenerate_ddl = FALSE, keys = FALSE)
 \item{regenerate_ddl}{Regenerate the DDL via \code{CommonDataModel::buildRelease()}
 before building the schema. Requires the \code{CommonDataModel} package.}
 
-\item{keys}{Also apply the primary keys and indices (default \code{FALSE}: a primary key makes the bulk loads reject duplicate ids, and DuckDB cannot apply the CDM foreign-key constraints). Re-running on an existing schema is a no-op.}
+\item{keys}{Also apply the primary keys and indices (default \code{FALSE}: a primary key makes the bulk loads reject
+duplicate ids, and DuckDB cannot apply the CDM foreign-key constraints). Re-running on an existing schema is a no-op.}
 }
 \value{
 Invisibly, \code{db_path}.
@@ -24,4 +25,12 @@ the Python ETL (\code{python/omop_etl/build_omop_cdm.py}) -- only pass
 development, not on every run (and note it writes back into the package's
 \verb{inst/} source tree, so it only works when developing the package itself,
 e.g. via \code{devtools::load_all()}, not against an installed copy).
+}
+\examples{
+db <- tempfile(fileext = ".duckdb")
+build_schema(db_path = db)
+con <- DBI::dbConnect(duckdb::duckdb(), dbdir = db, read_only = TRUE)
+head(DBI::dbListTables(con))
+DBI::dbDisconnect(con, shutdown = TRUE)
+unlink(db)
 }

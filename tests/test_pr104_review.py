@@ -134,9 +134,11 @@ def test_address_zip_keeps_leading_zero_and_reads_zip9(tmp_path):
 def test_maps_to_skips_deprecated_rows():
     from omop_etl import build_omop_cdm
 
+    # F15 (review 2026-12-13): the eight inline lookups now share inst/sql/maps_to.sql through the @MAPS_TO@ token.
     src = Path(build_omop_cdm.__file__).read_text()
     assert src.count("WHERE relationship_id = 'Maps to'\n") == 0
-    assert src.count("WHERE relationship_id = 'Maps to' AND invalid_reason IS NULL") == 8
+    assert src.count("LEFT JOIN @MAPS_TO@ cr") == 8
+    assert "WHERE relationship_id = 'Maps to' AND invalid_reason IS NULL" in build_omop_cdm.maps_to_sql()
 
 
 def test_section_2_2_bullets_and_anion_gap_with_empty_chloride(tmp_path):

@@ -19,6 +19,7 @@ import numpy as np
 import pandas as pd
 from omop_etl.sqlsafe import check_ident
 from omop_etl._duckdb_compat import fetchone
+from omop_etl._log import get_logger as _debug_log
 
 
 # -----------------------------------------------------------------------------
@@ -397,8 +398,8 @@ def provenance(
                 """).fetchall()
                 for vid, vver in rows:
                     prov["vocabularies"][vid] = vver or "unspecified"
-        except Exception:
-            pass
+        except Exception as _exc:
+            _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
 
     prov["vocabulary"] = {
         "reachable": len(prov["vocabularies"]) > 0,
@@ -666,8 +667,8 @@ def vocabulary_preflight(
                 con.execute("SELECT 1 FROM central_vocab.concept LIMIT 1")
                 concept_tbl = "central_vocab.concept"
                 ca_tbl = "central_vocab.concept_ancestor"
-            except Exception:
-                pass
+            except Exception as _exc:
+                _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
 
     report = {
         "passed": True,
@@ -766,8 +767,8 @@ def vocabulary_preflight(
                 }
                 report["drug_types"] = dt_dict
                 report["drug_type_breakdown"] = dt_dict
-    except Exception:
-        pass
+    except Exception as _exc:
+        _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
 
     try:
         report["concept_count"] = int(fetchone(con.execute(f"SELECT count(*) FROM {concept_tbl}"))[0])
@@ -805,8 +806,8 @@ def vocabulary_preflight(
                     report["issues"].append(
                         f"Table '{tbl}' has unmapped rate of {rate:.1%} (> threshold {max_unmapped_rate:.1%})."
                     )
-        except Exception:
-            pass
+        except Exception as _exc:
+            _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
 
     if fail_fast and not report["passed"]:
         raise ValueError(f"Vocabulary preflight check failed:\n- " + "\n- ".join(report["issues"]))

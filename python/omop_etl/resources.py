@@ -13,6 +13,7 @@ from pathlib import Path
 
 from omop_etl.paths import sanitize_sql_path
 from omop_etl._duckdb_compat import fetchone
+from omop_etl._log import get_logger as _debug_log
 
 __all__ = ["ResourceConfig", "detect_system_ram", "pick_spill_directory", "configure_resources"]
 
@@ -83,8 +84,8 @@ def _macos_ram() -> tuple[int, int] | None:
                 pages[k.strip()] = int(v.strip().rstrip("."))
         avail = (pages.get("Pages free", 0) + pages.get("Pages inactive", 0)
                  + pages.get("Pages speculative", 0)) * page or total
-    except Exception:
-        pass
+    except Exception as _exc:
+        _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
     return total, avail
 
 
@@ -95,8 +96,8 @@ def detect_system_ram() -> tuple[int | None, int | None]:
 
         vm = psutil.virtual_memory()
         return int(vm.total), int(vm.available)
-    except Exception:
-        pass
+    except Exception as _exc:
+        _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
     try:
         if sys.platform.startswith("win"):
             got = _windows_ram()
@@ -133,8 +134,8 @@ def _candidate_targets() -> list[Path]:
                 mount = Path(part.mountpoint)
                 if str(mount) != "/" and os.access(mount, os.W_OK):
                     targets.append(mount / _SPILL_SUBDIR)
-        except Exception:
-            pass
+        except Exception as _exc:
+            _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
         targets += [Path("/tmp") / _SPILL_SUBDIR, Path("/var/tmp") / _SPILL_SUBDIR,
                     Path.home() / _SPILL_SUBDIR, Path.cwd() / _SPILL_SUBDIR]
     targets.append(Path(tempfile.gettempdir()) / _SPILL_SUBDIR)

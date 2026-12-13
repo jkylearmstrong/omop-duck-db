@@ -368,7 +368,7 @@ test_that("the RFC example runs as written on the randomized CDM", {
   expect_equal(att$subjects_retained, RFC_ATTRITION_SUBJECTS)
   expect_equal(att$subjects_retained[nrow(att)], nrow(cohort))
   expect_equal(att$step_name, c(
-    "Index visit type in (9201)",
+    "Index visit type in (262, 9201)",
     "Index visit start between 2017-01-01 and 2020-12-31 (inclusive)",
     "Age >= 18 years at index",
     "Length of stay >= 1 day(s)",
@@ -632,22 +632,24 @@ test_that("visit types: inpatient, emergency, outpatient, custom ids and any", {
     m$person(pid)$visit(pid * 10, pid, "2021-01-01", "2021-01-03", concept = as.integer(r[2]))
   }
   ids <- function(...) m$ids(target_outcome = "none", washin_days = 0, require_verified_followup = FALSE, ...)
-  expect_equal(ids(visit_type = "inpatient"), 1)
+  expect_equal(ids(visit_type = "inpatient"), c(1, 5))     # 262 (Emergency Room and Inpatient Visit) is an inpatient stay
+  expect_equal(ids(visit_type = "inpatient_only"), 1)       # the pre-0.50.0 meaning of "inpatient"
   expect_equal(ids(visit_type = "emergency"), 2)
   expect_equal(ids(visit_type = "outpatient"), 3)
-  expect_equal(ids(visit_type = c("inpatient", "emergency")), c(1, 2))
+  expect_equal(ids(visit_type = c("inpatient", "emergency")), c(1, 2, 5))
   expect_equal(ids(visit_type = c(9201, 9202)), c(1, 3))
   expect_equal(ids(visit_type = 9999), 4)
   expect_equal(ids(visit_type = list("emergency", 262, "9999")), c(2, 4, 5))
-  expect_equal(ids(visit_type = " Inpatient "), 1)
+  expect_equal(ids(visit_type = " Inpatient "), c(1, 5))
   expect_equal(ids(visit_type = NULL), 1:5)
   expect_equal(m$define(visit_type = "emergency", target_outcome = "none", washin_days = 0,
                         require_verified_followup = FALSE)$visit_concept_id, 9203)
-  expect_equal(ids(), 1)                                    # inpatient is the default
+  expect_equal(ids(), c(1, 5))                              # inpatient is the default
 })
 
 test_that("the standard visit-type concept ids are the documented ones", {
-  expect_equal(omopduckdb:::.STUDY_VISIT_TYPES, c(inpatient = 9201, emergency = 9203, outpatient = 9202))
+  expect_equal(omopduckdb:::.STUDY_VISIT_TYPES,
+               list(inpatient = c(262, 9201), inpatient_only = 9201, emergency = 9203, outpatient = 9202))
 })
 
 test_that("visit-type concepts exist in a real vocabulary (optional: set OMOP_VOCAB_DB)", {
@@ -930,7 +932,7 @@ test_that("attrition steps follow the active criteria and end at the cohort size
                             target_outcome = "mortality", mortality_type = "post_discharge", cohort_definition_id = 5)
   steps <- attr(df, "attrition")
   expect_equal(steps$step_name, c(
-    "Index visit type in (9201, 9203)",
+    "Index visit type in (262, 9201, 9203)",
     "Index visit start on or before 2019-12-31",
     "No in-hospital death at index stay",
     "Verified follow-up (evidence >= 30 days after discharge)"
@@ -957,8 +959,8 @@ test_that("the definition attribute records the resolved settings", {
   expect_equal(r$followup_evidence, c("visit", "measurement", "condition", "drug"))
   expect_equal(r$min_los_days, 1)
   expect_true(r$exclude_in_hospital_death)
-  expect_equal(r$visit_concept_ids, 9201)
-  expect_equal(r$outcome_visit_concept_ids, 9201)
+  expect_equal(r$visit_concept_ids, c(262, 9201))
+  expect_equal(r$outcome_visit_concept_ids, c(262, 9201))
 })
 
 test_that("the all_cause_readmission_<N>d alias must agree with followup_days", {

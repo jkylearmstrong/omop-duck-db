@@ -21,7 +21,15 @@ find_source_file <- function(source_dir, table_name, source_format = NULL) {
 
 #' @keywords internal
 #' @noRd
+# The shared 'Maps to' query (inst/sql/maps_to.sql) as a parenthesised subquery; loaders write @MAPS_TO@ where they join it.
+.maps_to_sql <- function() {
+  path <- macro_file_path("maps_to.sql")
+  lines <- readLines(path, warn = FALSE)
+  paste0("(\n", paste(trimws(lines[!grepl("^\\s*--", lines)], which = "right"), collapse = "\n"), "\n)")
+}
+
 run_insert <- function(con, label, sql) {
+  if (grepl("@MAPS_TO@", sql, fixed = TRUE)) sql <- gsub("@MAPS_TO@", .maps_to_sql(), sql, fixed = TRUE)
   cat("Loading", label, "...\n")
   n <- DBI::dbExecute(con, sql)
   cat("  ->", n, "rows inserted\n")

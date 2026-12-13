@@ -14,6 +14,7 @@ from typing import Any
 import duckdb
 import numpy as np
 import pandas as pd
+from omop_etl._log import get_logger as _debug_log
 
 __all__ = ["generate_synthetic_omop_twin"]
 
@@ -311,5 +312,5 @@ def generate_synthetic_omop_twin(
         if temp_reg:
             try:
                 con.unregister(src_reg)
-            except Exception:
-                pass
+            except Exception as _exc:
+                _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
