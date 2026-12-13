@@ -51,6 +51,17 @@
 #'   latest event dated before today, so events filled with the build date do not set period ends.
 #' @return Invisibly, `db_path`, with attributes `date_audit` and `orphans_dropped` (rows dropped per table because
 #'   their patient is missing from DEMOGRAPHIC).
+#' @examples
+#' \dontrun{
+#' # source_dir holds the PCORnet CSVs (demographic.csv, encounter.csv, diagnosis.csv, ...)
+#' db <- "omop_site.duckdb"
+#' build_schema(db_path = db)
+#' load_vocabulary("path/to/athena_vocabulary", db_path = db)
+#' res <- etl_pcornet("path/to/pcornet_csv", db, site_id = 1)
+#' attr(res, "orphans_dropped")   # rows dropped because their patient is missing from DEMOGRAPHIC
+#' # a second full run refuses unless overwrite = TRUE
+#' etl_pcornet("path/to/pcornet_csv", db, site_id = 1, overwrite = TRUE)
+#' }
 #' @export
 etl_pcornet <- function(
     source_dir,
