@@ -38,6 +38,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 from ._arrow import to_arrow_table
+from omop_etl._log import get_logger as _debug_log
 
 SPECIAL_TOKENS = ("[BOS]", "[EOS]", "[SEP]", "[PAD]", "[UNK]")
 N_SPECIAL_TOKENS = len(SPECIAL_TOKENS)
@@ -898,8 +899,8 @@ def arrow_to_cuda_tensors(
             if hasattr(torch, "from_dlpack") and hasattr(pa_col, "__dlpack__"):
                 t = torch.from_dlpack(pa_col)
                 return t.to(dtype=torch.float32, device=target_device)
-        except Exception:
-            pass
+        except Exception as _exc:
+            _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
         try:
             np_arr = pa_col.to_numpy(zero_copy_only=False)
             if not np_arr.flags.writeable:

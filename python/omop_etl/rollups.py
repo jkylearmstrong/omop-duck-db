@@ -25,6 +25,7 @@ from omop_etl.integrity import (
 )
 from omop_etl.build_omop_cdm import _resource_path
 from omop_etl._duckdb_compat import fetchone
+from omop_etl._log import get_logger as _debug_log
 
 __all__ = [
     "ConceptPattern",
@@ -204,12 +205,12 @@ def resolve_concept_set(
     concept_relationship = None
     try:
         concept_ancestor = _resolve_vocab_table(con, "concept_ancestor", vocab_db)
-    except Exception:
-        pass
+    except Exception as _exc:
+        _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
     try:
         concept_relationship = _resolve_vocab_table(con, "concept_relationship", vocab_db)
-    except Exception:
-        pass
+    except Exception as _exc:
+        _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
 
     normalized_patterns: list[ConceptPattern] = []
     for p in patterns:
@@ -675,8 +676,8 @@ class HierarchicalRollup:
                                 return cached_df
                         else:
                             return cached_df
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
 
         df = resolve_concept_set(
             con,
@@ -778,8 +779,8 @@ def _filter_dose_forms(
             """
             bad_cids = {r[0] for r in con.execute(excluded_cids_query).fetchall()}
             filtered_df = filtered_df[~filtered_df["concept_id"].isin(bad_cids)].copy()
-    except Exception:
-        pass
+    except Exception as _exc:
+        _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
 
     return filtered_df
 
@@ -1335,8 +1336,8 @@ class RollupEngine:
                                     break
                         if valid:
                             return cached_df
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
 
         if len(self.rollups) == 1:
             df = self.rollup.materialize(con, vocab_db=vocab_db)

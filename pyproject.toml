@@ -14,9 +14,6 @@ dependencies = [
     "duckdb>=1.0,<3.0",
     "pandas>=2.0,<3.0",
     "pyarrow>=23.0.1,<27.0",
-    "pypdf>=4.0",  # the study run scans its PDF manuscript for real site names
-    "grateful_py>=0.2.1",  # cites omop-duck-db (its installed version), Python and the study's libraries in the manuscript
-    "jinja2>=3.0",  # the manuscript text is a versioned template filled from the run's results
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -25,6 +22,10 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
+# The study manuscript (omop_etl.study_run.run_study with document=True): the text is a versioned jinja2 template filled from
+# the run's results, grateful_py cites omop-duck-db (its installed version), Python and the study's libraries, and the
+# privacy check reads the PDF with pypdf. run_study stops before any work, with this install hint, when one is missing.
+manuscript = ["pypdf>=4.0", "grateful_py>=0.2.1", "jinja2>=3.0"]
 # ML bridge: scipy for sparse concept matrices. omop-learn itself is not on PyPI; install it from GitHub
 # (pip install git+https://github.com/clinicalml/omop-learn) to use DuckDBBackend with its models.
 ml = ["scipy>=1.10"]
@@ -58,7 +59,7 @@ sklearn = ["scikit-learn>=1.3"]
 shap = ["shap>=0.44"]  # SHAP panels for random forest / HistGBM in omop_etl.study_report
 # Delta Lake writer for omop_etl.export_to_delta_lake / scripts/export_delta_lake.py.
 delta = ["deltalake>=0.18; sys_platform != 'darwin'", "deltalake>=0.18,!=1.7.0; sys_platform == 'darwin'"]
-dev = ["deltalake>=0.18; sys_platform != 'darwin'", "deltalake>=0.18,!=1.7.0; sys_platform == 'darwin'", "matplotlib>=3.5", "pytest>=7.0,<9.0", "pyyaml", "pytest-cov>=4.0", "coverage>=7.0", "build>=1.0", "twine>=5.0", "scipy>=1.10", "tabulate", "jinja2", "openpyxl", "python-docx>=1.0", "sqlalchemy>=1.4", "sqlglot", "statsmodels", "onnx>=1.14", "onnxruntime>=1.16", "zarr>=2.16", "scikit-learn>=1.3", "shap>=0.44"]
+dev = ["deltalake>=0.18; sys_platform != 'darwin'", "deltalake>=0.18,!=1.7.0; sys_platform == 'darwin'", "matplotlib>=3.5", "pytest>=7.0,<9.0", "pyyaml", "pytest-cov>=4.0", "coverage>=7.0", "build>=1.0", "twine>=5.0", "scipy>=1.10", "tabulate", "jinja2>=3.0", "pypdf>=4.0", "grateful_py>=0.2.1", "openpyxl", "python-docx>=1.0", "sqlalchemy>=1.4", "sqlglot", "statsmodels", "onnx>=1.14", "onnxruntime>=1.16", "zarr>=2.16", "scikit-learn>=1.3", "shap>=0.44"]
 
 [project.scripts]
 omop-etl-pcornet = "omop_etl.build_omop_cdm:main"
@@ -77,6 +78,7 @@ packages = ["python/omop_etl", "python/omop_duck_db"]
 # works, not just running from a git checkout.
 [tool.hatch.build.targets.wheel.force-include]
 "inst/sql/mapping_macros.sql" = "omop_etl/resources/sql/mapping_macros.sql"
+"inst/sql/maps_to.sql" = "omop_etl/resources/sql/maps_to.sql"
 "inst/sql/cohort_readmission.sql" = "omop_etl/resources/sql/cohort_readmission.sql"
 "inst/sql/cohort_mortality.sql" = "omop_etl/resources/sql/cohort_mortality.sql"
 "inst/sql/table1_aggregations.sql" = "omop_etl/resources/sql/table1_aggregations.sql"
@@ -90,6 +92,7 @@ packages = ["python/omop_etl", "python/omop_duck_db"]
 "inst/cohorts" = "omop_etl/resources/cohorts"
 "inst/extdata/code_lists" = "omop_etl/resources/extdata/code_lists"
 "inst/extdata/physiologic_limits.csv" = "omop_etl/resources/extdata/physiologic_limits.csv"
+"inst/extdata/lab_mappings" = "omop_etl/resources/extdata/lab_mappings"
 "inst/extdata/dqd" = "omop_etl/resources/extdata/dqd"
 "inst/extdata/telemetry_packet.schema.json" = "omop_etl/resources/extdata/telemetry_packet.schema.json"
 

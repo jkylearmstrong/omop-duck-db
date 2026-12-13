@@ -33,6 +33,7 @@ from typing import Any, Iterable, Mapping, Sequence
 import duckdb
 import pandas as pd
 from omop_etl._duckdb_compat import fetchone
+from omop_etl._log import get_logger as _debug_log
 
 __all__ = ["CONCEPT_SET_VERSION", "CONCEPT_SET_DOMAINS", "concept_set_dir", "list_concept_sets", "load_concept_set",
            "load_concept_sets", "concept_set_manifest", "concept_set_codes", "concept_set_ids", "codes_by_name", "ancestor_specs", "concept_set_from_codes", "concept_set_from_ids", "resolve_concept_set",
@@ -361,8 +362,8 @@ def loinc_coverage(con, sets: Mapping[str, Mapping[str, Any]], *, cohort: pd.Dat
         con.unregister("_cs_cand")
         try:
             con.unregister("_cs_coh")
-        except Exception:
-            pass
+        except Exception as _exc:
+            _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
     out = cand.merge(counts, on=["name", "concept_id"], how="inner")
     if out.empty:
         return pd.DataFrame(columns=["name", "concept_code", "concept_name", "same_property", "blood", "share"])

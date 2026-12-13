@@ -51,7 +51,8 @@ define_study_cohort(
 \item{con}{Active DuckDB DBI connection to an OMOP CDM v5.4 database. May be read-only (see
 \code{materialise}).}
 
-\item{visit_type}{Index visit type: \code{"inpatient"} (visit_concept_id 9201), \code{"emergency"} (9203),
+\item{visit_type}{Index visit type: \code{"inpatient"} (visit_concept_ids 9201 and 262, Emergency Room and Inpatient
+Visit, since 0.50.0), \code{"inpatient_only"} (9201 alone, what \code{"inpatient"} meant before 0.50.0), \code{"emergency"} (9203),
 \code{"outpatient"} (9202), explicit visit_concept_ids, or a list/vector mixing both
 (\code{c("inpatient", "emergency")}). \code{NULL} accepts any visit. Site-specific concepts are passed as ids.}
 

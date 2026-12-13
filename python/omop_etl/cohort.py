@@ -509,7 +509,9 @@ def get_cohort_summary(
 # tests/test_define_study_cohort.py guarantee their results did not change.
 # ======================================================================================================
 
-_VISIT_TYPE_CONCEPTS = {"inpatient": (9201,), "emergency": (9203,), "outpatient": (9202,)}
+# "inpatient" is every inpatient stay: Inpatient Visit (9201) and Emergency Room and Inpatient Visit (262, PCORnet EI
+# encounters), as in the shipped Circe target cohort. "inpatient_only" (9201 alone) is what "inpatient" meant before 0.50.0.
+_VISIT_TYPE_CONCEPTS = {"inpatient": (262, 9201), "inpatient_only": (9201,), "emergency": (9203,), "outpatient": (9202,)}
 _SAMPLING_RULES = ("first", "earliest", "last", "random", "stable_random")
 _AGE_METHODS = ("completed_years", "year_difference")
 _DEATH_SOURCES = ("death_table", "discharge_disposition")
@@ -1362,7 +1364,7 @@ def _resolve_visit_types(value: Any, name: str, *, allow_none: bool) -> tuple[in
                 out.append(int(key))
             else:
                 raise ValueError(
-                    f"Unknown {name} '{item}'. Use 'inpatient', 'emergency', 'outpatient', or explicit visit_concept_ids."
+                    f"Unknown {name} '{item}'. Use 'inpatient', 'inpatient_only', 'emergency', 'outpatient', or explicit visit_concept_ids."
                 )
         else:
             out.append(_whole_number(item, f"{name} concept id"))
@@ -1518,9 +1520,10 @@ def define_study_cohort(
     con : duckdb.DuckDBPyConnection
         Connection to an OMOP CDM v5.4 DuckDB database. May be read-only (see ``materialise``).
     visit_type : str, int, sequence or None, default "inpatient"
-        Index visit type: ``'inpatient'`` (visit_concept_id 9201), ``'emergency'`` (9203), ``'outpatient'``
-        (9202), explicit visit_concept_ids, or a list mixing both (``['inpatient', 'emergency']``). ``None``
-        accepts any visit. Site-specific concepts (for example a local inpatient concept) are passed as ids.
+        Index visit type: ``'inpatient'`` (visit_concept_ids 9201 and 262, Emergency Room and Inpatient Visit, since
+        0.50.0), ``'inpatient_only'`` (9201 alone, what ``'inpatient'`` meant before 0.50.0), ``'emergency'`` (9203),
+        ``'outpatient'`` (9202), explicit visit_concept_ids, or a list mixing both (``['inpatient', 'emergency']``).
+        ``None`` accepts any visit. Site-specific concepts (for example a local inpatient concept) are passed as ids.
     study_window : (start, end) or None
         Inclusive bounds on the index visit **start date**; either end may be ``None``. Dates are ``'YYYY-MM-DD'``
         strings, ``datetime.date`` or ``datetime.datetime`` values. Only the index date is restricted: follow-up

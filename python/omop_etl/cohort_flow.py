@@ -15,6 +15,7 @@ import pandas as pd
 from omop_etl.cohort import ConsortAttrition
 from ._arrow import to_arrow_table
 from omop_etl._duckdb_compat import fetchone
+from omop_etl._log import get_logger as _debug_log
 
 __all__ = [
     "CohortFlow",
@@ -148,8 +149,8 @@ class CohortFlow:
     def _unreg(self) -> None:
         try:
             self.con.unregister("cohort_df")
-        except Exception:
-            pass
+        except Exception as _exc:
+            _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
 
     # ------------------------------------------------------------------ outputs
     def _need(self) -> ConsortAttrition:
@@ -352,8 +353,8 @@ def as_plp_arrow(con: duckdb.DuckDBPyConnection, features: pd.DataFrame | str, *
             for r in (src, "_plp_ref"):
                 try:
                     con.unregister(r)
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
             con.execute("DROP TABLE IF EXISTS _plp_base")
 
 
