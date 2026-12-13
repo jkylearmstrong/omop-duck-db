@@ -111,6 +111,7 @@ capacity_risk_tiers
 capacity_threshold
 check_cross_database_discrepancy
 check_custom_concepts
+check_database_build
 check_etl_keys
 check_feature_set
 check_id_precision
@@ -330,6 +331,7 @@ materialize_crosswalk
 measurement_criteria
 medication_extractor
 medication_transitions
+migrate_database
 missingness_by_outcome
 model_concepts
 monitor_scores
@@ -362,6 +364,7 @@ predict_scoring_class
 predict_scoring_pipeline
 prepare_competing_risks_data
 provenance
+read_build_history
 read_csv_sql
 read_parquet_sql
 read_ruca_crosswalk

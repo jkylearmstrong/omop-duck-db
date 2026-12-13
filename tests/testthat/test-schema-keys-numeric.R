@@ -58,7 +58,7 @@ test_that("keys on, before or after the ETL, applies every key and index and loa
     DBI::dbExecute(con, sprintf("ATTACH '%s' AS b (READ_ONLY)", gsub("\\\\", "/", other)))
     tables <- DBI::dbGetQuery(con, "SELECT table_name FROM duckdb_tables() WHERE database_name = 'a' ORDER BY table_name")$table_name
     expect_true(all(c("person", "measurement") %in% tables))
-    for (t in setdiff(tables, "cdm_source")) {
+    for (t in setdiff(tables, c("cdm_source", "omop_duck_db_build"))) {
       n <- DBI::dbGetQuery(con, sprintf(
         "SELECT (SELECT count(*) FROM (SELECT * FROM a.%1$s EXCEPT ALL SELECT * FROM b.%1$s)) +
                 (SELECT count(*) FROM (SELECT * FROM b.%1$s EXCEPT ALL SELECT * FROM a.%1$s)) AS n", t))$n

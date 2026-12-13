@@ -895,6 +895,7 @@ test_that("the default materialise = 'auto' writes when writable and warns when 
   path <- tempfile(fileext = ".duckdb")
   withr::defer(unlink(path))
   m <- two_patient_cdm(path)
+  omopduckdb:::.record_build(m$con)  # stamped as a current package build, so the build check has nothing to say
   expect_no_warning(df <- define_study_cohort(m$con, washin_days = 0, sampling_rule = "first", cohort_definition_id = 4))
   expect_length(cohort_rows(m$con, 4), 2)               # writable: materialised like the legacy builders
   expect_false(is.null(attr(df, "summary")))

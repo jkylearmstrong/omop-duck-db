@@ -91,6 +91,7 @@ reference:
   - etl_pcornet
   - route_drug_domains
   - backfill_all
+  - check_database_build
   - load_enrollment_spans
   - check_key_collisions
   - build_observation_period

@@ -7,6 +7,17 @@
   environment and never printed. The server is marked experimental (README, threat model C9/C10, R8/R9). `build_fastmcp_server()`
   now also finds mcp 2.x (`MCPServer`), which it missed before. No R counterpart (R has no MCP server). Nothing else changes.
 - Manuscript tests skip, not fail, without the `[manuscript]` extra (condition C-4).
+- **Existing databases: build stamp, warning and migration (R and Python; review item 47).** Every `etl_pcornet()` build
+  writes a row to the new table `omop_duck_db_build` (builder, language, package version, git commit, time, and the version
+  of each stored rule it applied; no path, count or site name). `check_database_build()` / `read_build_history()` read it;
+  `define_study_cohort()` warns once per database (`DatabaseBuildWarning` in Python) when its stored rules are older than
+  the package's or it has no stamp (another builder, or a build before this release), so `run_study()` records that warning
+  per site. `migrate_database()` (Python; R through `reticulate`) brings a package-built database to the 0.50.0 stored rules
+  in place: orphan rows, dispensing end dates, lab unit and qualitative-result concepts, observation periods (enrolment
+  spans kept), drug and condition eras; dry run first, one transaction, refuses an unstamped database unless
+  `assume_builder = "omop-duck-db"`. A migrated 0.49.0-rule build equals a fresh 0.50.0 build of the same source (test), except
+  that a lab row with both a number and a result word keeps result concept 0. Guide: `vignette("sister_site_guide")`,
+  "Upgrading a database built by an earlier release".
 - **OMCP access follow-ups (review items 39, 40, 49).** `auth_token=""` is refused instead of switching the token check off
   over a set `OMCP_AUTH_TOKEN` (pass `None` to use the environment). `omcp_http_app()` follows the same rules as `serve_omcp()`
   (a non-loopback `host` needs `allow_remote=True`, which needs a token), so it is not a way around them. A request with more than

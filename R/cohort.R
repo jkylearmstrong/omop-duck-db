@@ -1886,6 +1886,7 @@ define_study_cohort <- function(con,
                                 random_seed = NULL,
                                 merge_episodes_days = NULL,
                                 readmission_estimand = "survivors") {
+  .warn_if_stale(con)  # a database built under older stored rules, or by an unknown builder, is named once (item 47)
   al <- .study_protocol_aliases(sample_stay_rule, random_seed, min_admit_date, max_admit_date, sampling_rule,
                                 one_per_patient, random_state, study_window)
   sampling_rule <- al$sampling_rule

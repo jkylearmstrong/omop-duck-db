@@ -43,6 +43,7 @@ DEFAULT_VITAL_CONCEPT_MAPPING
 DEFAULT_VITAL_LOINCS
 DEFAULT_VITAL_PLAUSIBILITY_FILTERS
 DOMAIN_PROFILES
+DatabaseBuildWarning
 DecisionCurveAnalysis
 DisclosureError
 DrugCriteria
@@ -153,6 +154,7 @@ capacity_risk_tiers
 capacity_threshold
 check_cross_database_discrepancy
 check_custom_concepts
+check_database_build
 check_disclosure
 check_key_collisions
 check_observation_period_ends
@@ -342,6 +344,7 @@ mapping_coverage_report
 match_nearest_neighbor
 materialize_crosswalk
 materialize_vocabulary
+migrate_database
 mirror_oracle
 missingness_by_outcome
 missingness_table
@@ -378,6 +381,7 @@ prepare_competing_risks_data
 provenance
 random_stay_draw
 read_bigquery_table
+read_build_history
 read_csv_sql
 read_parquet_sql
 read_ruca_crosswalk

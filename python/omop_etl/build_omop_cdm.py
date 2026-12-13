@@ -3605,6 +3605,11 @@ def etl_pcornet(
     if date_audit_callback is not None:
         date_audit_callback(date_report)
 
+    # which package and stored rules built this database (review item 47): read by check_database_build()
+    from omop_etl.db_build import record_build
+
+    record_build(con, "append" if append else "build", detail={"source": "pcornet", "data_cutoff": str(cutoff),
+                                                               "use_enrollment": bool(enrolled)})
     con.close()
     log.info("PCORnet ETL complete.")
     return db_path
