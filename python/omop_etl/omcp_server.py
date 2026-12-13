@@ -49,7 +49,12 @@ Who may connect (:func:`serve_omcp`, ``python -m omop_etl.omcp_server``):
   ``auth_token``): every HTTP request must then carry ``Authorization: Bearer <token>``, compared in constant time; anything else
   gets 401 before it reaches a tool. The token is never printed, logged or put in an error. ``allow_remote=True`` refuses to start
   without a token. The token is a shared secret, not per-user identity: a site that needs to know who asked puts the server behind
-  its own authenticating gateway.
+  its own authenticating gateway. A request with more than one ``Authorization`` header is refused.
+- **Rotating or revoking the token.** The token is read once, when the server starts. To rotate it, or to revoke it after
+  someone leaves, set a new ``OMCP_AUTH_TOKEN`` and restart the server; the old token stops working at the restart. Clients
+  must be given the new token. There is no list of tokens and no per-client revocation.
+- **Other accounts on the same machine.** A loopback HTTP listener without a token is open to every process on the machine,
+  not just the analyst's. On a shared machine use stdio, or set a token even for loopback.
 """
 
 from __future__ import annotations
@@ -562,12 +567,11 @@ class BearerTokenMiddleware:
     def _authorized(self, scope: dict) -> bool:
         import hmac
 
-        got = b""
-        for name, value in scope.get("headers") or ():
-            if name.lower() == b"authorization":
-                got = value
-                break
-        return hmac.compare_digest(got, self._expected)
+        got = [value for name, value in scope.get("headers") or () if name.lower() == b"authorization"]
+        # exactly one Authorization header: with two, a proxy and this check could each read a different one
+        if len(got) != 1:
+            return False
+        return hmac.compare_digest(got[0], self._expected)
 
     async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
         if scope.get("type") not in ("http", "websocket") or self._authorized(scope):
@@ -591,25 +595,49 @@ def _check_token(token: str | None) -> None:
 
 def resolve_auth_token(auth_token: str | None = None) -> str | None:
     """The token to require: ``auth_token`` if given, else ``$OMCP_AUTH_TOKEN``, else None (no token check). A token that is
-    set but too short raises :class:`OmcpAuthError` rather than running without a check."""
-    token = auth_token if auth_token is not None else os.environ.get(AUTH_TOKEN_ENV)
+    set but too short raises :class:`OmcpAuthError` rather than running without a check.
+
+    An explicit ``auth_token=""`` is refused: it would otherwise switch the check off even when ``$OMCP_AUTH_TOKEN`` is set.
+    Pass ``None`` (the default) to use the environment. An empty ``$OMCP_AUTH_TOKEN`` counts as not set, as in a shell."""
+    if auth_token is not None:
+        if auth_token == "":
+            raise OmcpAuthError("auth_token='' is not a token: pass None to use $" + AUTH_TOKEN_ENV + ", or a token of at least "
+                                f"{MIN_TOKEN_LENGTH} characters.")
+        _check_token(auth_token)
+        return auth_token
+    token = os.environ.get(AUTH_TOKEN_ENV)
     if token is None or token == "":
         return None
     _check_token(token)
     return token
 
 
+def _check_listen(host: str, allow_remote: bool, token: str | None) -> None:
+    """The rules every HTTP listener follows: loopback unless ``allow_remote``, and ``allow_remote`` only with a token."""
+    if host not in _LOOPBACK_HOSTS and not allow_remote:
+        raise OmcpAuthError(f"Refusing to listen on {host!r}: the OMCP server is local-only by default. Use host='127.0.0.1', or "
+                            f"allow_remote=True with a token in ${AUTH_TOKEN_ENV}.")
+    if allow_remote and not token:
+        raise OmcpAuthError(f"allow_remote=True needs a token: set ${AUTH_TOKEN_ENV} (at least {MIN_TOKEN_LENGTH} characters).")
+
+
 def omcp_http_app(server: Any, *, transport: str = "streamable-http", auth_token: str | None = None,
-                  host: str = "127.0.0.1") -> Any:
-    """The ASGI app of ``server`` for an HTTP transport, wrapped in :class:`BearerTokenMiddleware` when a token is set."""
+                  host: str = "127.0.0.1", allow_remote: bool = False) -> Any:
+    """The ASGI app of ``server`` for an HTTP transport, wrapped in :class:`BearerTokenMiddleware` when a token is set.
+
+    ``host`` is where the caller will serve the app. The same rules as :func:`serve_omcp` apply, so this helper is not a way
+    around them: a non-loopback ``host`` needs ``allow_remote=True``, and ``allow_remote=True`` needs a token
+    (``auth_token`` or ``$OMCP_AUTH_TOKEN``); otherwise :class:`OmcpAuthError` before any app is made. The caller must then
+    serve it on that ``host``: the app cannot see where it is served."""
     if transport not in ("streamable-http", "sse"):
         raise ValueError(f"transport must be 'streamable-http' or 'sse' for an HTTP app; got {transport!r}.")
+    token = resolve_auth_token(auth_token)
+    _check_listen(host, allow_remote, token)
     make = server.streamable_http_app if transport == "streamable-http" else server.sse_app
     try:
         app = make(host=host)  # mcp 2.x: the host sets its DNS-rebinding protection
     except TypeError:  # mcp 1.x reads the host from the server's settings
         app = make()
-    token = resolve_auth_token(auth_token)
     return BearerTokenMiddleware(app, token) if token else app
 
 
@@ -633,15 +661,11 @@ def serve_omcp(db_path: str | Path, *, transport: str = "stdio", host: str = "12
                           UserWarning, stacklevel=2)
         build_fastmcp_server(db_path, min_cell_count=min_cell_count).run("stdio")
         return
-    if host not in _LOOPBACK_HOSTS and not allow_remote:
-        raise OmcpAuthError(f"Refusing to listen on {host!r}: the OMCP server is local-only by default. Use host='127.0.0.1', or "
-                            f"allow_remote=True with a token in ${AUTH_TOKEN_ENV}.")
-    if allow_remote and not token:
-        raise OmcpAuthError(f"allow_remote=True needs a token: set ${AUTH_TOKEN_ENV} (at least {MIN_TOKEN_LENGTH} characters).")
+    _check_listen(host, allow_remote, token)
     import uvicorn
 
     app = omcp_http_app(build_fastmcp_server(db_path, min_cell_count=min_cell_count), transport=transport, auth_token=token,
-                        host=host)
+                        host=host, allow_remote=allow_remote)
     uvicorn.run(app, host=host, port=int(port), log_level="warning")
 
 

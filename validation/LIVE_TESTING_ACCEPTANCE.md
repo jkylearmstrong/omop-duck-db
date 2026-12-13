@@ -41,7 +41,9 @@ sites, never which site.
 | LT-04(b) | `scripts/validation/cohort_path_comparison.py` | `define_study_cohort` (the run's cohort settings) against `target_cohort.sql`, `target_cohort.circe.json` and `diabetes_phenotype.circe.json` on the same databases; patient-level differences attributed rule by rule, with the HbA1c raw-value part (F4) separated (CO-05, CO-07) | Sequential attribution in a fixed order; the residual is reported, not explained away |
 | LT-06 | `scripts/validation/site_dqd.py` | `run_dqd_full` (hand-written checks, the DQD 2.9.1 catalog and its 472 concept-level checks) on each database with the central vocabulary attached; failing check names with their number of sites (ET-02) | The package's DQD catalog, not the official R DataQualityDashboard (parity of the two is CI's `dqd-official` job); classes start as "undecided" |
 
-The scripts are tested on synthetic data in `tests/test_live_testing_scripts.py` (register CO-08, ET-15, ET-16).
+The scripts are tested on synthetic data in `tests/test_live_testing_scripts.py` (register CO-08, CO-10, ET-15, ET-16, ET-22, FD-04).
+
+Each per-site result records how it was made: the run label (`--label`), an anonymous site label (`--site "Site A"`; a real name is refused), the time, the package, git, DuckDB and vocabulary versions, the database fingerprint, the parameters and their hash, and the input files. `--pool` refuses results of another kind or version, a site label or database seen twice, and different run labels, versions or parameters; `--allow-mixed` pools anyway and prints each problem above the table. Conditions that could hide a result are reported, not dropped: `define_study_cohort` warnings and unexposed tables (LT-04(b)), expected source tables missing or without PATID (LT-01), and a DQD headline that says "clean at every site" only when the vocabulary was attached, the concept-level checks ran and every table was exposed at every site (LT-06).
 
 ## Items
 

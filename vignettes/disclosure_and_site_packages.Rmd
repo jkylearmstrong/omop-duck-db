@@ -99,4 +99,6 @@ per person, and that is individual-level data even without names.
   default it talks to the assistant over stdio on the same machine. Over HTTP (`--transport streamable-http`) it listens on
   127.0.0.1 only; listening on the network needs `--allow-remote` and a token of at least 32 characters in `OMCP_AUTH_TOKEN`, which
   every request must send as `Authorization: Bearer <token>`. A token is one shared secret: for several people, put the server behind
-  the site's own login and TLS.
+  the site's own login and TLS. On a machine other people can log in to, 127.0.0.1 does not keep them out: use stdio, or set a
+  token on loopback too. To rotate or revoke the token, set a new `OMCP_AUTH_TOKEN` and restart the server (it reads the token
+  once, at start).

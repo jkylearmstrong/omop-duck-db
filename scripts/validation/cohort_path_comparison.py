@@ -2,8 +2,8 @@
 read-only, with every membership difference attributed to a documented rule.
 
     python scripts/validation/cohort_path_comparison.py --db <omop site.duckdb> --vocab <central_vocabulary.duckdb> \
-        --run-json <run>/Study_run.json --out <private>.json
-    python scripts/validation/cohort_path_comparison.py --pool <site1>.json <site2>.json ... [--min-cell 11]
+        --run-json <run>/Study_run.json --out <private>.json --site "Site A" --label C502
+    python scripts/validation/cohort_path_comparison.py --pool <site1>.json <site2>.json ... [--min-cell 11] [--allow-mixed]
 
 Membership is compared per patient over the whole history (no study window, every eligible stay; the portable files have no
 window and keep the earliest stay, the canonical cohort a random one, so a stay-level comparison would only show the draw).
@@ -26,11 +26,18 @@ The canonical settings are the run's ``cohort_params`` from ``Study_run.json``, 
 
 The per-site JSON holds per-site counts and is PRIVATE. ``--pool`` prints only totals across sites (under ``--min-cell`` as
 ``<11``). Nothing is written to the database (in-memory views, ``_site_views.open_site``).
+
+What could hide a condition is recorded, not dropped: the warnings ``define_study_cohort`` gave (each distinct message, how often
+and at which ladder step), the tables of the database that could not be exposed, the full canonical parameters and their hash,
+and the SHA-256 of each portable definition used (``target_cohort.sql``, the target and diabetes Circe JSON). Every per-site JSON
+records its provenance (``_site_views.stamp``); ``--pool`` refuses results not made the same way unless ``--allow-mixed``, and
+prints how many sites had warnings or unexposed tables.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 import time
@@ -43,7 +50,7 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / "python"))
 sys.path.insert(0, str(HERE))
 
-from _site_views import min_cell, open_site
+from _site_views import check_poolable, min_cell, open_site, pool_header, skipped, stamp
 from omop_etl.circe import execute_circe_cohort
 from omop_etl.circe_definitions import (
     _HBA1C,
@@ -74,10 +81,32 @@ def _patients(df) -> set[int]:
     return {int(x) for x in df[col].dropna()}
 
 
-def canonical(con, params: dict[str, Any]):
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        return define_study_cohort(con, materialise=False, attrition=False, sample_stay_rule="all", **params)
+#: warnings of define_study_cohort, by message: {"message", "count", "steps"}; reset by compare()
+_WARNINGS: dict[str, dict[str, Any]] = {}
+
+
+def canonical(con, params: dict[str, Any], step: str = "canonical"):
+    """The canonical cohort; its warnings are recorded in :data:`_WARNINGS` (they used to be suppressed: review item 44)."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        out = define_study_cohort(con, materialise=False, attrition=False, sample_stay_rule="all", **params)
+    for w in caught:
+        msg = f"{w.category.__name__}: {str(w.message).splitlines()[0][:300]}"
+        rec = _WARNINGS.setdefault(msg, {"message": msg, "count": 0, "steps": []})
+        rec["count"] += 1
+        if step not in rec["steps"]:
+            rec["steps"].append(step)
+    return out
+
+
+def _definition_hashes(params: dict[str, Any]) -> dict[str, str]:
+    def h(text: str) -> str:
+        return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    min_age, fu = int(params.get("min_age", 18)), int(params.get("followup_days", 30))
+    return {"target_cohort.sql": h((ROOT / "inst" / "cohorts" / "target_cohort.sql").read_text(encoding="utf-8")),
+            "target_cohort_circe": h(json.dumps(target_cohort_circe(min_age=min_age, followup_days=fu), sort_keys=True)),
+            "diabetes_phenotype_circe": h(json.dumps(diabetes_phenotype_circe(), sort_keys=True))}
 
 
 def _diff(a: set[int], b: set[int]) -> dict[str, int]:
@@ -86,6 +115,7 @@ def _diff(a: set[int], b: set[int]) -> dict[str, int]:
 
 def compare(con, params: dict[str, Any]) -> dict[str, Any]:
     t0 = time.time()
+    _WARNINGS.clear()
     con.execute("CREATE TABLE main.lt_cohort (cohort_definition_id INTEGER, subject_id BIGINT, cohort_start_date DATE, "
                 "cohort_end_date DATE)")
     run_cohort_sql(con, ROOT / "inst" / "cohorts" / "target_cohort.sql", target_cohort_id=1, cdm_database_schema="main",
@@ -105,7 +135,7 @@ def compare(con, params: dict[str, Any]) -> dict[str, Any]:
     sets = [("canonical", _patients(cur))]
     for name, change in LADDER:
         p = {**p, **change}
-        cur = canonical(con, p)
+        cur = canonical(con, p, name)
         if name == "diabetes rule":
             no_diab = cur
         sets.append((name, _patients(cur)))
@@ -124,7 +154,7 @@ def compare(con, params: dict[str, Any]) -> dict[str, Any]:
     t1 = time.time()
     canon = _patients(base)
     try:
-        atc = _patients(canonical(con, {**params, "diabetes_drug_rule": "atc_a10"}))
+        atc = _patients(canonical(con, {**params, "diabetes_drug_rule": "atc_a10"}, "diabetes: ATC A10"))
         atc_error = None
     except ValueError as exc:  # no usable concept_ancestor for the ATC A10 rule
         atc, atc_error = None, str(exc).splitlines()[0]
@@ -158,33 +188,43 @@ def compare(con, params: dict[str, Any]) -> dict[str, Any]:
     parts["other (diagnosis codes, HbA1c concept list, age at entry)"] = len(rest_port_only - f4) + len(rest_canon_only)
     timings["diabetes"] = round(time.time() - t1, 1)
     return {"target_ladder": steps, "diabetes": parts, "atc_a10_error": atc_error, "portable_sizes": {"sql": len(sql), "circe": len(circe)},
-            "timings_seconds": timings}
+            "cohort_warnings": list(_WARNINGS.values()), "timings_seconds": timings}
 
 
-def run(db: Path, vocab: Path | None, run_json: Path | None) -> dict[str, Any]:
+def run(db: Path, vocab: Path | None, run_json: Path | None, *, site: str = "Site X", label: str = "unlabelled") -> dict[str, Any]:
     t0 = time.time()
     rj = json.loads(run_json.read_text(encoding="utf-8")) if run_json else {}
     params = {k: v for k, v in (rj.get("cohort_params") or PROTOCOL_COHORT_PARAMS).items() if k not in _DROP}
     cap = (rj.get("observation_period_cap") or {}).get("cap")
     tsv = rj.get("transfer_source_values") or ()
+    full = {"cohort_params": params, "observation_period_cap": cap, "transfer_source_values": list(tsv),
+            "definitions": _definition_hashes(params)}
+    prov = stamp(db, site=site, label=label, vocab=vocab, params=full, inputs=[run_json] if run_json else [])
     con = open_site(db, vocab=vocab, observation_period_cap=cap, transfer_source_values=tsv)
     try:
         res = compare(con, params)
     finally:
+        miss = skipped(con)
         con.close()
-    return {"kind": "cohort_path_comparison", "version": 1, "cohort_params_from": "run json" if rj.get("cohort_params") else "protocol",
-            "observation_period_cap": cap, "transfer_source_values": list(tsv), **res, "seconds": round(time.time() - t0, 1)}
+    return {"kind": "cohort_path_comparison", "version": 2, "provenance": prov,
+            "cohort_params_from": "run json" if rj.get("cohort_params") else "protocol", **full, "tables_not_exposed": miss,
+            **res, "seconds": round(time.time() - t0, 1)}
 
 
-def pool(paths: list[Path], k: int) -> str:
+def pool(paths: list[Path], k: int, *, allow_mixed: bool = False) -> str:
     res = [json.loads(p.read_text(encoding="utf-8")) for p in paths]
+    problems = check_poolable(res, "cohort_path_comparison", allow_mixed=allow_mixed)
     def c(n) -> str:  # a total, small ones hidden; an attributed part can be negative
         n = int(n)
         return "-" + min_cell(-n, k) if n < 0 else min_cell(n, k)
 
     head = ("Canonical vs portable cohort definitions, patients over the whole history, pooled over "
             f"{len(res)} site(s) (totals across sites only).")
-    lines = [head, "", ("Target cohort: patients differing at each relaxation step (canonical only / portable only), and the "
+    warned = sum(1 for r in res if r.get("cohort_warnings"))
+    unexposed = sum(1 for r in res if r.get("tables_not_exposed"))
+    lines = [head, *pool_header(res, problems),
+             (f"define_study_cohort warnings at {warned} of {len(res)} site(s); tables not exposed at {unexposed} of {len(res)} "
+              "site(s) (the messages are in the private per-site files)."), "", ("Target cohort: patients differing at each relaxation step (canonical only / portable only), and the "
                         "part of the difference attributed to the step."), "",
              ("| step | vs SQL: canonical only | vs SQL: SQL only | attributed (SQL) | vs Circe: canonical only | "
               "vs Circe: Circe only | attributed (Circe) |"),
@@ -221,17 +261,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", help="private per-site JSON")
     ap.add_argument("--pool", nargs="+", type=Path)
     ap.add_argument("--min-cell", type=int, default=11)
+    ap.add_argument("--site", help="anonymous site label, e.g. 'Site A' (recorded in the private JSON)")
+    ap.add_argument("--label", help="run label, e.g. C502")
+    ap.add_argument("--allow-mixed", action="store_true", help="--pool: pool results made differently, printing the problems")
     a = ap.parse_args(argv)
     if a.pool:
-        print(pool(a.pool, a.min_cell))
+        print(pool(a.pool, a.min_cell, allow_mixed=a.allow_mixed))
         return 0
-    if not (a.db and a.out):
-        ap.error("--db and --out are needed (or --pool)")
-    res = run(Path(a.db), Path(a.vocab) if a.vocab else None, a.run_json)
+    if not (a.db and a.out and a.site and a.label):
+        ap.error("--db, --out, --site and --label are needed (or --pool)")
+    res = run(Path(a.db), Path(a.vocab) if a.vocab else None, a.run_json, site=a.site, label=a.label)
     Path(a.out).write_text(json.dumps(res, indent=2, default=str), encoding="utf-8")
     print(f"wrote {a.out} (private): {len(res['target_ladder'])} ladder steps, {res['seconds']} s "
           f"(portable {res['timings_seconds']['portable']}, ladder {res['timings_seconds']['ladder']}, "
-          f"diabetes {res['timings_seconds']['diabetes']})" + (f"; ATC A10 rule not run: {res['atc_a10_error']}" if res["atc_a10_error"] else ""))
+          f"diabetes {res['timings_seconds']['diabetes']}); define_study_cohort warnings: {len(res['cohort_warnings'])} distinct" + (f"; ATC A10 rule not run: {res['atc_a10_error']}" if res["atc_a10_error"] else ""))
     return 0
 
 

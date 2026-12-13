@@ -170,3 +170,27 @@ def test_normalize_units_validates_output_table():
         normalize_units(c, concept_id=3004410, output_table="bad name")
     out = normalize_units(c, concept_id=3004410, output_table="norm_out")
     assert len(out) == 2 and c.execute("SELECT count(*) FROM norm_out").fetchone()[0] == 2
+
+
+@pytest.mark.parametrize("keys", [False, True])
+def test_cpt4_concepts_without_names_are_kept_and_named_by_code(tmp_path, keys):
+    """README 'Vocabulary' (review item 41): unnamed CPT4 rows, in CONCEPT.csv or a separate CONCEPT_CPT4.csv, are loaded and
+    named 'CPT4 <code>', so a CPT4 procedure finds its concept by code; they do not become concept 0."""
+    from omop_etl.build_omop_cdm import build_schema
+    from omop_etl.vocabulary import load_vocabulary
+
+    db = tmp_path / "v.duckdb"
+    con = duckdb.connect(str(db))
+    build_schema(con, keys=keys)  # the separate CPT4 file failed without keys (the default) before
+    con.close()
+    vocab = tmp_path / "vocab"
+    vocab.mkdir()
+    head = ("concept_id\tconcept_name\tdomain_id\tvocabulary_id\tconcept_class_id\tstandard_concept\tconcept_code\t"
+            "valid_start_date\tvalid_end_date\tinvalid_reason\n")
+    (vocab / "CONCEPT.csv").write_text(head + "2414397\t\tProcedure\tCPT4\tCPT4\tS\t99223\t19700101\t20991231\t\n", encoding="utf-8")
+    (vocab / "CONCEPT_CPT4.csv").write_text(head + "2414398\t\tProcedure\tCPT4\tCPT4\tS\t99232\t19700101\t20991231\t\n",
+                                            encoding="utf-8")
+    assert load_vocabulary(str(vocab), str(db), tables=["concept"]) is True
+    with duckdb.connect(str(db), read_only=True) as c:
+        got = c.execute("SELECT concept_code, concept_id, concept_name FROM concept WHERE vocabulary_id = 'CPT4' ORDER BY 1").fetchall()
+    assert got == [("99223", 2414397, "CPT4 99223"), ("99232", 2414398, "CPT4 99232")]

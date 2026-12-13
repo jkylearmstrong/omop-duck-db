@@ -3398,6 +3398,7 @@ def etl_pcornet(
     key_check_callback=None,
     date_audit_callback=None,
     orphan_callback=None,
+    encounter_fields_callback=None,
     use_enrollment="auto",
     enrollment_type_concept_id=0,
     data_cutoff="auto",
@@ -3422,6 +3423,10 @@ def etl_pcornet(
 
     Rows of patients missing from DEMOGRAPHIC are dropped after the clinical tables load (``drop_orphan_person_rows``);
     ``orphan_callback`` receives the ``{table: rows dropped}`` dict.
+
+    Payer, DRG and admitting source are loaded from ENCOUNTER when it has them (``backfill_encounter_fields``). When that step
+    fails the build goes on without them, with a warning; ``encounter_fields_callback`` receives ``{"status": "loaded", counts}``
+    or ``{"status": "skipped", "error": <exception type>}`` (the CLI writes it to ``run_manifest.json``).
 
     ``key_check`` ('warn' | 'raise' | 'ignore') compares distinct source ids with distinct surrogate keys at the end
     of the build (FR-C12, see ``omop_etl.key_checks.check_etl_keys``); ``key_check_callback`` receives the list of
@@ -3540,8 +3545,16 @@ def etl_pcornet(
             _enc = backfill_encounter_fields(con, _enc_path, provider=find_source_file(source_dir, "provider"))
             log.info(f"Encounter fields: primary payer {_enc['payer_primary']:,}, DRG {_enc['drg']:,}, admitting source "
                   f"{_enc['admitted_from']:,} visits")
+            _enc_status = {"status": "loaded", **{k: v for k, v in _enc.items() if isinstance(v, (int, float))}}
         except Exception as exc:  # an extract without these columns, or an unusual file format: the build goes on without them
-            log.info(f"Skipping encounter fields (payer, DRG, admitting source): {exc}")
+            # a warning, not an info line: payer_plan_period, cost and the admitting source stay empty (review item 51)
+            log.warning(f"Encounter fields (payer, DRG, admitting source) NOT loaded: {type(exc).__name__}: {exc}. "
+                        "payer_plan_period, cost and visit_occurrence.admitted_from_* stay empty.")
+            warnings.warn(f"etl_pcornet: encounter fields (payer, DRG, admitting source) were not loaded ({type(exc).__name__}); "
+                          "payer_plan_period, cost and the admitting source stay empty.", UserWarning, stacklevel=2)
+            _enc_status = {"status": "skipped", "error": type(exc).__name__}
+        if encounter_fields_callback is not None:
+            encounter_fields_callback(_enc_status)
 
     _APPEND.clear()
     # the era and observation-period builders each clear their own table, so append mode needs no up-front delete

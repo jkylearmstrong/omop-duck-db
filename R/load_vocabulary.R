@@ -164,8 +164,10 @@ load_vocabulary <- function(vocab_dir, db_path = "omop_cdm.duckdb", sanitize_cpt
         CREATE OR REPLACE TEMPORARY VIEW _temp_cpt4_raw AS
         SELECT * FROM read_csv(%s, delim = '\t', header = true, all_varchar = true);
       ", sql_path_literal(cpt4_path)))
+      # replace rows with the same concept_id; INSERT OR REPLACE needs a primary key, and keys are off by default
+      DBI::dbExecute(con, "DELETE FROM concept WHERE concept_id IN (SELECT TRY_CAST(concept_id AS INTEGER) FROM _temp_cpt4_raw)")
       DBI::dbExecute(con, "
-        INSERT OR REPLACE INTO concept
+        INSERT INTO concept
         SELECT
             TRY_CAST(concept_id AS INTEGER),
             COALESCE(concept_name, 'CPT4 ' || concept_code) AS concept_name,
