@@ -391,7 +391,9 @@ def test_converter_date_fallbacks_and_undated_row_guards(tmp_path, capsys):
     stdout = capsys.readouterr().out
     assert "Date audit summary: 9 row(s) dated by fallback, 9 undated row(s) dropped across 9 clinical source table(s)." in stdout
     by_src = {r["source"]: r for r in captured}
-    assert by_src["ENCOUNTER"] == {"source": "ENCOUNTER", "cdm_table": "visit_occurrence", "dated_by_fallback": 0, "fallback_by_column": {}, "dropped_undated": 1}
+    assert by_src["ENCOUNTER"] == {"source": "ENCOUNTER", "cdm_table": "visit_occurrence", "dated_by_fallback": 0, "fallback_by_column": {}, "dropped_undated": 1,
+                                   "end_date_from_admit": by_src["ENCOUNTER"]["end_date_from_admit"]}
+    assert set(by_src["ENCOUNTER"]["end_date_from_admit"]) == {"inpatient", "other"}
     assert by_src["DIAGNOSIS"] == {"source": "DIAGNOSIS", "cdm_table": "condition_occurrence", "dated_by_fallback": 2, "fallback_by_column": {"ADMIT_DATE": 1, "visit_start_date": 1}, "dropped_undated": 1}
     assert by_src["PROCEDURES"] == {"source": "PROCEDURES", "cdm_table": "procedure_occurrence", "dated_by_fallback": 2, "fallback_by_column": {"ADMIT_DATE": 1, "visit_start_date": 1}, "dropped_undated": 1}
     assert by_src["LAB_RESULT_CM"] == {"source": "LAB_RESULT_CM", "cdm_table": "measurement", "dated_by_fallback": 2, "fallback_by_column": {"SPECIMEN_DATE": 1, "LAB_ORDER_DATE": 1}, "dropped_undated": 1}

@@ -739,6 +739,23 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
   )
 }
 
+# Encounters loaded with no parseable DISCHARGE_DATE (mirror of Python _audit_missing_discharge): visit_end_date is
+# required, so it is the admit date and the stay reads as 0 days; counted (inpatient = IP/EI) and printed, never silent.
+.audit_missing_discharge <- function(con) {
+  r <- DBI::dbGetQuery(con, "
+    SELECT COUNT(*) FILTER (WHERE UPPER(src.ENC_TYPE) IN ('IP', 'EI')) AS inpatient,
+           COUNT(*) FILTER (WHERE UPPER(src.ENC_TYPE) NOT IN ('IP', 'EI') OR src.ENC_TYPE IS NULL) AS other
+    FROM (SELECT d.* FROM _temp_encounter d WHERE ENCOUNTERID IS NOT NULL
+          QUALIFY ROW_NUMBER() OVER (PARTITION BY ENCOUNTERID ORDER BY CAST(d AS VARCHAR)) = 1) src
+    WHERE parse_omop_date(src.ADMIT_DATE) IS NOT NULL AND parse_omop_date(src.DISCHARGE_DATE) IS NULL")
+  out <- list(inpatient = as.integer(r$inpatient[[1]]), other = as.integer(r$other[[1]]))
+  if (out$inpatient > 0L) {
+    cat(sprintf(paste0("  -> [ENCOUNTER] %d inpatient (IP/EI) stay(s) have no discharge date: visit_end_date = admit date ",
+                       "(a 0-day stay); a cohort with min_los_days >= 1 leaves them out\n"), out$inpatient))
+  }
+  out
+}
+
 .load_visit_occurrence <- function(con, source_dir, site_id = NULL, disambiguate_patids = FALSE) {
   path <- find_source_file(source_dir, "encounter")
   if (is.null(path)) {
@@ -807,6 +824,7 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
     QUALIFY ROW_NUMBER() OVER (PARTITION BY src.ENCOUNTERID ORDER BY CAST(src AS VARCHAR)) = 1;
   ", patid_expr, .TYPE_CONCEPT_EHR_ENCOUNTER, care_site_id_expr, patid_expr))
   audit <- .audit_source_dates(con, "ENCOUNTER", "visit_occurrence", "_temp_encounter", "ENCOUNTERID", "parse_omop_date(src.ADMIT_DATE)")
+  audit$end_date_from_admit <- .audit_missing_discharge(con)
   DBI::dbExecute(con, "DROP VIEW IF EXISTS _temp_encounter;")
 
   # Proactive validation check for unmapped discharge statuses
@@ -1028,7 +1046,7 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
     con, "_temp_lab_result", path,
     c("LAB_RESULT_CM_ID", "PATID", "LAB_LOINC", "RESULT_DATE", "RESULT_TIME",
       "RESULT_NUM", "RESULT_UNIT", "PROVIDERID", "ENCOUNTERID", "RAW_LAB_NAME", "RAW_LAB_CODE",
-      "SPECIMEN_DATE", "SPECIMEN_TIME", "LAB_ORDER_DATE", "RAW_RESULT")
+      "SPECIMEN_DATE", "SPECIMEN_TIME", "LAB_ORDER_DATE", "RAW_RESULT", "RESULT_QUAL")
   )
   patid_expr <- .patid_with_site(site_id, disambiguate_patids)
 
@@ -1057,8 +1075,8 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
             TRY_CAST(src.RESULT_NUM AS DOUBLE),
             TRY_CAST(regexp_replace(trim(src.RESULT_NUM), '^[<>= ]+|,', '', 'g') AS DOUBLE),
             TRY_CAST(regexp_replace(trim(src.RAW_RESULT), '^[<>= ]+|,', '', 'g') AS DOUBLE)) AS value_as_number,
-        0 AS value_as_concept_id,
-        0 AS unit_concept_id,
+        COALESCE(qv.concept_id, 0) AS value_as_concept_id,
+        COALESCE(uc_exact.concept_id, uc_ci.concept_id, 0) AS unit_concept_id,
         NULL AS range_low,
         NULL AS range_high,
         COALESCE(pr.provider_id, pcornet_id(src.PROVIDERID)) AS provider_id,
@@ -1067,8 +1085,8 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
         COALESCE(src.LAB_LOINC, src.RAW_LAB_NAME, src.RAW_LAB_CODE) AS measurement_source_value,
         COALESCE(c.concept_id, 0) AS measurement_source_concept_id,
         src.RESULT_UNIT AS unit_source_value,
-        0 AS unit_source_concept_id,
-        COALESCE(src.RESULT_NUM, src.RAW_RESULT) AS value_source_value,
+        COALESCE(uc_exact.concept_id, uc_ci.concept_id, 0) AS unit_source_concept_id,
+        COALESCE(src.RESULT_NUM, src.RAW_RESULT, src.RESULT_QUAL) AS value_source_value,
         NULL AS measurement_event_id,
         0 AS meas_event_field_concept_id
     FROM _temp_lab_result src
@@ -1097,6 +1115,21 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
         GROUP BY source_code
     ) stcm
       ON stcm.source_code = src.LAB_LOINC
+    LEFT JOIN (
+        SELECT k, MIN(concept_id) AS concept_id FROM (
+            SELECT concept_code AS k, concept_id FROM concept WHERE vocabulary_id = 'UCUM' AND invalid_reason IS NULL
+        ) GROUP BY k
+    ) uc_exact ON uc_exact.k = trim(src.RESULT_UNIT)
+    LEFT JOIN (
+        SELECT lower(concept_code) AS k, MIN(concept_id) AS concept_id FROM concept
+        WHERE vocabulary_id = 'UCUM' AND invalid_reason IS NULL GROUP BY 1
+    ) uc_ci ON uc_ci.k = lower(trim(src.RESULT_UNIT))
+    LEFT JOIN (
+        SELECT lower(concept_name) AS k, concept_id FROM concept
+        WHERE domain_id = 'Meas Value' AND standard_concept = 'S' AND invalid_reason IS NULL
+        QUALIFY ROW_NUMBER() OVER (PARTITION BY lower(concept_name)
+                                   ORDER BY CASE WHEN vocabulary_id = 'SNOMED' THEN 0 ELSE 1 END, concept_id) = 1
+    ) qv ON qv.k = lower(trim(src.RESULT_QUAL)) AND upper(trim(src.RESULT_QUAL)) NOT IN ('NI', 'UN', 'OT')
     WHERE src.LAB_RESULT_CM_ID IS NOT NULL
       AND COALESCE(parse_omop_date(src.RESULT_DATE), parse_omop_date(src.SPECIMEN_DATE),
                    parse_omop_date(src.LAB_ORDER_DATE)) IS NOT NULL
@@ -1837,9 +1870,13 @@ cap_observation_period <- function(con, cutoff, dry_run = FALSE, by_end_date = F
 #'   rule only for people with no enrolment record.
 #' @param enrollment_type_concept_id `period_type_concept_id` for enrolment-derived periods (default 0: set your
 #'   site's concept).
+#' @param event_domains `"all"` (default since 0.50.0) takes event dates from visits, conditions, procedures, drugs,
+#'   measurements, observations, devices and death, so a period never ends before a recorded death. `"legacy"` uses only
+#'   the first five, as before 0.50.0 (the shallow-models paper's site databases were built that way).
 #' @export
 build_observation_period <- function(con, min_date = "1900-01-02", max_date = "auto", use_enrollment = FALSE,
-                                      enrollment_type_concept_id = 0L) {
+                                      enrollment_type_concept_id = 0L, event_domains = c("all", "legacy")) {
+  event_domains <- match.arg(event_domains)
   as_iso <- function(x, nm) {
     d <- tryCatch(as.Date(x), error = function(e) NA)
     if (length(d) != 1L || is.na(d)) stop(sprintf("`%s` must be a date like '1900-01-02'.", nm), call. = FALSE)
@@ -1856,6 +1893,18 @@ build_observation_period <- function(con, min_date = "1900-01-02", max_date = "a
       SELECT ROW_NUMBER() OVER (ORDER BY person_id, start_date), person_id, start_date, end_date, %d
       FROM _enrollment_spans;
     ", as.integer(enrollment_type_concept_id)))
+  }
+  extra <- list(
+    observation = "SELECT person_id, observation_date AS event_date FROM observation WHERE observation_date IS NOT NULL",
+    device_exposure = c(
+      "SELECT person_id, device_exposure_start_date AS event_date FROM device_exposure WHERE device_exposure_start_date IS NOT NULL",
+      "SELECT person_id, COALESCE(device_exposure_end_date, device_exposure_start_date) AS event_date FROM device_exposure WHERE device_exposure_start_date IS NOT NULL"),
+    death = "SELECT person_id, death_date AS event_date FROM death WHERE death_date IS NOT NULL")
+  extra_events <- ""
+  if (identical(event_domains, "all")) {
+    have <- tolower(DBI::dbListTables(con))
+    sqls <- unlist(extra[intersect(names(extra), have)], use.names = FALSE)
+    if (length(sqls)) extra_events <- paste0("\n        UNION ALL\n        ", sqls, collapse = "")
   }
   run_insert(con, "OBSERVATION_PERIOD (synthesized)", sprintf("
     INSERT INTO observation_period (
@@ -1880,7 +1929,7 @@ build_observation_period <- function(con, min_date = "1900-01-02", max_date = "a
         UNION ALL
         SELECT person_id, COALESCE(drug_exposure_end_date, drug_exposure_start_date) AS event_date FROM drug_exposure WHERE drug_exposure_start_date IS NOT NULL
         UNION ALL
-        SELECT person_id, measurement_date AS event_date FROM measurement WHERE measurement_date IS NOT NULL
+        SELECT person_id, measurement_date AS event_date FROM measurement WHERE measurement_date IS NOT NULL%s
     ),
     envelopes AS (
         SELECT
@@ -1900,7 +1949,7 @@ build_observation_period <- function(con, min_date = "1900-01-02", max_date = "a
         32827 AS period_type_concept_id
     FROM envelopes
     %s;
-  ", lo, hi, if (isTRUE(use_enrollment)) "WHERE person_id NOT IN (SELECT person_id FROM _enrollment_spans)" else ""))
+  ", extra_events, lo, hi, if (isTRUE(use_enrollment)) "WHERE person_id NOT IN (SELECT person_id FROM _enrollment_spans)" else ""))
   if (is.null(cutoff)) {
     chk <- DBI::dbGetQuery(con, paste0("SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE observation_period_end_date = ", .today_sql(), ") AS at_build FROM observation_period"))
     if (chk$at_build > 0 && chk$at_build >= max(1, 0.01 * chk$total)) {
@@ -1968,12 +2017,76 @@ load_enrollment_spans <- function(con, source_dir, site_id = NULL, disambiguate_
   invisible(n)
 }
 
+# OHDSI drug era (mirror of Python DRUG_ERA_INGREDIENT_SQL): ingredient via concept_ancestor, missing end date from
+# days_supply (else start + 1), overlapping exposures merged, 30-day persistence, gap_days = era length - days exposed.
+.DRUG_ERA_INGREDIENT_SQL <- "
+    INSERT INTO drug_era (drug_era_id, person_id, drug_concept_id, drug_era_start_date, drug_era_end_date,
+                          drug_exposure_count, gap_days)
+    WITH src AS (
+        SELECT de.person_id, ca.ancestor_concept_id AS drug_concept_id, de.drug_exposure_start_date AS s,
+               COALESCE(de.drug_exposure_end_date,
+                        CASE WHEN de.days_supply > 0 THEN de.drug_exposure_start_date + CAST(de.days_supply AS INTEGER) END,
+                        de.drug_exposure_start_date + 1) AS e
+        FROM drug_exposure de
+        JOIN concept_ancestor ca ON ca.descendant_concept_id = de.drug_concept_id
+        JOIN concept c ON c.concept_id = ca.ancestor_concept_id
+         AND c.vocabulary_id IN ('RxNorm', 'RxNorm Extension') AND c.concept_class_id = 'Ingredient'
+        WHERE de.drug_concept_id != 0 AND de.drug_exposure_start_date IS NOT NULL
+    ),
+    clean AS (SELECT person_id, drug_concept_id, s, GREATEST(e, s) AS e FROM src),
+    sub_mark AS (
+        SELECT *, CASE WHEN s <= MAX(e) OVER (PARTITION BY person_id, drug_concept_id ORDER BY s, e
+                                              ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) THEN 0 ELSE 1 END AS new_sub
+        FROM clean
+    ),
+    sub_grp AS (SELECT *, SUM(new_sub) OVER (PARTITION BY person_id, drug_concept_id ORDER BY s, e
+                                            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS sub_id FROM sub_mark),
+    subs AS (SELECT person_id, drug_concept_id, MIN(s) AS s, MAX(e) AS e, COUNT(*) AS n
+             FROM sub_grp GROUP BY person_id, drug_concept_id, sub_id),
+    era_mark AS (
+        SELECT *, CASE WHEN s <= MAX(e) OVER (PARTITION BY person_id, drug_concept_id ORDER BY s, e
+                                              ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) + INTERVAL 30 DAY
+                       THEN 0 ELSE 1 END AS new_era
+        FROM subs
+    ),
+    era_grp AS (SELECT *, SUM(new_era) OVER (PARTITION BY person_id, drug_concept_id ORDER BY s, e
+                                            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS era_id FROM era_mark)
+    SELECT ROW_NUMBER() OVER (ORDER BY person_id, drug_concept_id, MIN(s)) AS drug_era_id, person_id, drug_concept_id,
+           MIN(s) AS drug_era_start_date, MAX(e) AS drug_era_end_date, CAST(SUM(n) AS INTEGER) AS drug_exposure_count,
+           CAST(date_diff('day', MIN(s), MAX(e)) - SUM(date_diff('day', s, e)) AS INTEGER) AS gap_days
+    FROM era_grp
+    GROUP BY person_id, drug_concept_id, era_id
+"
+
 #' Synthesize Drug Eras
+#'
+#' `by = "ingredient"` (default since 0.50.0) follows the OHDSI drug-era conventions: eras per RxNorm / RxNorm Extension
+#' ingredient through `concept_ancestor`, a missing end date taken from `days_supply` (else start + 1 day), overlapping
+#' exposures merged, the 30-day persistence window, and `gap_days` filled. Exposures whose concept has no ingredient
+#' ancestor get no era, and the number is printed. `by = "legacy"` is the pre-0.50.0 rule: eras per `drug_concept_id`,
+#' a missing end date = start date, `gap_days` NULL.
 #' @param con Active DuckDB connection
+#' @param by `"ingredient"` (default) or `"legacy"`.
 #' @export
-build_drug_era <- function(con) {
+build_drug_era <- function(con, by = c("ingredient", "legacy")) {
+  by <- match.arg(by)
   DBI::dbExecute(con, "DELETE FROM drug_era;")
-  run_insert(con, "DRUG_ERA (synthesized)", "
+  if (identical(by, "ingredient")) {
+    n <- run_insert(con, "DRUG_ERA (by ingredient)", .DRUG_ERA_INGREDIENT_SQL)
+    no_ing <- DBI::dbGetQuery(con, "
+      SELECT COUNT(*) AS n FROM drug_exposure de
+      WHERE de.drug_concept_id != 0 AND de.drug_exposure_start_date IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM concept_ancestor ca JOIN concept c ON c.concept_id = ca.ancestor_concept_id
+          WHERE ca.descendant_concept_id = de.drug_concept_id
+            AND c.vocabulary_id IN ('RxNorm', 'RxNorm Extension') AND c.concept_class_id = 'Ingredient')")$n
+    if (no_ing > 0) {
+      cat(sprintf(paste0("  -> DRUG_ERA: %d mapped drug exposure(s) have no RxNorm ingredient in concept_ancestor and get ",
+                         "no era (attach the vocabulary, or build_drug_era(con, by = 'legacy') for eras per drug concept)\n"),
+                  as.integer(no_ing)))
+    }
+    return(invisible(n))
+  }
+  run_insert(con, "DRUG_ERA (legacy, by drug concept)", "
     INSERT INTO drug_era (
         drug_era_id,
         person_id,

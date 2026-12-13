@@ -256,6 +256,22 @@ def _audit_source_dates(con, source_name: str, cdm_table: str, view_name: str, i
     }
 
 
+def _audit_missing_discharge(con) -> dict:
+    """Encounters loaded with no parseable DISCHARGE_DATE. ``visit_end_date`` is required, so it is set to the admit date
+    and the stay reads as 0 days long; counted here (inpatient = IP/EI) and printed, so it is never silent. A cohort with
+    ``min_los_days >= 1`` (the readmission default) leaves these stays out."""
+    row = fetchone(con.execute("""
+        SELECT COUNT(*) FILTER (WHERE UPPER(src.ENC_TYPE) IN ('IP', 'EI')), COUNT(*) FILTER (WHERE UPPER(src.ENC_TYPE) NOT IN ('IP', 'EI') OR src.ENC_TYPE IS NULL)
+        FROM (SELECT d.* FROM _temp_encounter d WHERE ENCOUNTERID IS NOT NULL
+              QUALIFY ROW_NUMBER() OVER (PARTITION BY ENCOUNTERID ORDER BY CAST(d AS VARCHAR)) = 1) src
+        WHERE parse_omop_date(src.ADMIT_DATE) IS NOT NULL AND parse_omop_date(src.DISCHARGE_DATE) IS NULL"""))
+    out = {"inpatient": int(row[0] or 0), "other": int(row[1] or 0)}
+    if out["inpatient"]:
+        print(f"  -> [ENCOUNTER] {out['inpatient']} inpatient (IP/EI) stay(s) have no discharge date: visit_end_date = admit "
+              "date (a 0-day stay); a cohort with min_los_days >= 1 leaves them out")
+    return out
+
+
 def _read_cdm_sql(name):
     path = _resource_path("extdata", "5.4", "duckdb", f"OMOPCDM_duckdb_5.4_{name}.sql")
     with open(path, encoding="utf-8") as f:
@@ -1881,6 +1897,7 @@ def load_visit_occurrence(con, source_dir, site_id=None, disambiguate_patids=Fal
         QUALIFY ROW_NUMBER() OVER (PARTITION BY src.ENCOUNTERID ORDER BY CAST(src AS VARCHAR)) = 1;
     """)
     audit = _audit_source_dates(con, "ENCOUNTER", "visit_occurrence", "_temp_encounter", "ENCOUNTERID", "parse_omop_date(src.ADMIT_DATE)")
+    audit["end_date_from_admit"] = _audit_missing_discharge(con)
     con.execute("DROP VIEW IF EXISTS _temp_encounter;")
 
     try:
@@ -2114,6 +2131,28 @@ LAB_OPERATOR_SQL = """CASE regexp_extract(COALESCE(NULLIF(trim(src.RESULT_NUM), 
                 WHEN '=>' THEN 4171755 WHEN '=' THEN 4172703 ELSE 0 END"""
 
 
+#: RESULT_UNIT -> UCUM unit concept (0.50.0): exact UCUM code first, then the code compared without case (PCORnet extracts
+#: often write MG/DL for mg/dL). Units the vocabulary does not hold stay 0; unit_source_value keeps the text either way.
+LAB_UNIT_JOIN_SQL = """LEFT JOIN (
+            SELECT k, MIN(concept_id) AS concept_id FROM (
+                SELECT concept_code AS k, concept_id FROM concept WHERE vocabulary_id = 'UCUM' AND invalid_reason IS NULL
+            ) GROUP BY k
+        ) uc_exact ON uc_exact.k = trim(src.RESULT_UNIT)
+        LEFT JOIN (
+            SELECT lower(concept_code) AS k, MIN(concept_id) AS concept_id FROM concept
+            WHERE vocabulary_id = 'UCUM' AND invalid_reason IS NULL GROUP BY 1
+        ) uc_ci ON uc_ci.k = lower(trim(src.RESULT_UNIT))"""
+
+#: RESULT_QUAL -> standard Meas Value concept by name (POSITIVE -> "Positive", NOT DETECTED -> "Not detected"), from the
+#: vocabulary, SNOMED first (0.50.0). PCORnet's NI / UN / OT and values with no such concept stay 0.
+LAB_QUAL_JOIN_SQL = """LEFT JOIN (
+            SELECT lower(concept_name) AS k, concept_id FROM concept
+            WHERE domain_id = 'Meas Value' AND standard_concept = 'S' AND invalid_reason IS NULL
+            QUALIFY ROW_NUMBER() OVER (PARTITION BY lower(concept_name)
+                                       ORDER BY CASE WHEN vocabulary_id = 'SNOMED' THEN 0 ELSE 1 END, concept_id) = 1
+        ) qv ON qv.k = lower(trim(src.RESULT_QUAL)) AND upper(trim(src.RESULT_QUAL)) NOT IN ('NI', 'UN', 'OT')"""
+
+
 def load_measurement(con, source_dir, site_id=None, disambiguate_patids=False):
     path = find_source_file(source_dir, "lab_result_cm")
     if path is None:
@@ -2127,7 +2166,7 @@ def load_measurement(con, source_dir, site_id=None, disambiguate_patids=False):
         [
             "LAB_RESULT_CM_ID", "PATID", "LAB_LOINC", "RESULT_DATE", "RESULT_TIME",
             "RESULT_NUM", "RESULT_UNIT", "PROVIDERID", "ENCOUNTERID", "RAW_LAB_NAME", "RAW_LAB_CODE",
-            "SPECIMEN_DATE", "SPECIMEN_TIME", "LAB_ORDER_DATE", "RAW_RESULT"
+            "SPECIMEN_DATE", "SPECIMEN_TIME", "LAB_ORDER_DATE", "RAW_RESULT", "RESULT_QUAL"
         ],
     )
 
@@ -2153,8 +2192,8 @@ def load_measurement(con, source_dir, site_id=None, disambiguate_patids=False):
             {TYPE_CONCEPT_EHR_MEASUREMENT} AS measurement_type_concept_id,
             {LAB_OPERATOR_SQL} AS operator_concept_id,
             {LAB_VALUE_SQL} AS value_as_number,
-            0 AS value_as_concept_id,
-            0 AS unit_concept_id,
+            COALESCE(qv.concept_id, 0) AS value_as_concept_id,
+            COALESCE(uc_exact.concept_id, uc_ci.concept_id, 0) AS unit_concept_id,
             NULL AS range_low,
             NULL AS range_high,
             COALESCE(pr.provider_id, pcornet_id(src.PROVIDERID)) AS provider_id,
@@ -2163,8 +2202,8 @@ def load_measurement(con, source_dir, site_id=None, disambiguate_patids=False):
             COALESCE(src.LAB_LOINC, src.RAW_LAB_NAME, src.RAW_LAB_CODE) AS measurement_source_value,
             COALESCE(c.concept_id, 0) AS measurement_source_concept_id,
             src.RESULT_UNIT AS unit_source_value,
-            0 AS unit_source_concept_id,
-            COALESCE(src.RESULT_NUM, src.RAW_RESULT) AS value_source_value,
+            COALESCE(uc_exact.concept_id, uc_ci.concept_id, 0) AS unit_source_concept_id,
+            COALESCE(src.RESULT_NUM, src.RAW_RESULT, src.RESULT_QUAL) AS value_source_value,
             NULL AS measurement_event_id,
             0 AS meas_event_field_concept_id
         FROM _temp_lab_result src
@@ -2193,6 +2232,8 @@ def load_measurement(con, source_dir, site_id=None, disambiguate_patids=False):
             GROUP BY source_code
         ) stcm
           ON stcm.source_code = src.LAB_LOINC
+        {LAB_UNIT_JOIN_SQL}
+        {LAB_QUAL_JOIN_SQL}
         WHERE src.LAB_RESULT_CM_ID IS NOT NULL
           AND COALESCE(parse_omop_date(src.RESULT_DATE), parse_omop_date(src.SPECIMEN_DATE),
                        parse_omop_date(src.LAB_ORDER_DATE)) IS NOT NULL
@@ -2828,8 +2869,19 @@ def load_enrollment_spans(con, source_dir, site_id=None, disambiguate_patids=Fal
     return int(n)
 
 
+# Event domains whose dates set the event-span observation period. "all" (0.50.0) adds observation, device_exposure and
+# death to the "legacy" five (visits, conditions, procedures, drugs, measurements), so a period covers a person's death
+# and their observation-domain records, as the OHDSI conventions expect.
+_OBS_PERIOD_EXTRA_EVENTS = (
+    ("observation", "SELECT person_id, observation_date AS event_date FROM observation WHERE observation_date IS NOT NULL"),
+    ("device_exposure", "SELECT person_id, device_exposure_start_date AS event_date FROM device_exposure WHERE device_exposure_start_date IS NOT NULL"),
+    ("device_exposure", "SELECT person_id, COALESCE(device_exposure_end_date, device_exposure_start_date) AS event_date FROM device_exposure WHERE device_exposure_start_date IS NOT NULL"),
+    ("death", "SELECT person_id, death_date AS event_date FROM death WHERE death_date IS NOT NULL"),
+)
+
+
 def build_observation_period(con, min_date="1900-01-02", max_date="auto", use_enrollment=False,
-                             enrollment_type_concept_id=0):
+                             enrollment_type_concept_id=0, event_domains="all"):
     """Synthesizes patient observation envelopes across all clinical event tables (FR-C10).
 
     The period is the span from a person's first to last *plausible* event, not a real enrolment window. Events
@@ -2842,7 +2894,13 @@ def build_observation_period(con, min_date="1900-01-02", max_date="auto", use_en
     ``use_enrollment=True`` (needs ``_enrollment_spans`` from :func:`load_enrollment_spans`) writes each person's real
     enrolment spans with ``period_type_concept_id = enrollment_type_concept_id`` (default 0: set your site's concept)
     and keeps the event-span rule only for people with no enrolment record.
+
+    ``event_domains="all"`` (default since 0.50.0) takes event dates from visits, conditions, procedures, drugs,
+    measurements, observations, devices and death, so a period never ends before a recorded death. ``"legacy"`` uses
+    only the first five, as before 0.50.0 (the shallow-models paper's site databases were built that way).
     """
+    if event_domains not in ("all", "legacy"):
+        raise ValueError('event_domains must be "all" or "legacy".')
     lo = _iso_date(min_date, "min_date")
     cutoff = resolve_max_date(con, max_date, min_date)
     hi = f"DATE '{cutoff}'" if cutoff is not None else "CURRENT_DATE"
@@ -2855,6 +2913,10 @@ def build_observation_period(con, min_date="1900-01-02", max_date="auto", use_en
             SELECT ROW_NUMBER() OVER (ORDER BY person_id, start_date), person_id, start_date, end_date, {enr_type}
             FROM _enrollment_spans;
         """)
+    extra_events = ""
+    if event_domains == "all":
+        have = {r[0].lower() for r in con.execute("SELECT table_name FROM information_schema.tables").fetchall()}
+        extra_events = "".join(f"\n            UNION ALL\n            {sql}" for t, sql in _OBS_PERIOD_EXTRA_EVENTS if t in have)
     run_insert(con, "OBSERVATION_PERIOD (synthesized)", f"""
         INSERT INTO observation_period (
             observation_period_id,
@@ -2878,7 +2940,7 @@ def build_observation_period(con, min_date="1900-01-02", max_date="auto", use_en
             UNION ALL
             SELECT person_id, COALESCE(drug_exposure_end_date, drug_exposure_start_date) AS event_date FROM drug_exposure WHERE drug_exposure_start_date IS NOT NULL
             UNION ALL
-            SELECT person_id, measurement_date AS event_date FROM measurement WHERE measurement_date IS NOT NULL
+            SELECT person_id, measurement_date AS event_date FROM measurement WHERE measurement_date IS NOT NULL{extra_events}
         ),
         envelopes AS (
             SELECT
@@ -2910,10 +2972,74 @@ def build_observation_period(con, min_date="1900-01-02", max_date="auto", use_en
                 "cap period ends at the real data cutoff.", UserWarning, stacklevel=2)
 
 
-def build_drug_era(con):
-    """Collapses drug exposures into continuous eras using standard OHDSI 30-day gap window."""
+# OHDSI drug era (CDM v5.4 conventions): exposures roll up to their RxNorm / RxNorm Extension ingredient through
+# concept_ancestor; a missing end date is start + days_supply, else start + 1 day; overlapping exposures merge into
+# sub-exposures, sub-exposures less than 30 days apart into eras; gap_days = era length minus days exposed.
+DRUG_ERA_INGREDIENT_SQL = """
+    INSERT INTO drug_era (drug_era_id, person_id, drug_concept_id, drug_era_start_date, drug_era_end_date,
+                          drug_exposure_count, gap_days)
+    WITH src AS (
+        SELECT de.person_id, ca.ancestor_concept_id AS drug_concept_id, de.drug_exposure_start_date AS s,
+               COALESCE(de.drug_exposure_end_date,
+                        CASE WHEN de.days_supply > 0 THEN de.drug_exposure_start_date + CAST(de.days_supply AS INTEGER) END,
+                        de.drug_exposure_start_date + 1) AS e
+        FROM drug_exposure de
+        JOIN concept_ancestor ca ON ca.descendant_concept_id = de.drug_concept_id
+        JOIN concept c ON c.concept_id = ca.ancestor_concept_id
+         AND c.vocabulary_id IN ('RxNorm', 'RxNorm Extension') AND c.concept_class_id = 'Ingredient'
+        WHERE de.drug_concept_id != 0 AND de.drug_exposure_start_date IS NOT NULL
+    ),
+    clean AS (SELECT person_id, drug_concept_id, s, GREATEST(e, s) AS e FROM src),
+    sub_mark AS (
+        SELECT *, CASE WHEN s <= MAX(e) OVER (PARTITION BY person_id, drug_concept_id ORDER BY s, e
+                                              ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) THEN 0 ELSE 1 END AS new_sub
+        FROM clean
+    ),
+    sub_grp AS (SELECT *, SUM(new_sub) OVER (PARTITION BY person_id, drug_concept_id ORDER BY s, e
+                                            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS sub_id FROM sub_mark),
+    subs AS (SELECT person_id, drug_concept_id, MIN(s) AS s, MAX(e) AS e, COUNT(*) AS n
+             FROM sub_grp GROUP BY person_id, drug_concept_id, sub_id),
+    era_mark AS (
+        SELECT *, CASE WHEN s <= MAX(e) OVER (PARTITION BY person_id, drug_concept_id ORDER BY s, e
+                                              ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) + INTERVAL 30 DAY
+                       THEN 0 ELSE 1 END AS new_era
+        FROM subs
+    ),
+    era_grp AS (SELECT *, SUM(new_era) OVER (PARTITION BY person_id, drug_concept_id ORDER BY s, e
+                                            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS era_id FROM era_mark)
+    SELECT ROW_NUMBER() OVER (ORDER BY person_id, drug_concept_id, MIN(s)) AS drug_era_id, person_id, drug_concept_id,
+           MIN(s) AS drug_era_start_date, MAX(e) AS drug_era_end_date, CAST(SUM(n) AS INTEGER) AS drug_exposure_count,
+           CAST(date_diff('day', MIN(s), MAX(e)) - SUM(date_diff('day', s, e)) AS INTEGER) AS gap_days
+    FROM era_grp
+    GROUP BY person_id, drug_concept_id, era_id
+"""
+
+
+def build_drug_era(con, by="ingredient"):
+    """Collapses drug exposures into eras with the OHDSI 30-day persistence window.
+
+    ``by="ingredient"`` (default since 0.50.0) follows the OHDSI drug-era conventions (see ``DRUG_ERA_INGREDIENT_SQL``):
+    eras per RxNorm ingredient through ``concept_ancestor``, a missing end date taken from ``days_supply`` (else start +
+    1 day), and ``gap_days`` filled. Exposures whose concept has no ingredient ancestor get no era, and the number is
+    printed. ``by="legacy"`` is the pre-0.50.0 rule: eras per ``drug_concept_id``, a missing end date = start date,
+    ``gap_days`` NULL.
+    """
+    if by not in ("ingredient", "legacy"):
+        raise ValueError('by must be "ingredient" or "legacy".')
     con.execute("DELETE FROM drug_era;")
-    run_insert(con, "DRUG_ERA (synthesized)", """
+    if by == "ingredient":
+        n = run_insert(con, "DRUG_ERA (by ingredient)", DRUG_ERA_INGREDIENT_SQL)
+        no_ing = fetchone(con.execute("""
+            SELECT COUNT(*) FROM drug_exposure de
+            WHERE de.drug_concept_id != 0 AND de.drug_exposure_start_date IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM concept_ancestor ca JOIN concept c ON c.concept_id = ca.ancestor_concept_id
+                WHERE ca.descendant_concept_id = de.drug_concept_id
+                  AND c.vocabulary_id IN ('RxNorm', 'RxNorm Extension') AND c.concept_class_id = 'Ingredient')"""))[0]
+        if no_ing:
+            print(f"  -> DRUG_ERA: {no_ing} mapped drug exposure(s) have no RxNorm ingredient in concept_ancestor and get "
+                  "no era (attach the vocabulary, or build_drug_era(con, by='legacy') for eras per drug concept)")
+        return n
+    run_insert(con, "DRUG_ERA (legacy, by drug concept)", """
         INSERT INTO drug_era (
             drug_era_id,
             person_id,

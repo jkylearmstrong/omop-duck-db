@@ -284,3 +284,154 @@ def test_known_limitations_says_windows_runs_in_ci():
     assert "Windows and macOS are checked by hand" not in text
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "windows-latest" in ci
+
+
+# --- F23: missing discharge dates are counted, not silent ------------------------------------------------------------
+
+def test_missing_discharge_dates_are_counted_and_printed(tmp_path, capsys):
+    import shutil
+
+    from omop_etl import build_schema
+
+    src = tmp_path / "src"
+    shutil.copytree(SAMPLE_DIR, src)
+    enc = (src / "encounter.csv").read_text().splitlines()
+    header = enc[0].split(",")
+    i_type, i_dis = header.index("ENC_TYPE"), header.index("DISCHARGE_DATE")
+    rows = [r.split(",") for r in enc[1:]]
+    ip = next(r for r in rows if r[i_type] in ("IP", "EI"))
+    ip[i_dis] = ""
+    (src / "encounter.csv").write_text("\n".join([enc[0]] + [",".join(r) for r in rows]) + "\n")
+    db = tmp_path / "cdm.duckdb"
+    c = duckdb.connect(str(db)); build_schema(c); c.close()
+    captured = []
+    etl_pcornet(str(src), str(db), key_check="ignore", date_audit_callback=captured.extend)
+    enc_audit = next(r for r in captured if r["source"] == "ENCOUNTER")
+    assert enc_audit["end_date_from_admit"]["inpatient"] == 1
+    assert "1 inpatient (IP/EI) stay(s) have no discharge date" in capsys.readouterr().out
+
+
+# --- F12: lab units and qualitative results map to concepts from the vocabulary --------------------------------------
+
+def _lab_db(tmp_path):
+    import shutil
+
+    from omop_etl import build_schema
+
+    src = tmp_path / "src"
+    shutil.copytree(SAMPLE_DIR, src)
+    (src / "lab_result_cm.csv").write_text(
+        "LAB_RESULT_CM_ID,PATID,ENCOUNTERID,LAB_LOINC,RESULT_DATE,RESULT_NUM,RESULT_UNIT,RESULT_QUAL,RAW_LAB_NAME,PROVIDERID\n"
+        "L1,FAKE-P001,FAKE-E001,4548-4,2024-01-05,7.2,%,,HbA1c,FAKE-PR001\n"
+        "L2,FAKE-P002,FAKE-E002,1751-7,2024-02-10,3.9,G/DL,,Albumin,FAKE-PR002\n"
+        "L3,FAKE-P002,FAKE-E002,94500-6,2024-02-10,,,POSITIVE,SARS-CoV-2,FAKE-PR002\n"
+        "L4,FAKE-P002,FAKE-E002,94500-6,2024-02-11,,,NI,SARS-CoV-2,FAKE-PR002\n"
+        "L5,FAKE-P002,FAKE-E002,1751-7,2024-02-12,4.0,furlongs,,Albumin,FAKE-PR002\n")
+    db = tmp_path / "cdm.duckdb"
+    c = duckdb.connect(str(db))
+    build_schema(c)
+    c.execute("""INSERT INTO concept VALUES
+        (8554, 'percent', 'Unit', 'UCUM', 'Unit', 'S', '%', DATE '1970-01-01', DATE '2099-12-31', NULL),
+        (8713, 'gram per deciliter', 'Unit', 'UCUM', 'Unit', 'S', 'g/dL', DATE '1970-01-01', DATE '2099-12-31', NULL),
+        (45884084, 'Positive', 'Meas Value', 'LOINC', 'Answer', 'S', 'LA6576-8', DATE '1970-01-01', DATE '2099-12-31', NULL),
+        (9191, 'Positive', 'Meas Value', 'SNOMED', 'Qualifier Value', 'S', '10828004', DATE '1970-01-01', DATE '2099-12-31', NULL)""")
+    c.close()
+    etl_pcornet(str(src), str(db), key_check="ignore")
+    return dict((r[0], r[1:]) for r in _rows(db, "SELECT measurement_source_value || '@' || CAST(measurement_date AS VARCHAR), "
+                                                    "unit_concept_id, value_as_concept_id, unit_source_value, value_source_value "
+                                                    "FROM measurement"))
+
+
+def test_lab_units_and_qualitative_results_get_concepts(tmp_path):
+    m = _lab_db(tmp_path)
+    assert m["4548-4@2024-01-05"][:2] == (8554, 0)          # exact UCUM code
+    assert m["1751-7@2024-02-10"][:2] == (8713, 0)          # G/DL read as g/dL (case-insensitive fallback)
+    assert m["94500-6@2024-02-10"][:2] == (0, 9191)         # POSITIVE -> SNOMED "Positive" before the LOINC answer
+    assert m["94500-6@2024-02-10"][3] == "POSITIVE"         # the source text is kept
+    assert m["94500-6@2024-02-11"][:2] == (0, 0)            # PCORnet NI (no information) is not a value
+    assert m["1751-7@2024-02-12"][:3] == (0, 0, "furlongs")  # an unknown unit stays 0, text kept
+
+
+# --- F6: drug eras per ingredient with gap_days; observation periods cover observations, devices and death ----------
+
+def _era_db():
+    from omop_etl import build_schema
+
+    c = duckdb.connect()
+    build_schema(c)
+    c.execute("""INSERT INTO concept VALUES
+        (1112807, 'aspirin', 'Drug', 'RxNorm', 'Ingredient', 'S', '1191', DATE '1970-01-01', DATE '2099-12-31', NULL),
+        (19059056, 'aspirin 81 MG Oral Tablet', 'Drug', 'RxNorm', 'Clinical Drug', 'S', '243670', DATE '1970-01-01', DATE '2099-12-31', NULL),
+        (19073183, 'aspirin 325 MG Oral Tablet', 'Drug', 'RxNorm', 'Clinical Drug', 'S', '198466', DATE '1970-01-01', DATE '2099-12-31', NULL),
+        (99999001, 'no ingredient drug', 'Drug', 'RxNorm', 'Clinical Drug', 'S', 'x', DATE '1970-01-01', DATE '2099-12-31', NULL)""")
+    c.execute("""INSERT INTO concept_ancestor VALUES (1112807, 1112807, 0, 0), (1112807, 19059056, 1, 1),
+                 (1112807, 19073183, 1, 1)""")
+    # Two products of one ingredient: 1/1-1/10 and 1/5-1/20 overlap (one sub-exposure, 19 days); 2/1 + 30 days supply
+    # starts 12 days after 1/20, inside the 30-day window -> one era 1/1..3/3 with gap 12. A 7/1 exposure starts a new era.
+    c.execute("""INSERT INTO drug_exposure (drug_exposure_id, person_id, drug_concept_id, drug_exposure_start_date,
+                                            drug_exposure_end_date, days_supply, drug_type_concept_id) VALUES
+        (1, 1, 19059056, DATE '2020-01-01', DATE '2020-01-10', NULL, 32817),
+        (2, 1, 19073183, DATE '2020-01-05', DATE '2020-01-20', NULL, 32817),
+        (3, 1, 19059056, DATE '2020-02-01', DATE '2020-03-02', 30, 32817),
+        (4, 1, 19059056, DATE '2020-07-01', DATE '2020-07-01', 30, 32817),
+        (5, 1, 99999001, DATE '2020-01-01', DATE '2020-01-02', NULL, 32817)""")
+    return c
+
+
+def test_drug_era_rolls_up_to_the_ingredient_with_gap_days(capsys):
+    from omop_etl import build_drug_era
+
+    c = _era_db()
+    build_drug_era(c)
+    eras = c.execute("SELECT drug_concept_id, drug_era_start_date::VARCHAR, drug_era_end_date::VARCHAR, "
+                     "drug_exposure_count, gap_days FROM drug_era ORDER BY drug_era_start_date").fetchall()
+    assert eras == [(1112807, "2020-01-01", "2020-03-02", 3, 12), (1112807, "2020-07-01", "2020-07-01", 1, 0)]
+    assert "1 mapped drug exposure(s) have no RxNorm ingredient" in capsys.readouterr().out
+
+
+def test_drug_era_legacy_keeps_eras_per_drug_concept():
+    from omop_etl import build_drug_era
+
+    c = _era_db()
+    build_drug_era(c, by="legacy")
+    ids = {r[0] for r in c.execute("SELECT DISTINCT drug_concept_id FROM drug_era").fetchall()}
+    assert ids == {19059056, 19073183, 99999001}
+    assert c.execute("SELECT COUNT(*) FROM drug_era WHERE gap_days IS NOT NULL").fetchone()[0] == 0
+    with pytest.raises(ValueError, match="ingredient"):
+        build_drug_era(c, by="drug")
+
+
+def test_observation_period_reaches_death_and_devices_unless_legacy():
+    from omop_etl import build_observation_period, build_schema
+
+    c = duckdb.connect()
+    build_schema(c)
+    c.execute("""INSERT INTO visit_occurrence (visit_occurrence_id, person_id, visit_concept_id, visit_start_date,
+                 visit_end_date, visit_type_concept_id) VALUES (1, 1, 9201, DATE '2020-01-01', DATE '2020-01-03', 32817),
+                 (2, 2, 9201, DATE '2020-01-01', DATE '2020-01-03', 32817)""")
+    c.execute("INSERT INTO death (person_id, death_date, death_type_concept_id) VALUES (1, DATE '2020-06-01', 32817)")
+    c.execute("""INSERT INTO device_exposure (device_exposure_id, person_id, device_concept_id,
+                 device_exposure_start_date, device_type_concept_id) VALUES (1, 2, 0, DATE '2019-12-01', 32817)""")
+    c.execute("""INSERT INTO observation (observation_id, person_id, observation_concept_id, observation_date,
+                 observation_type_concept_id) VALUES (1, 2, 0, DATE '2020-04-01', 32817)""")
+    build_observation_period(c, max_date="2021-01-01")
+    spans = dict((r[0], r[1:]) for r in c.execute(
+        "SELECT person_id, observation_period_start_date::VARCHAR, observation_period_end_date::VARCHAR "
+        "FROM observation_period").fetchall())
+    assert spans == {1: ("2020-01-01", "2020-06-01"), 2: ("2019-12-01", "2020-04-01")}
+    build_observation_period(c, max_date="2021-01-01", event_domains="legacy")
+    spans = dict((r[0], r[1:]) for r in c.execute(
+        "SELECT person_id, observation_period_start_date::VARCHAR, observation_period_end_date::VARCHAR "
+        "FROM observation_period").fetchall())
+    assert spans == {1: ("2020-01-01", "2020-01-03"), 2: ("2020-01-01", "2020-01-03")}
+    with pytest.raises(ValueError, match="event_domains"):
+        build_observation_period(c, event_domains="some")
+
+
+# --- F22: "inpatient" covers Emergency Room and Inpatient Visit (262) ----------------------------------------------
+
+def test_inpatient_visit_type_includes_262_and_inpatient_only_keeps_9201():
+    from omop_etl.cohort import _VISIT_TYPE_CONCEPTS
+
+    assert set(_VISIT_TYPE_CONCEPTS["inpatient"]) == {262, 9201}
+    assert _VISIT_TYPE_CONCEPTS["inpatient_only"] == (9201,)
