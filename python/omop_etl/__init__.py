@@ -316,6 +316,7 @@ from omop_etl.propensity import (
     generate_propensity_weights,
     consortium_propensity_score,
     match_nearest_neighbor,
+    weight_diagnostics,
     plot_love_plot,
 )
 from omop_etl.survival import (
@@ -596,6 +597,7 @@ __all__ = [
     "generate_propensity_weights",
     "consortium_propensity_score",
     "match_nearest_neighbor",
+    "weight_diagnostics",
     "plot_love_plot",
     "PropensityResult",
     # Survival & Competing Risks CIF

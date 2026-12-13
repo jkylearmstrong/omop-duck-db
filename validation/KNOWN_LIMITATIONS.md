@@ -6,18 +6,29 @@ removes a limitation.
 
 ## Statistical methods
 
-- **CIF confidence intervals are approximate.** With competing events, `estimate_cif()` uses `CIF^2 * sum(d1 / (n (n - d1)))` with
-  a plain (Wald) interval. This is not the Aalen or delta-method variance of the Aalen-Johansen estimator, and its coverage has not
-  been checked. Point estimates match `survival::survfit`. *Close by:* Milestone 2 (M2c).
-- **`fine_gray_estimator()` is not a full Fine-Gray regression.** It takes one score step from beta = 0 with competing-event
-  subjects kept in the risk set and no inverse-probability-of-censoring weights. It is not compared with `cmprsk::crr`. Use it as
-  a screening statistic, not as a published subdistribution hazard ratio. *Close by:* M2c (compare or rename).
+- **CIF intervals are pointwise.** `estimate_cif()` gives Aalen-Johansen standard errors (infinitesimal jackknife, equal to
+  `survfit`) and log-scale pointwise intervals; there are no simultaneous bands. Simulated coverage is 95-96% at n = 200
+  (`validation/results/survival_simulation.md`); small samples and sparse events are not simulated yet.
+- **`fine_gray_estimator()` takes one binary or numeric covariate.** It equals `cmprsk::crr` for that case (sandwich SE with the
+  censoring term); there is no multivariable Fine-Gray model, no time-varying covariates, and censoring weights assume censoring
+  does not depend on covariates (as `crr` without `cengroup`).
 - **Same-time events.** Events of both types and censorings at the same time share one risk set; censored subjects are at risk at
   their censoring time, as in `survfit`. No ordering within a day is applied.
 - **Median survival** is the first time with S(t) ≤ 0.5; it is not interpolated, and no interval is given.
 - **Federated survival** (`consortium_survival_meta_analysis`) gives 95% intervals only (no `alpha`) and has no reference test.
-- **Propensity scores and matching** have no independent-package comparison, overlap or extreme-weight tests yet (M2a, M2b).
-- **Calibration and decision curves** have no reference tests yet (M2d).
+- **Propensity model is a main-effects logistic regression.** It equals `WeightIt::weightit(method = "glm")`; there are no
+  splines, interactions, or other estimators (GBM, CBPS, entropy balancing). Missing covariates are set to the median (with a
+  warning); there is no multiple imputation or missingness indicator. Separation is warned about, not handled.
+- **Post-weighting SMD uses the pre-weighting pooled SD** and weighted means only (no weighted variance); `cobalt` reports the same
+  default. Balance tables are not compared with `cobalt` yet.
+- **Matching is greedy nearest neighbour only** (as `MatchIt` `method = "nearest"`, distance logit PS). No optimal, full or
+  genetic matching, no exact matching on covariates, no Mahalanobis distance. Dropping unmatched treated units changes the estimand
+  to the ATT of the matched treated; the count is reported (`n_treated_unmatched`) but no warning is given.
+- **Bootstrap units.** `study_report.bootstrap_ci` is a 95% percentile bootstrap over rows, or over patients when `groups` is given
+  (cluster bootstrap by weights). Resamples with one outcome class are skipped without notice, and a metric with no valid resample
+  shows `(0, 0)`. `model_ablation` paired bootstrap resamples rows (stays), not patients, so repeated stays of one patient are
+  treated as independent. `fine_gray_estimator` and the survival intervals are analytic, not bootstrap.
+- **Decision curves** give net benefit and the treat-all / treat-none curves; no interval and no interpolation between thresholds.
 - **Pooled AUPRC** across sites is an n-weighted mean of site values, not the AUPRC of the pooled data.
 
 ## Cohorts and phenotypes
