@@ -49,3 +49,18 @@ python scripts/validation/refactor_equivalence/compare_snapshots.py before.pkl a
 ```
 
 Result for the 2026-12-13 split: 20 scenarios identical (two snapshots of unchanged code are identical too).
+
+## run_dqd
+
+Cases: four databases (the study-cohort fixture; `dqd_violations.sql`, a small CDM that fails every check run_dqd makes
+except NOT NULL, which the schema's own constraints prevent; an empty CDM schema; a database with no tables) times 12
+option sets (all levels, each level alone, a lower-case level, an unknown level, two date ranges, a failure threshold, an
+observation-period floor, a CDM version, and writing `output_json`). The snapshot keeps the result as JSON text, so the
+order of checks and of their keys is compared too; the execution timestamp is masked.
+
+```sh
+python scripts/validation/refactor_equivalence/snapshot_run_dqd.py <repo> before.pkl scripts/validation/refactor_equivalence/dqd_violations.sql
+Rscript scripts/validation/refactor_equivalence/snapshot_run_dqd.R <repo> before.rds scripts/validation/refactor_equivalence/dqd_violations.sql
+```
+
+Result for the 2026-12-13 split: Python 48 cases identical, R 48 cases identical (both find the same 404 failed checks).

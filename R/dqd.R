@@ -4,428 +4,420 @@
                             "drug_exposure", "measurement", "observation", "device_exposure", "death",
                             "observation_period", "condition_era", "drug_era")
 
-#' Run Native DuckDB DataQualityDashboard (DQD) Engine
-#'
-#' Executes vectorized pure-SQL OHDSI DQD checks (conformance, completeness, plausibility,
-#' and temporal logic) directly in DuckDB and optionally writes standard OHDSI DQD JSON.
-#'
-#' @param con Active DuckDB DBI connection.
-#' @param output_json Optional file path to write standard OHDSI DQD JSON.
-#' @param check_levels Character vector of check categories: `"TABLE"`, `"FIELD"`, `"CONCEPT"`, `"TEMPORAL"`.
-#' @param cdm_version Character CDM version (default `"5.4"`).
-#' @param observation_period_min Earliest plausible observation period start for `plausibleObservationPeriod` (default `"1900-01-02"`).
-#' @param plausible_date_range `c(lower, upper)` for the FIELD-level `plausibleDateRange` check on every `*_date` column of the
-#'   clinical tables; `upper = NA` means the extraction date. Default `c("1950-01-01", NA)`, so a 1913 visit is flagged.
-#'   Sites with a far-future sentinel (e.g. 2099-12-31) should pass an explicit upper bound.
-#' @param date_fail_threshold_pct The check fails when the violating share exceeds this percentage (default 0).
-#' @return A list with `Metadata`, `Overview`, and `CheckResults`.
-#' @export
-run_dqd <- function(con,
-                    output_json = NULL,
-                    check_levels = c("TABLE", "FIELD", "CONCEPT", "TEMPORAL"),
-                    cdm_version = "5.4",
-                    plausible_date_range = c("1950-01-01", NA),
-                    date_fail_threshold_pct = 0,
-                    observation_period_min = "1900-01-02") {
-  check_levels <- toupper(check_levels)
-  results <- list()
-
+# Table existence and row counts for run_dqd()'s checks (the same queries the checks always ran).
+.dqd_probe <- function(con) {
   has_table <- function(tbl) {
     cnt <- DBI::dbGetQuery(con, sprintf("SELECT COUNT(*) AS n FROM information_schema.tables WHERE lower(table_name) = '%s'", tolower(tbl)))$n[1]
     cnt > 0
   }
-
-  get_row_count <- function(tbl) {
+  row_count <- function(tbl) {
     if (!has_table(tbl)) return(0L)
     DBI::dbGetQuery(con, sprintf("SELECT COUNT(*) AS n FROM %s", tbl))$n[1]
   }
+  list(has_table = has_table, row_count = row_count)
+}
 
-  tables <- c(
-    "person", "observation_period", "visit_occurrence", "condition_occurrence",
-    "procedure_occurrence", "drug_exposure", "measurement", "death", "care_site",
-    "provider", "location", "cdm_source", "concept"
-  )
+# ---- run_dqd()'s checks, one function per group (review F7: run_dqd() was one 430-line block). Each takes the result list,
+# appends its rows in the order the single function did and returns it; mirrors the Python helpers of the same names.
 
-  # 1. TABLE CHECKS
-  if ("TABLE" %in% check_levels) {
-    for (tbl in tables) {
-      exists <- has_table(tbl)
-      row_cnt <- if (exists) get_row_count(tbl) else 0L
-      is_required <- tbl %in% c("person", "observation_period", "visit_occurrence", "cdm_source")
-      failed <- if (is_required) !exists else FALSE
+.DQD_CORE_TABLES <- c(
+  "person", "observation_period", "visit_occurrence", "condition_occurrence",
+  "procedure_occurrence", "drug_exposure", "measurement", "death", "care_site",
+  "provider", "location", "cdm_source", "concept"
+)
 
+# TABLE level: each core table exists (required ones fail when missing) and the required ones are not empty.
+.dqd_table_checks <- function(con, probe, results) {
+  tables <- .DQD_CORE_TABLES
+  for (tbl in tables) {
+    exists <- probe$has_table(tbl)
+    row_cnt <- if (exists) probe$row_count(tbl) else 0L
+    is_required <- tbl %in% c("person", "observation_period", "visit_occurrence", "cdm_source")
+    failed <- if (is_required) !exists else FALSE
+
+    results[[length(results) + 1]] <- list(
+      check_id = sprintf("TABLE_EXISTS_%s", toupper(tbl)),
+      check_name = "cdmTable",
+      check_level = "TABLE",
+      cdm_table_name = tbl,
+      cdm_field_name = NA_character_,
+      check_description = sprintf("Verifies that required table %s is present in the CDM.", tbl),
+      num_violated_rows = if (exists) 0L else 1L,
+      pct_violated_rows = if (exists) 0.0 else 100.0,
+      num_denominator_rows = 1L,
+      execution_status = if (!failed) "PASSED" else "FAILED",
+      failed = failed
+    )
+
+    if (exists && is_required) {
+      empty_failed <- (row_cnt == 0L)
       results[[length(results) + 1]] <- list(
-        check_id = sprintf("TABLE_EXISTS_%s", toupper(tbl)),
-        check_name = "cdmTable",
+        check_id = sprintf("TABLE_NOT_EMPTY_%s", toupper(tbl)),
+        check_name = "measurePersonCompleteness",
         check_level = "TABLE",
         cdm_table_name = tbl,
         cdm_field_name = NA_character_,
-        check_description = sprintf("Verifies that required table %s is present in the CDM.", tbl),
-        num_violated_rows = if (exists) 0L else 1L,
-        pct_violated_rows = if (exists) 0.0 else 100.0,
+        check_description = sprintf("Verifies that required table %s contains clinical rows.", tbl),
+        num_violated_rows = if (empty_failed) 1L else 0L,
+        pct_violated_rows = if (empty_failed) 100.0 else 0.0,
         num_denominator_rows = 1L,
-        execution_status = if (!failed) "PASSED" else "FAILED",
-        failed = failed
+        execution_status = if (!empty_failed) "PASSED" else "FAILED",
+        failed = empty_failed
       )
+    }
+  }
+  results
+}
 
-      if (exists && is_required) {
-        empty_failed <- (row_cnt == 0L)
-        results[[length(results) + 1]] <- list(
-          check_id = sprintf("TABLE_NOT_EMPTY_%s", toupper(tbl)),
-          check_name = "measurePersonCompleteness",
-          check_level = "TABLE",
-          cdm_table_name = tbl,
-          cdm_field_name = NA_character_,
-          check_description = sprintf("Verifies that required table %s contains clinical rows.", tbl),
-          num_violated_rows = if (empty_failed) 1L else 0L,
-          pct_violated_rows = if (empty_failed) 100.0 else 0.0,
-          num_denominator_rows = 1L,
-          execution_status = if (!empty_failed) "PASSED" else "FAILED",
-          failed = empty_failed
-        )
-      }
+# FIELD level: required fields not NULL, unique primary keys, person_id in person, person_id matching the visit's (FR-C7),
+# and duplicate visit_occurrence_id.
+.dqd_field_checks <- function(con, probe, results) {
+  required_fields <- list(
+    c("person", "person_id"),
+    c("person", "gender_concept_id"),
+    c("person", "year_of_birth"),
+    c("observation_period", "observation_period_id"),
+    c("observation_period", "person_id"),
+    c("observation_period", "observation_period_start_date"),
+    c("observation_period", "observation_period_end_date"),
+    c("visit_occurrence", "visit_occurrence_id"),
+    c("visit_occurrence", "person_id"),
+    c("visit_occurrence", "visit_concept_id"),
+    c("visit_occurrence", "visit_start_date"),
+    c("condition_occurrence", "condition_occurrence_id"),
+    c("condition_occurrence", "person_id"),
+    c("condition_occurrence", "condition_concept_id"),
+    c("condition_occurrence", "condition_start_date"),
+    c("drug_exposure", "drug_exposure_id"),
+    c("drug_exposure", "person_id"),
+    c("drug_exposure", "drug_concept_id"),
+    c("drug_exposure", "drug_exposure_start_date"),
+    c("procedure_occurrence", "procedure_occurrence_id"),
+    c("procedure_occurrence", "person_id"),
+    c("procedure_occurrence", "procedure_concept_id"),
+    c("procedure_occurrence", "procedure_date"),
+    c("measurement", "measurement_id"),
+    c("measurement", "person_id"),
+    c("measurement", "measurement_concept_id"),
+    c("measurement", "measurement_date")
+  )
+
+  for (item in required_fields) {
+    tbl <- item[1]
+    fld <- item[2]
+    if (!probe$has_table(tbl)) next
+    total <- probe$row_count(tbl)
+    if (total == 0L) next
+
+    null_count <- as.integer(DBI::dbGetQuery(con, sprintf("SELECT COUNT(*) AS n FROM %s WHERE %s IS NULL", tbl, fld))$n[1])
+    pct <- round((null_count / total * 100.0), 2)
+    results[[length(results) + 1]] <- list(
+      check_id = sprintf("FIELD_NOT_NULL_%s_%s", toupper(tbl), toupper(fld)),
+      check_name = "cdmField",
+      check_level = "FIELD",
+      cdm_table_name = tbl,
+      cdm_field_name = fld,
+      check_description = sprintf("The number and percent of records with a NULL value in the %s field of the %s table.", fld, tbl),
+      num_violated_rows = null_count,
+      pct_violated_rows = pct,
+      num_denominator_rows = total,
+      execution_status = if (null_count == 0L) "PASSED" else "FAILED",
+      failed = null_count > 0L
+    )
+  }
+
+  # Primary Key Uniqueness
+  pk_fields <- list(
+    c("person", "person_id"),
+    c("observation_period", "observation_period_id"),
+    c("visit_occurrence", "visit_occurrence_id"),
+    c("condition_occurrence", "condition_occurrence_id"),
+    c("drug_exposure", "drug_exposure_id"),
+    c("procedure_occurrence", "procedure_occurrence_id"),
+    c("measurement", "measurement_id"),
+    c("care_site", "care_site_id"),
+    c("provider", "provider_id"),
+    c("location", "location_id")
+  )
+  for (item in pk_fields) {
+    tbl <- item[1]
+    pk <- item[2]
+    if (!probe$has_table(tbl)) next
+    total <- probe$row_count(tbl)
+    if (total == 0L) next
+
+    dup_count <- as.integer(DBI::dbGetQuery(con, sprintf("SELECT COUNT(*) - COUNT(DISTINCT %s) AS n FROM %s", pk, tbl))$n[1])
+    pct <- round((dup_count / total * 100.0), 2)
+    results[[length(results) + 1]] <- list(
+      check_id = sprintf("FIELD_PK_UNIQUE_%s_%s", toupper(tbl), toupper(pk)),
+      check_name = "isPrimaryKey",
+      check_level = "FIELD",
+      cdm_table_name = tbl,
+      cdm_field_name = pk,
+      check_description = sprintf("Verifies that primary key %s in table %s is unique.", pk, tbl),
+      num_violated_rows = dup_count,
+      pct_violated_rows = pct,
+      num_denominator_rows = total,
+      execution_status = if (dup_count == 0L) "PASSED" else "FAILED",
+      failed = dup_count > 0L
+    )
+  }
+
+  # Foreign Key Integrity: person_id in occurrence tables
+  fk_tables <- c("observation_period", "visit_occurrence", "condition_occurrence",
+                 "drug_exposure", "procedure_occurrence", "measurement")
+  if (probe$has_table("person")) {
+    for (tbl in fk_tables) {
+      if (!probe$has_table(tbl)) next
+      total <- probe$row_count(tbl)
+      if (total == 0L) next
+      orphan_count <- as.integer(DBI::dbGetQuery(con, sprintf("
+        SELECT COUNT(*) AS n FROM %s t
+        LEFT JOIN person p ON t.person_id = p.person_id
+        WHERE p.person_id IS NULL
+      ", tbl))$n[1])
+      pct <- round((orphan_count / total * 100.0), 2)
+      results[[length(results) + 1]] <- list(
+        check_id = sprintf("FIELD_FK_PERSON_%s", toupper(tbl)),
+        check_name = "fkPerson",
+        check_level = "FIELD",
+        cdm_table_name = tbl,
+        cdm_field_name = "person_id",
+        check_description = sprintf("The number and percent of records in %s with a person_id that does not exist in person.", tbl),
+        num_violated_rows = orphan_count,
+        pct_violated_rows = pct,
+        num_denominator_rows = total,
+        execution_status = if (orphan_count == 0L) "PASSED" else "FAILED",
+        failed = orphan_count > 0L
+      )
     }
   }
 
-  # 2. FIELD CHECKS
-  if ("FIELD" %in% check_levels) {
-    required_fields <- list(
-      c("person", "person_id"),
-      c("person", "gender_concept_id"),
-      c("person", "year_of_birth"),
-      c("observation_period", "observation_period_id"),
-      c("observation_period", "person_id"),
-      c("observation_period", "observation_period_start_date"),
-      c("observation_period", "observation_period_end_date"),
-      c("visit_occurrence", "visit_occurrence_id"),
-      c("visit_occurrence", "person_id"),
-      c("visit_occurrence", "visit_concept_id"),
-      c("visit_occurrence", "visit_start_date"),
-      c("condition_occurrence", "condition_occurrence_id"),
-      c("condition_occurrence", "person_id"),
-      c("condition_occurrence", "condition_concept_id"),
+  # Relational Person-Visit Consistency (FR-C7)
+  fk_visit_tables <- c("condition_occurrence", "procedure_occurrence", "drug_exposure",
+                       "measurement", "observation", "device_exposure")
+  if (probe$has_table("visit_occurrence")) {
+    for (tbl in fk_visit_tables) {
+      if (!probe$has_table(tbl)) next
+      total <- probe$row_count(tbl)
+      if (total == 0L) next
+      linked_total <- as.integer(DBI::dbGetQuery(con, sprintf("SELECT COUNT(*) AS n FROM %s WHERE visit_occurrence_id IS NOT NULL", tbl))$n[1])
+      if (linked_total == 0L) next
+      mismatch_count <- as.integer(DBI::dbGetQuery(con, sprintf("
+        SELECT COUNT(*) AS n FROM %s t
+        JOIN visit_occurrence vo ON t.visit_occurrence_id = vo.visit_occurrence_id
+        WHERE t.visit_occurrence_id IS NOT NULL AND t.person_id != vo.person_id
+      ", tbl))$n[1])
+      pct <- round((mismatch_count / linked_total * 100.0), 2)
+      results[[length(results) + 1]] <- list(
+        check_id = sprintf("FIELD_FK_PERSON_VISIT_CONSISTENCY_%s", toupper(tbl)),
+        check_name = "fkPersonVisitConsistency",
+        check_level = "FIELD",
+        cdm_table_name = tbl,
+        cdm_field_name = "visit_occurrence_id",
+        check_description = sprintf("The number and percent of records in %s where person_id does not match the linked visit_occurrence.person_id (FR-C7).", tbl),
+        num_violated_rows = mismatch_count,
+        pct_violated_rows = pct,
+        num_denominator_rows = linked_total,
+        execution_status = if (mismatch_count == 0L) "PASSED" else "FAILED",
+        failed = mismatch_count > 0L
+      )
+    }
+  }
+  results
+}
+
+# FIELD level: plausible year of birth, 1850 to this year (the catalog's plausibleValueLow / High).
+.dqd_year_of_birth_check <- function(con, probe, results) {
+  this_year <- as.integer(format(Sys.Date(), "%Y"))
+  yob <- DBI::dbGetQuery(con, sprintf(
+    "SELECT count(year_of_birth) AS n, count(*) FILTER (WHERE year_of_birth < 1850 OR year_of_birth > %d) AS bad FROM person", this_year))
+  n_bad <- as.integer(yob$bad[1])
+  n_yob <- as.integer(yob$n[1])
+  results[[length(results) + 1]] <- list(
+    check_id = "FIELD_PLAUSIBLE_YEAR_OF_BIRTH_PERSON",
+    check_name = "plausibleYearOfBirth",
+    check_level = "FIELD",
+    cdm_table_name = "person",
+    cdm_field_name = "year_of_birth",
+    check_description = sprintf("person.year_of_birth lies within [1850, %d].", this_year),
+    num_violated_rows = n_bad,
+    pct_violated_rows = if (n_yob > 0L) round(100 * n_bad / n_yob, 4) else 0,
+    num_denominator_rows = n_yob,
+    execution_status = if (n_bad > 0L) "FAILED" else "PASSED",
+    failed = n_bad > 0L
+  )
+  results
+}
+
+# CONCEPT level: non-zero concept ids are standard concepts.
+.dqd_concept_checks <- function(con, probe, results) {
+  concept_fields <- list(
+    c("condition_occurrence", "condition_concept_id"),
+    c("drug_exposure", "drug_concept_id"),
+    c("procedure_occurrence", "procedure_concept_id"),
+    c("measurement", "measurement_concept_id")
+  )
+  for (item in concept_fields) {
+    tbl <- item[1]
+    fld <- item[2]
+    if (!probe$has_table(tbl)) next
+    total <- probe$row_count(tbl)
+    if (total == 0L) next
+
+    non_std_count <- as.integer(DBI::dbGetQuery(con, sprintf("
+      SELECT COUNT(*) AS n FROM %s t
+      LEFT JOIN concept c ON t.%s = c.concept_id
+      WHERE t.%s != 0 AND (c.concept_id IS NULL OR c.standard_concept != 'S' OR c.standard_concept IS NULL)
+    ", tbl, fld, fld))$n[1])
+    pct <- round((non_std_count / total * 100.0), 2)
+    results[[length(results) + 1]] <- list(
+      check_id = sprintf("CONCEPT_STANDARD_%s_%s", toupper(tbl), toupper(fld)),
+      check_name = "standardConceptRecordCompleteness",
+      check_level = "CONCEPT",
+      cdm_table_name = tbl,
+      cdm_field_name = fld,
+      check_description = sprintf("The number and percent of non-zero concept records in %s.%s that map to a non-standard concept.", tbl, fld),
+      num_violated_rows = non_std_count,
+      pct_violated_rows = pct,
+      num_denominator_rows = total,
+      execution_status = if (non_std_count == 0L) "PASSED" else "FAILED",
+      failed = non_std_count > 0L
+    )
+  }
+  results
+}
+
+# TEMPORAL level: spans do not end before they start, and events do not precede birth.
+.dqd_temporal_checks <- function(con, probe, results) {
+  span_tables <- list(
+    c("observation_period", "observation_period_start_date", "observation_period_end_date"),
+    c("visit_occurrence", "visit_start_date", "visit_end_date"),
+    c("condition_occurrence", "condition_start_date", "condition_end_date"),
+    c("drug_exposure", "drug_exposure_start_date", "drug_exposure_end_date")
+  )
+  for (item in span_tables) {
+    tbl <- item[1]
+    start_f <- item[2]
+    end_f <- item[3]
+    if (!probe$has_table(tbl)) next
+    total <- probe$row_count(tbl)
+    if (total == 0L) next
+
+    viol_cnt <- as.integer(DBI::dbGetQuery(con, sprintf("
+      SELECT COUNT(*) AS n FROM %s
+      WHERE %s IS NOT NULL AND %s IS NOT NULL AND %s > %s
+    ", tbl, start_f, end_f, start_f, end_f))$n[1])
+    pct <- round((viol_cnt / total * 100.0), 2)
+    results[[length(results) + 1]] <- list(
+      check_id = sprintf("TEMPORAL_START_BEFORE_END_%s", toupper(tbl)),
+      check_name = "plausibleTemporalAfter",
+      check_level = "TEMPORAL",
+      cdm_table_name = tbl,
+      cdm_field_name = sprintf("%s, %s", start_f, end_f),
+      check_description = sprintf("The number and percent of records in %s where %s occurs after %s.", tbl, start_f, end_f),
+      num_violated_rows = viol_cnt,
+      pct_violated_rows = pct,
+      num_denominator_rows = total,
+      execution_status = if (viol_cnt == 0L) "PASSED" else "FAILED",
+      failed = viol_cnt > 0L
+    )
+  }
+
+  if (probe$has_table("person")) {
+    event_tables <- list(
       c("condition_occurrence", "condition_start_date"),
-      c("drug_exposure", "drug_exposure_id"),
-      c("drug_exposure", "person_id"),
-      c("drug_exposure", "drug_concept_id"),
       c("drug_exposure", "drug_exposure_start_date"),
-      c("procedure_occurrence", "procedure_occurrence_id"),
-      c("procedure_occurrence", "person_id"),
-      c("procedure_occurrence", "procedure_concept_id"),
+      c("visit_occurrence", "visit_start_date"),
       c("procedure_occurrence", "procedure_date"),
-      c("measurement", "measurement_id"),
-      c("measurement", "person_id"),
-      c("measurement", "measurement_concept_id"),
       c("measurement", "measurement_date")
     )
-
-    for (item in required_fields) {
+    for (item in event_tables) {
       tbl <- item[1]
-      fld <- item[2]
-      if (!has_table(tbl)) next
-      total <- get_row_count(tbl)
+      dt_f <- item[2]
+      if (!probe$has_table(tbl)) next
+      total <- probe$row_count(tbl)
       if (total == 0L) next
 
-      null_count <- as.integer(DBI::dbGetQuery(con, sprintf("SELECT COUNT(*) AS n FROM %s WHERE %s IS NULL", tbl, fld))$n[1])
-      pct <- round((null_count / total * 100.0), 2)
-      results[[length(results) + 1]] <- list(
-        check_id = sprintf("FIELD_NOT_NULL_%s_%s", toupper(tbl), toupper(fld)),
-        check_name = "cdmField",
-        check_level = "FIELD",
-        cdm_table_name = tbl,
-        cdm_field_name = fld,
-        check_description = sprintf("The number and percent of records with a NULL value in the %s field of the %s table.", fld, tbl),
-        num_violated_rows = null_count,
-        pct_violated_rows = pct,
-        num_denominator_rows = total,
-        execution_status = if (null_count == 0L) "PASSED" else "FAILED",
-        failed = null_count > 0L
-      )
-    }
-
-    # Primary Key Uniqueness
-    pk_fields <- list(
-      c("person", "person_id"),
-      c("observation_period", "observation_period_id"),
-      c("visit_occurrence", "visit_occurrence_id"),
-      c("condition_occurrence", "condition_occurrence_id"),
-      c("drug_exposure", "drug_exposure_id"),
-      c("procedure_occurrence", "procedure_occurrence_id"),
-      c("measurement", "measurement_id"),
-      c("care_site", "care_site_id"),
-      c("provider", "provider_id"),
-      c("location", "location_id")
-    )
-    for (item in pk_fields) {
-      tbl <- item[1]
-      pk <- item[2]
-      if (!has_table(tbl)) next
-      total <- get_row_count(tbl)
-      if (total == 0L) next
-
-      dup_count <- as.integer(DBI::dbGetQuery(con, sprintf("SELECT COUNT(*) - COUNT(DISTINCT %s) AS n FROM %s", pk, tbl))$n[1])
-      pct <- round((dup_count / total * 100.0), 2)
-      results[[length(results) + 1]] <- list(
-        check_id = sprintf("FIELD_PK_UNIQUE_%s_%s", toupper(tbl), toupper(pk)),
-        check_name = "isPrimaryKey",
-        check_level = "FIELD",
-        cdm_table_name = tbl,
-        cdm_field_name = pk,
-        check_description = sprintf("Verifies that primary key %s in table %s is unique.", pk, tbl),
-        num_violated_rows = dup_count,
-        pct_violated_rows = pct,
-        num_denominator_rows = total,
-        execution_status = if (dup_count == 0L) "PASSED" else "FAILED",
-        failed = dup_count > 0L
-      )
-    }
-
-    # Foreign Key Integrity: person_id in occurrence tables
-    fk_tables <- c("observation_period", "visit_occurrence", "condition_occurrence",
-                   "drug_exposure", "procedure_occurrence", "measurement")
-    if (has_table("person")) {
-      for (tbl in fk_tables) {
-        if (!has_table(tbl)) next
-        total <- get_row_count(tbl)
-        if (total == 0L) next
-        orphan_count <- as.integer(DBI::dbGetQuery(con, sprintf("
-          SELECT COUNT(*) AS n FROM %s t
-          LEFT JOIN person p ON t.person_id = p.person_id
-          WHERE p.person_id IS NULL
-        ", tbl))$n[1])
-        pct <- round((orphan_count / total * 100.0), 2)
-        results[[length(results) + 1]] <- list(
-          check_id = sprintf("FIELD_FK_PERSON_%s", toupper(tbl)),
-          check_name = "fkPerson",
-          check_level = "FIELD",
-          cdm_table_name = tbl,
-          cdm_field_name = "person_id",
-          check_description = sprintf("The number and percent of records in %s with a person_id that does not exist in person.", tbl),
-          num_violated_rows = orphan_count,
-          pct_violated_rows = pct,
-          num_denominator_rows = total,
-          execution_status = if (orphan_count == 0L) "PASSED" else "FAILED",
-          failed = orphan_count > 0L
-        )
-      }
-    }
-
-    # Relational Person-Visit Consistency (FR-C7)
-    fk_visit_tables <- c("condition_occurrence", "procedure_occurrence", "drug_exposure",
-                         "measurement", "observation", "device_exposure")
-    if (has_table("visit_occurrence")) {
-      for (tbl in fk_visit_tables) {
-        if (!has_table(tbl)) next
-        total <- get_row_count(tbl)
-        if (total == 0L) next
-        linked_total <- as.integer(DBI::dbGetQuery(con, sprintf("SELECT COUNT(*) AS n FROM %s WHERE visit_occurrence_id IS NOT NULL", tbl))$n[1])
-        if (linked_total == 0L) next
-        mismatch_count <- as.integer(DBI::dbGetQuery(con, sprintf("
-          SELECT COUNT(*) AS n FROM %s t
-          JOIN visit_occurrence vo ON t.visit_occurrence_id = vo.visit_occurrence_id
-          WHERE t.visit_occurrence_id IS NOT NULL AND t.person_id != vo.person_id
-        ", tbl))$n[1])
-        pct <- round((mismatch_count / linked_total * 100.0), 2)
-        results[[length(results) + 1]] <- list(
-          check_id = sprintf("FIELD_FK_PERSON_VISIT_CONSISTENCY_%s", toupper(tbl)),
-          check_name = "fkPersonVisitConsistency",
-          check_level = "FIELD",
-          cdm_table_name = tbl,
-          cdm_field_name = "visit_occurrence_id",
-          check_description = sprintf("The number and percent of records in %s where person_id does not match the linked visit_occurrence.person_id (FR-C7).", tbl),
-          num_violated_rows = mismatch_count,
-          pct_violated_rows = pct,
-          num_denominator_rows = linked_total,
-          execution_status = if (mismatch_count == 0L) "PASSED" else "FAILED",
-          failed = mismatch_count > 0L
-        )
-      }
-    }
-  }
-
-  # 2a. plausible year of birth: 1850 to this year, the bounds of the catalog's plausibleValueLow / High
-  if ("FIELD" %in% check_levels && get_row_count("person") > 0L) {
-    this_year <- as.integer(format(Sys.Date(), "%Y"))
-    yob <- DBI::dbGetQuery(con, sprintf(
-      "SELECT count(year_of_birth) AS n, count(*) FILTER (WHERE year_of_birth < 1850 OR year_of_birth > %d) AS bad FROM person", this_year))
-    n_bad <- as.integer(yob$bad[1])
-    n_yob <- as.integer(yob$n[1])
-    results[[length(results) + 1]] <- list(
-      check_id = "FIELD_PLAUSIBLE_YEAR_OF_BIRTH_PERSON",
-      check_name = "plausibleYearOfBirth",
-      check_level = "FIELD",
-      cdm_table_name = "person",
-      cdm_field_name = "year_of_birth",
-      check_description = sprintf("person.year_of_birth lies within [1850, %d].", this_year),
-      num_violated_rows = n_bad,
-      pct_violated_rows = if (n_yob > 0L) round(100 * n_bad / n_yob, 4) else 0,
-      num_denominator_rows = n_yob,
-      execution_status = if (n_bad > 0L) "FAILED" else "PASSED",
-      failed = n_bad > 0L
-    )
-  }
-
-  # 3. CONCEPT CHECKS
-  if ("CONCEPT" %in% check_levels && has_table("concept") && get_row_count("concept") > 0L) {
-    concept_fields <- list(
-      c("condition_occurrence", "condition_concept_id"),
-      c("drug_exposure", "drug_concept_id"),
-      c("procedure_occurrence", "procedure_concept_id"),
-      c("measurement", "measurement_concept_id")
-    )
-    for (item in concept_fields) {
-      tbl <- item[1]
-      fld <- item[2]
-      if (!has_table(tbl)) next
-      total <- get_row_count(tbl)
-      if (total == 0L) next
-
-      non_std_count <- as.integer(DBI::dbGetQuery(con, sprintf("
+      pre_birth_cnt <- as.integer(DBI::dbGetQuery(con, sprintf("
         SELECT COUNT(*) AS n FROM %s t
-        LEFT JOIN concept c ON t.%s = c.concept_id
-        WHERE t.%s != 0 AND (c.concept_id IS NULL OR c.standard_concept != 'S' OR c.standard_concept IS NULL)
-      ", tbl, fld, fld))$n[1])
-      pct <- round((non_std_count / total * 100.0), 2)
+        JOIN person p ON t.person_id = p.person_id
+        WHERE t.%s < make_date(p.year_of_birth, COALESCE(p.month_of_birth, 1), COALESCE(p.day_of_birth, 1))
+      ", tbl, dt_f))$n[1])
+      pct <- round((pre_birth_cnt / total * 100.0), 2)
       results[[length(results) + 1]] <- list(
-        check_id = sprintf("CONCEPT_STANDARD_%s_%s", toupper(tbl), toupper(fld)),
-        check_name = "standardConceptRecordCompleteness",
-        check_level = "CONCEPT",
-        cdm_table_name = tbl,
-        cdm_field_name = fld,
-        check_description = sprintf("The number and percent of non-zero concept records in %s.%s that map to a non-standard concept.", tbl, fld),
-        num_violated_rows = non_std_count,
-        pct_violated_rows = pct,
-        num_denominator_rows = total,
-        execution_status = if (non_std_count == 0L) "PASSED" else "FAILED",
-        failed = non_std_count > 0L
-      )
-    }
-  }
-
-  # 4. TEMPORAL CHECKS
-  if ("TEMPORAL" %in% check_levels) {
-    span_tables <- list(
-      c("observation_period", "observation_period_start_date", "observation_period_end_date"),
-      c("visit_occurrence", "visit_start_date", "visit_end_date"),
-      c("condition_occurrence", "condition_start_date", "condition_end_date"),
-      c("drug_exposure", "drug_exposure_start_date", "drug_exposure_end_date")
-    )
-    for (item in span_tables) {
-      tbl <- item[1]
-      start_f <- item[2]
-      end_f <- item[3]
-      if (!has_table(tbl)) next
-      total <- get_row_count(tbl)
-      if (total == 0L) next
-
-      viol_cnt <- as.integer(DBI::dbGetQuery(con, sprintf("
-        SELECT COUNT(*) AS n FROM %s
-        WHERE %s IS NOT NULL AND %s IS NOT NULL AND %s > %s
-      ", tbl, start_f, end_f, start_f, end_f))$n[1])
-      pct <- round((viol_cnt / total * 100.0), 2)
-      results[[length(results) + 1]] <- list(
-        check_id = sprintf("TEMPORAL_START_BEFORE_END_%s", toupper(tbl)),
-        check_name = "plausibleTemporalAfter",
+        check_id = sprintf("TEMPORAL_BIRTH_BEFORE_EVENT_%s", toupper(tbl)),
+        check_name = "plausibleTemporalBirth",
         check_level = "TEMPORAL",
         cdm_table_name = tbl,
-        cdm_field_name = sprintf("%s, %s", start_f, end_f),
-        check_description = sprintf("The number and percent of records in %s where %s occurs after %s.", tbl, start_f, end_f),
-        num_violated_rows = viol_cnt,
+        cdm_field_name = dt_f,
+        check_description = sprintf("The number and percent of records in %s with an event date preceding patient birth date.", tbl),
+        num_violated_rows = pre_birth_cnt,
         pct_violated_rows = pct,
         num_denominator_rows = total,
-        execution_status = if (viol_cnt == 0L) "PASSED" else "FAILED",
-        failed = viol_cnt > 0L
+        execution_status = if (pre_birth_cnt == 0L) "PASSED" else "FAILED",
+        failed = pre_birth_cnt > 0L
       )
     }
-
-    if (has_table("person")) {
-      event_tables <- list(
-        c("condition_occurrence", "condition_start_date"),
-        c("drug_exposure", "drug_exposure_start_date"),
-        c("visit_occurrence", "visit_start_date"),
-        c("procedure_occurrence", "procedure_date"),
-        c("measurement", "measurement_date")
-      )
-      for (item in event_tables) {
-        tbl <- item[1]
-        dt_f <- item[2]
-        if (!has_table(tbl)) next
-        total <- get_row_count(tbl)
-        if (total == 0L) next
-
-        pre_birth_cnt <- as.integer(DBI::dbGetQuery(con, sprintf("
-          SELECT COUNT(*) AS n FROM %s t
-          JOIN person p ON t.person_id = p.person_id
-          WHERE t.%s < make_date(p.year_of_birth, COALESCE(p.month_of_birth, 1), COALESCE(p.day_of_birth, 1))
-        ", tbl, dt_f))$n[1])
-        pct <- round((pre_birth_cnt / total * 100.0), 2)
-        results[[length(results) + 1]] <- list(
-          check_id = sprintf("TEMPORAL_BIRTH_BEFORE_EVENT_%s", toupper(tbl)),
-          check_name = "plausibleTemporalBirth",
-          check_level = "TEMPORAL",
-          cdm_table_name = tbl,
-          cdm_field_name = dt_f,
-          check_description = sprintf("The number and percent of records in %s with an event date preceding patient birth date.", tbl),
-          num_violated_rows = pre_birth_cnt,
-          pct_violated_rows = pct,
-          num_denominator_rows = total,
-          execution_status = if (pre_birth_cnt == 0L) "PASSED" else "FAILED",
-          failed = pre_birth_cnt > 0L
-        )
-      }
-    }
   }
+  results
+}
 
-  if ("FIELD" %in% check_levels) {
-    lo_s <- if (is.na(plausible_date_range[1])) "1900-01-01" else as.character(plausible_date_range[1])
-    hi_s <- if (is.na(plausible_date_range[2])) format(Sys.Date()) else as.character(plausible_date_range[2])
-    for (tbl in .PLAUSIBLE_DATE_TABLES) {
-      if (!has_table(tbl)) next
-      cols <- DBI::dbGetQuery(con, sprintf(
-        "SELECT column_name FROM information_schema.columns WHERE lower(table_name) = '%s' AND lower(column_name) LIKE '%%!_date' ESCAPE '!' AND upper(data_type) = 'DATE' ORDER BY ordinal_position",
-        tbl))$column_name
-      for (col in cols) {
-        r <- DBI::dbGetQuery(con, sprintf(
-          "SELECT count(\"%1$s\") AS n, count(*) FILTER (WHERE \"%1$s\" < DATE '%2$s' OR \"%1$s\" > DATE '%3$s') AS bad, count(*) FILTER (WHERE \"%1$s\" < DATE '%2$s') AS early, count(*) FILTER (WHERE \"%1$s\" > DATE '%3$s') AS late FROM %4$s",
-          col, lo_s, hi_s, tbl))
-        pct <- if (r$n > 0) 100 * r$bad / r$n else 0
-        failed <- pct > date_fail_threshold_pct
-        results[[length(results) + 1L]] <- list(
-          check_id = sprintf("FIELD_PLAUSIBLE_DATE_RANGE_%s_%s", toupper(tbl), toupper(col)),
-          check_name = "plausibleDateRange", check_level = "FIELD", cdm_table_name = tbl, cdm_field_name = col,
-          check_description = sprintf("%s.%s lies within [%s, %s].", tbl, col, lo_s, hi_s),
-          num_violated_rows = as.integer(r$bad), num_before_lower_bound = as.integer(r$early),
-          num_after_upper_bound = as.integer(r$late), pct_violated_rows = round(pct, 4),
-          num_denominator_rows = as.integer(r$n),
-          execution_status = if (failed) "FAILED" else "PASSED", failed = failed)
-      }
-    }
-  }
-
-  # plausibleObservationPeriod (FR-C10): placeholder starts, build-date ends, inverted periods
-  if ("FIELD" %in% check_levels && has_table("observation_period")) {
-    op_lo <- format(as.Date(observation_period_min))
-    op_hi <- if (is.na(plausible_date_range[2])) format(Sys.Date()) else format(as.Date(plausible_date_range[2]))
-    r <- DBI::dbGetQuery(con, sprintf(paste0(
-      "SELECT count(*) AS n, ",
-      "count(*) FILTER (WHERE observation_period_start_date < DATE '%1$s' OR observation_period_end_date > DATE '%2$s' ",
-      "OR observation_period_end_date < observation_period_start_date) AS bad, ",
-      "count(*) FILTER (WHERE observation_period_start_date < DATE '%1$s') AS early, ",
-      "count(*) FILTER (WHERE observation_period_end_date > DATE '%2$s') AS late, ",
-      "count(*) FILTER (WHERE observation_period_end_date < observation_period_start_date) AS inverted ",
-      "FROM observation_period"), op_lo, op_hi))
-    if (r$n > 0) {
+# FIELD level: plausibleDateRange on every *_date column of the clinical tables.
+.dqd_date_range_checks <- function(con, probe, results, plausible_date_range, date_fail_threshold_pct) {
+  lo_s <- if (is.na(plausible_date_range[1])) "1900-01-01" else as.character(plausible_date_range[1])
+  hi_s <- if (is.na(plausible_date_range[2])) format(Sys.Date()) else as.character(plausible_date_range[2])
+  for (tbl in .PLAUSIBLE_DATE_TABLES) {
+    if (!probe$has_table(tbl)) next
+    cols <- DBI::dbGetQuery(con, sprintf(
+      "SELECT column_name FROM information_schema.columns WHERE lower(table_name) = '%s' AND lower(column_name) LIKE '%%!_date' ESCAPE '!' AND upper(data_type) = 'DATE' ORDER BY ordinal_position",
+      tbl))$column_name
+    for (col in cols) {
+      r <- DBI::dbGetQuery(con, sprintf(
+        "SELECT count(\"%1$s\") AS n, count(*) FILTER (WHERE \"%1$s\" < DATE '%2$s' OR \"%1$s\" > DATE '%3$s') AS bad, count(*) FILTER (WHERE \"%1$s\" < DATE '%2$s') AS early, count(*) FILTER (WHERE \"%1$s\" > DATE '%3$s') AS late FROM %4$s",
+        col, lo_s, hi_s, tbl))
+      pct <- if (r$n > 0) 100 * r$bad / r$n else 0
+      failed <- pct > date_fail_threshold_pct
       results[[length(results) + 1L]] <- list(
-        check_id = "FIELD_PLAUSIBLE_OBSERVATION_PERIOD", check_name = "plausibleObservationPeriod",
-        check_level = "FIELD", cdm_table_name = "observation_period", cdm_field_name = "observation_period_start_date",
-        check_description = sprintf("observation_period starts on or after %s, ends on or before %s and does not end before it starts (FR-C10).", op_lo, op_hi),
+        check_id = sprintf("FIELD_PLAUSIBLE_DATE_RANGE_%s_%s", toupper(tbl), toupper(col)),
+        check_name = "plausibleDateRange", check_level = "FIELD", cdm_table_name = tbl, cdm_field_name = col,
+        check_description = sprintf("%s.%s lies within [%s, %s].", tbl, col, lo_s, hi_s),
         num_violated_rows = as.integer(r$bad), num_before_lower_bound = as.integer(r$early),
-        num_after_upper_bound = as.integer(r$late), num_inverted = as.integer(r$inverted),
-        pct_violated_rows = round(100 * r$bad / r$n, 4), num_denominator_rows = as.integer(r$n),
-        execution_status = if (r$bad > 0) "FAILED" else "PASSED", failed = r$bad > 0)
+        num_after_upper_bound = as.integer(r$late), pct_violated_rows = round(pct, 4),
+        num_denominator_rows = as.integer(r$n),
+        execution_status = if (failed) "FAILED" else "PASSED", failed = failed)
     }
   }
+  results
+}
 
+# FIELD level (FR-C10): placeholder starts, build-date ends, inverted periods.
+.dqd_observation_period_check <- function(con, probe, results, plausible_date_range, observation_period_min) {
+  op_lo <- format(as.Date(observation_period_min))
+  op_hi <- if (is.na(plausible_date_range[2])) format(Sys.Date()) else format(as.Date(plausible_date_range[2]))
+  r <- DBI::dbGetQuery(con, sprintf(paste0(
+    "SELECT count(*) AS n, ",
+    "count(*) FILTER (WHERE observation_period_start_date < DATE '%1$s' OR observation_period_end_date > DATE '%2$s' ",
+    "OR observation_period_end_date < observation_period_start_date) AS bad, ",
+    "count(*) FILTER (WHERE observation_period_start_date < DATE '%1$s') AS early, ",
+    "count(*) FILTER (WHERE observation_period_end_date > DATE '%2$s') AS late, ",
+    "count(*) FILTER (WHERE observation_period_end_date < observation_period_start_date) AS inverted ",
+    "FROM observation_period"), op_lo, op_hi))
+  if (r$n > 0) {
+    results[[length(results) + 1L]] <- list(
+      check_id = "FIELD_PLAUSIBLE_OBSERVATION_PERIOD", check_name = "plausibleObservationPeriod",
+      check_level = "FIELD", cdm_table_name = "observation_period", cdm_field_name = "observation_period_start_date",
+      check_description = sprintf("observation_period starts on or after %s, ends on or before %s and does not end before it starts (FR-C10).", op_lo, op_hi),
+      num_violated_rows = as.integer(r$bad), num_before_lower_bound = as.integer(r$early),
+      num_after_upper_bound = as.integer(r$late), num_inverted = as.integer(r$inverted),
+      pct_violated_rows = round(100 * r$bad / r$n, 4), num_denominator_rows = as.integer(r$n),
+      execution_status = if (r$bad > 0) "FAILED" else "PASSED", failed = r$bad > 0)
+  }
+  results
+}
+
+# The OHDSI DQD list (Metadata, Overview, CheckResults), written to output_json when given.
+.dqd_report <- function(results, cdm_version, output_json) {
   total_checks <- length(results)
   failed_checks <- sum(vapply(results, function(r) isTRUE(r$failed), logical(1)))
   passed_checks <- total_checks - failed_checks
@@ -454,6 +446,49 @@ run_dqd <- function(con,
   }
 
   dqd_res
+}
+
+#' Run Native DuckDB DataQualityDashboard (DQD) Engine
+#'
+#' Executes vectorized pure-SQL OHDSI DQD checks (conformance, completeness, plausibility,
+#' and temporal logic) directly in DuckDB and optionally writes standard OHDSI DQD JSON.
+#'
+#' @param con Active DuckDB DBI connection.
+#' @param output_json Optional file path to write standard OHDSI DQD JSON.
+#' @param check_levels Character vector of check categories: `"TABLE"`, `"FIELD"`, `"CONCEPT"`, `"TEMPORAL"`.
+#' @param cdm_version Character CDM version (default `"5.4"`).
+#' @param observation_period_min Earliest plausible observation period start for `plausibleObservationPeriod` (default `"1900-01-02"`).
+#' @param plausible_date_range `c(lower, upper)` for the FIELD-level `plausibleDateRange` check on every `*_date` column of the
+#'   clinical tables; `upper = NA` means the extraction date. Default `c("1950-01-01", NA)`, so a 1913 visit is flagged.
+#'   Sites with a far-future sentinel (e.g. 2099-12-31) should pass an explicit upper bound.
+#' @param date_fail_threshold_pct The check fails when the violating share exceeds this percentage (default 0).
+#' @return A list with `Metadata`, `Overview`, and `CheckResults`.
+#' @export
+run_dqd <- function(con,
+                    output_json = NULL,
+                    check_levels = c("TABLE", "FIELD", "CONCEPT", "TEMPORAL"),
+                    cdm_version = "5.4",
+                    plausible_date_range = c("1950-01-01", NA),
+                    date_fail_threshold_pct = 0,
+                    observation_period_min = "1900-01-02") {
+  check_levels <- toupper(check_levels)
+  results <- list()
+  probe <- .dqd_probe(con)
+
+  if ("TABLE" %in% check_levels) results <- .dqd_table_checks(con, probe, results)
+  if ("FIELD" %in% check_levels) results <- .dqd_field_checks(con, probe, results)
+  if ("FIELD" %in% check_levels && probe$row_count("person") > 0L) results <- .dqd_year_of_birth_check(con, probe, results)
+  if ("CONCEPT" %in% check_levels && probe$has_table("concept") && probe$row_count("concept") > 0L) {
+    results <- .dqd_concept_checks(con, probe, results)
+  }
+  if ("TEMPORAL" %in% check_levels) results <- .dqd_temporal_checks(con, probe, results)
+  if ("FIELD" %in% check_levels) {
+    results <- .dqd_date_range_checks(con, probe, results, plausible_date_range, date_fail_threshold_pct)
+  }
+  if ("FIELD" %in% check_levels && probe$has_table("observation_period")) {
+    results <- .dqd_observation_period_check(con, probe, results, plausible_date_range, observation_period_min)
+  }
+  .dqd_report(results, cdm_version, output_json)
 }
 
 # ------------------------------------------------------------------------------------------
