@@ -52,10 +52,12 @@ test_that("M-03/M-04: race and ethnicity codes map without erasing unknowns", {
   expect_equal(p$e, c(38003563, 38003564, 0))
 })
 
-test_that("M-18: SMD of perfectly separated constants is Inf, of equal constants 0", {
-  expect_equal(.calc_smd_cont(rep(5, 10), rep(7, 10)), Inf)
+test_that("M-18: SMD of perfectly separated constants is large (not 0), of equal constants 0", {
+  # Since the 2026-12-13 review (F1) a zero pooled SD falls back to the SD of both groups together, as cobalt::col_w_smd;
+  # it was Inf before (see test-smd-zero-variance-everywhere.R).
+  expect_equal(.calc_smd_cont(rep(5, 10), rep(7, 10)), 2 / stats::sd(c(rep(5, 10), rep(7, 10))))
   expect_equal(.calc_smd_cont(rep(5, 10), rep(5, 10)), 0)
-  expect_equal(.calc_smd_bin(0, 1), Inf)
+  expect_equal(.calc_smd_bin(0, 1, 10, 10), 2)
   expect_equal(.calc_smd_bin(0.5, 0.5), 0)
 })
 
