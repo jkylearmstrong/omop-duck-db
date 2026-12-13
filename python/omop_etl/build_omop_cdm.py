@@ -3127,6 +3127,33 @@ def _reset_clinical_tables(con):
         raise
 
 
+def drop_orphan_person_rows(con) -> dict:
+    """Delete clinical rows whose ``person_id`` has no ``person`` row and return the count per table (0.50.0).
+
+    The PCORnet loaders join each source row to ``person`` on ``person_source_value``; a row of a patient missing from
+    DEMOGRAPHIC (or with no PATID) would otherwise keep a ``person_id`` that points at nobody. Such a row cannot be
+    used by any cohort (no birth date, sex or observation period) and fails the foreign-key checks, so the full
+    pipeline drops it here and reports how many it dropped. Every base table of the current schema with a
+    ``person_id`` column is checked, except ``person`` itself.
+    """
+    tables = [r[0] for r in con.execute(
+        "SELECT c.table_name FROM duckdb_columns() c JOIN duckdb_tables() t "
+        "ON t.database_name = c.database_name AND t.schema_name = c.schema_name AND t.table_name = c.table_name "
+        "WHERE c.database_name = current_database() AND c.schema_name = current_schema() "
+        "AND lower(c.column_name) = 'person_id' AND lower(c.table_name) <> 'person' ORDER BY c.table_name").fetchall()]
+    dropped = {}
+    for t in tables:
+        n = int(fetchone(con.execute(
+            f'SELECT COUNT(*) FROM "{t}" x WHERE NOT EXISTS (SELECT 1 FROM person p WHERE p.person_id = x.person_id)'))[0])
+        if n:
+            con.execute(f'DELETE FROM "{t}" WHERE NOT EXISTS (SELECT 1 FROM person p WHERE p.person_id = "{t}".person_id)')
+            dropped[t] = n
+    total = sum(dropped.values())
+    detail = ", ".join(f"{t} {n:,}" for t, n in dropped.items())
+    print(f"Rows of patients missing from DEMOGRAPHIC dropped: {total:,}" + (f" ({detail})" if detail else ""))
+    return dropped
+
+
 def etl_pcornet(
     source_dir,
     db_path="omop_cdm.duckdb",
@@ -3145,6 +3172,7 @@ def etl_pcornet(
     key_check="warn",
     key_check_callback=None,
     date_audit_callback=None,
+    orphan_callback=None,
     use_enrollment="auto",
     enrollment_type_concept_id=0,
     data_cutoff="auto",
@@ -3159,6 +3187,9 @@ def etl_pcornet(
     current maximum. care_site/location are left as they are; observation_period and the eras are derived tables and
     are rebuilt (their ids are regenerated). Encounters are selected by admit date, so an encounter already loaded is
     never duplicated, but a stay admitted before ``since`` and discharged after it is not updated.
+
+    Rows of patients missing from DEMOGRAPHIC are dropped after the clinical tables load (``drop_orphan_person_rows``);
+    ``orphan_callback`` receives the ``{table: rows dropped}`` dict.
 
     ``key_check`` ('warn' | 'raise' | 'ignore') compares distinct source ids with distinct surrogate keys at the end
     of the build (FR-C12, see ``omop_etl.key_checks.check_etl_keys``); ``key_check_callback`` receives the list of
@@ -3254,6 +3285,10 @@ def etl_pcornet(
     _dth_rec = load_death(con, source_dir, site_id=site_id, disambiguate_patids=disambiguate_patids)
     if _dth_rec is not None:
         date_report.append(_dth_rec)
+    with _atomic(con):
+        orphans = drop_orphan_person_rows(con)
+    if orphan_callback is not None:
+        orphan_callback(orphans)
     _enc_path = find_source_file(source_dir, "encounter")
     if _enc_path is not None:  # 0.47.0: payer, DRG and admitting source into payer_plan_period / cost / visit_occurrence
         try:

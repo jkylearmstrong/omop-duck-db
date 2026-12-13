@@ -60,7 +60,7 @@ def test_sample_reconciles_exactly(tmp_path):
     assert t.loc["visit_occurrence", "target_rows"] == t.loc["visit_occurrence", "distinct_ids"]
 
 
-def test_each_drop_is_explained_and_orphans_are_counted(adversarial):
+def test_each_drop_is_explained_and_no_orphans_are_left(adversarial):
     src, db, audit = adversarial
     with duckdb.connect(str(db), read_only=True) as con:
         rep = etl_reconciliation_report(str(src), con, date_audit=audit)
@@ -68,8 +68,8 @@ def test_each_drop_is_explained_and_orphans_are_counted(adversarial):
     assert (dx["source_rows"], dx["missing_id"], dx["distinct_ids"]) == (8, 1, 6)  # the duplicate counts once
     assert (dx["unknown_patient"], dx["dropped_undated"], dx["expected"]) == (1, 1, 4)
     t = _totals(rep).loc["condition_occurrence"]
-    # the package ETL keeps the row of the patient missing from DEMOGRAPHIC (an orphan person_id); the report shows it
-    assert (t["target_rows"], t["orphan_rows"], t["unexplained"], t["status"]) == (5, 1, 0, "orphans")
+    # the row of the patient missing from DEMOGRAPHIC is dropped by the ETL (0.50.0), so no orphan person_id is left
+    assert (t["target_rows"], t["orphan_rows"], t["unexplained"], t["status"]) == (4, 0, 0, "ok")
     assert set(_totals(rep).drop(index="condition_occurrence")["status"]) == {"ok"}
 
 
@@ -122,3 +122,22 @@ def test_script_writes_markdown_and_reads_the_manifest(adversarial, tmp_path):
     text = out.read_text(encoding="utf-8")
     assert "| TOTAL | condition_occurrence |" in text and "orphans" in text
     assert "FAKE-" not in text  # counts only
+
+
+def test_orphan_rows_are_dropped_and_reported(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    for f in SAMPLE.glob("*.csv"):
+        shutil.copy(f, src / f.name)
+    with open(src / "diagnosis.csv", "a", encoding="utf-8") as fh:
+        fh.write("FAKE-DX090,FAKE-P999,,I12,10,2024-01-05,2024-01-05,S,\n")
+    dropped: dict = {}
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        etl_pcornet(str(src), db_path=str(tmp_path / "o.duckdb"), build_schema_flag=True, orphan_callback=dropped.update,
+                    data_cutoff="2025-01-01")
+    assert dropped == {"condition_occurrence": 1}
+    assert "Rows of patients missing from DEMOGRAPHIC dropped: 1 (condition_occurrence 1)" in out.getvalue()
+    with duckdb.connect(str(tmp_path / "o.duckdb"), read_only=True) as con:
+        for t in ("visit_occurrence", "condition_occurrence", "measurement", "drug_exposure", "death"):
+            assert con.execute(f"SELECT COUNT(*) FROM {t} x WHERE NOT EXISTS "
+                               "(SELECT 1 FROM person p WHERE p.person_id = x.person_id)").fetchone()[0] == 0

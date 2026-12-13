@@ -45,9 +45,10 @@ removes a limitation.
 
 ## ETL
 
-- **Rows of patients missing from DEMOGRAPHIC are kept** by the package PCORnet ETL with a `person_id` that has no `person` row
-  (an orphan key). `etl_reconciliation_report` shows them as `orphans`; DQD's foreign-key checks flag them. The site databases of
-  the study are built by a separate builder.
+- **Rows of patients missing from DEMOGRAPHIC are dropped** by the package PCORnet ETL (0.50.0, Kyle's decision 2026-12-13):
+  they cannot enter a cohort (no birth date, sex or observation period). The build prints the count per table and the CLI
+  writes it to the run manifest (`orphan_rows_dropped`). The site databases of the study are built by a separate builder and
+  may still hold such rows; `etl_reconciliation_report` shows them there as `orphans`.
 - Interrupted or partial loads are not tested; rerun a full build (`--build-schema`).
 
 ## Privacy (OMCP)

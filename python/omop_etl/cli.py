@@ -529,6 +529,7 @@ def handle_build(args: argparse.Namespace) -> int:
                 m.add_step(f"date_audit:{r['source']}", r["dated_by_fallback"], dropped_undated=r["dropped_undated"],
                            cdm_table=r["cdm_table"], fallback_by_column=r["fallback_by_column"])
                 for r in report],
+            orphan_callback=lambda dropped: m.add_step("orphan_rows_dropped", sum(dropped.values()), by_table=dropped),
         )
         con = duckdb.connect(args.target, read_only=True)
         try:

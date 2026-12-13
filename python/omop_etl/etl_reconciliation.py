@@ -80,8 +80,8 @@ def etl_reconciliation_report(
     One row per source file found, then one ``TOTAL`` row per target table with ``expected`` (distinct ids, less rows of
     patients missing from the patient file and rows dropped for having no date), ``target_rows``, ``orphan_rows`` (target
     rows whose ``person_id`` is not in ``person``) and ``unexplained`` (``target_rows - orphan_rows - expected``). ``status``
-    is ``ok`` when every row is explained, ``orphans`` when the only extra rows belong to people missing from ``person``
-    (the package ETL keeps such rows), ``check`` when rows are unexplained, and ``not reconciled`` for a target fed by a
+    is ``ok`` when every row is explained, ``orphans`` when the only extra rows belong to people missing from ``person`` (the package
+    ETL drops those since 0.50.0; a database from another builder may still hold them), ``check`` when rows are unexplained, and ``not reconciled`` for a target fed by a
     source that expands rows (VITAL). ``date_audit`` is the list ``etl_pcornet(date_audit_callback=...)`` receives (or the
     run manifest's ``date_audit``); without it undated drops count as unexplained. Duplicate ids are counted once, as the ETL
     loads them. An unknown patient and a missing date on the same row are both subtracted, so ``check`` can be a false alarm
