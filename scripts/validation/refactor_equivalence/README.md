@@ -28,3 +28,24 @@ Rscript -e 'stopifnot(identical(readRDS("before.rds"), readRDS("after.rds")))'
 
 Result for the 2026-12-13 split (main d951136 vs the refactor): Python 97 cases identical, R 98 cases identical. Two
 snapshots of unchanged code are identical too, so the comparison is deterministic.
+
+## run_study
+
+Cases: 20 scenarios on the fake-site fixtures of `tests/test_multisite_anonymous.py` and `tests/test_data_gaps.py` (the
+cohort and feature builders are stand-ins, so a whole run takes seconds): random labels with LOSO, figures and the DOCX
+manuscript; reused features, the pre-0.25 folder layout and stale settings; a comparison with an earlier workbook; the
+privacy check finding a site name; the benchmark and champion options; check-only runs; the legacy preset; sensitivity
+(and its reuse without saved all-stays features); data gaps that fail, are allowed or are listed together; and the input
+errors (unlabelled site, private_dir = out_dir, unknown gap name, observation-period cap too early, stray pinned site).
+
+The clock is frozen, so the timings in the run record are 0. A snapshot records the returned dict and every file under
+the output and private folders: JSON parsed, CSV and Quarto text, parquet frames, workbook cell values, DOCX document XML
+and PNG hashes. XLSX and DOCX files embed their creation time, so their hashes in the output manifest (and the compared
+workbook's hash in the run record) are masked; their contents are compared instead.
+
+```sh
+python scripts/validation/refactor_equivalence/snapshot_run_study.py <repo> before.pkl   # and after.pkl
+python scripts/validation/refactor_equivalence/compare_snapshots.py before.pkl after.pkl
+```
+
+Result for the 2026-12-13 split: 20 scenarios identical (two snapshots of unchanged code are identical too).

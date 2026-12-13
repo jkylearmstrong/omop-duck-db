@@ -806,6 +806,358 @@ def require_manuscript_extra(pdf_scan: bool = True) -> None:
                           name=missing[0])
 
 
+# ---- run_study, step by step (review F7: the function was one 500-line block). Each helper keeps the exact checks, messages,
+# files and order of the code it replaced; snapshot proof in scripts/validation/refactor_equivalence/.
+
+def _study_cohort_params(cohort_params: Mapping[str, Any] | None, age_method: str | None, dec: dict[str, Any]) -> dict[str, Any]:
+    """The cohort parameters of the run; sets ``dec['age_method']`` to the rule actually used."""
+    c_params = dict(cohort_params or PROTOCOL_COHORT_PARAMS)
+    # an explicit age_method wins over cohort_params; the preset's value only fills a cohort_params that does not set one
+    if age_method is not None or "age_method" not in c_params:
+        c_params["age_method"] = dec["age_method"]
+    dec["age_method"] = c_params["age_method"]  # the run record shows the rule that was actually used
+    return c_params
+
+
+def _resolve_run_labels(sites: Sequence[str], site_labels: Any, label_seed: int | None) -> dict[str, str]:
+    if isinstance(site_labels, (str, Path)) and str(site_labels) not in ("random", "ordered"):
+        site_labels = load_site_labels(site_labels)  # a JSON file written by save_site_labels
+    elif isinstance(site_labels, str):
+        site_labels = assign_site_labels(sites, mode=site_labels, seed=label_seed)
+    return validate_site_labels(sites, site_labels or assign_site_labels(sites, mode="ordered"))
+
+
+def _label_mode(site_labels_arg: Any) -> str:
+    """How the labels were given, for the run record (never the mapping itself)."""
+    return ("explicit" if isinstance(site_labels_arg, Mapping) else "file" if isinstance(site_labels_arg, (str, Path)) and
+            str(site_labels_arg) not in ("random", "ordered") else str(site_labels_arg or "ordered"))
+
+
+def _private_run_dir(out: Path, private_dir: str | Path | None) -> Path:
+    priv = Path(private_dir) if private_dir is not None else out.parent / f"{out.name}_private"
+    if priv.resolve() == out.resolve():
+        raise ValueError("private_dir must not be out_dir: out_dir is the shareable folder.")
+    priv.mkdir(parents=True, exist_ok=True)
+    return priv
+
+
+def _check_observation_period_cap(cap: str | None, end: str, c_params: Mapping[str, Any]) -> str | None:
+    if cap is None:
+        return None
+    from omop_etl.build_omop_cdm import _iso_date
+
+    cap = _iso_date(cap, "observation_period_cap")
+    need = pd.Timestamp(end) + pd.Timedelta(days=int(c_params.get("followup_days") or 30))
+    if pd.Timestamp(cap) < need:
+        raise ValueError(f"observation_period_cap ({cap}) is before the study end plus the follow-up window "
+                         f"({need.date()}): the last stays would lose their follow-up.")
+    return cap
+
+
+def _path_scrub(db: Path, sites: Sequence[str], labels: Mapping[str, str]) -> dict[str, str]:
+    """Replacements that keep database paths, the home folder and site keys out of shareable messages."""
+    home = str(Path.home())
+    scrub: dict[str, str] = {str(db.resolve()): "<db_dir>", str(db): "<db_dir>", **({home: "~"} if len(home) > 1 else {})}
+    for s_ in sites:
+        scrub.update({str((db / f"omop_{s_}.duckdb").resolve()): f"<db_dir>/omop_<{labels[s_]}>.duckdb", f"omop_{s_}": f"omop_<{labels[s_]}>",
+                      **({s_: labels[s_]} if len(s_) >= 3 else {})})
+    return scrub
+
+
+class _GapLog:
+    """Every data-gap finding of a run, and the gate that fails it (all sites' findings at once with ``check_only``)."""
+
+    def __init__(self, out: Path, prefix: str, threshold: float, allow: list[str], known_gaps: Any, site_keys: dict[str, str],
+                 check_only: bool):
+        self.out, self.prefix, self.threshold, self.allow = out, prefix, threshold, allow
+        self.known_gaps, self.site_keys, self.check_only = known_gaps, site_keys, check_only
+        self.findings: list[dict[str, Any]] = []
+        self.coverage: dict[str, dict[str, float]] = {}
+        self.geography: dict[str, Any] = {}
+
+    def write(self) -> None:
+        (self.out / f"{self.prefix}_data_gaps.json").write_text(
+            json.dumps({"threshold": self.threshold, "allowed": self.allow, "findings": self.findings,
+                        "share_missing_by_group": self.coverage, "geography": self.geography}, indent=1, default=str), encoding="utf-8")
+
+    def gate(self, new: list[dict[str, Any]]) -> None:
+        from omop_etl.data_gaps import DataGapError, assess, classify_findings
+
+        classify_findings(new, self.known_gaps, self.site_keys)
+        for f_ in new:  # the reason comes from the private known-gaps file and may name a site: it stays out of the shareable record
+            f_.pop("known_reason", None)
+        self.findings.extend(new)
+        try:
+            assess(new, self.allow)
+        except DataGapError:
+            if not self.check_only:  # check_only: keep going, every site's gaps are reported together at the end
+                self.write()
+                raise
+
+
+class _SiteResults:
+    """What the per-site loop collects for pooling and the run record."""
+
+    def __init__(self) -> None:
+        self.frames: list[pd.DataFrame] = []
+        self.atts: list[pd.DataFrame] = []
+        self.all_frames: list[pd.DataFrame] = []
+        self.op_capped: dict[str, Any] = {}
+        self.unit_converted: dict[str, Any] = {}
+        self.combination_share: dict[str, Any] = {}
+        self.qualifying_stays: dict[str, int | None] = {}
+        self.redrawn_total = 0
+        self.site_provenance: dict[str, dict[str, Any]] = {}
+        self.address_used: dict[str, Any] = {}
+
+    def note_meta(self, label: str, meta: Mapping[str, Any]) -> None:
+        if meta.get("observation_period_cap"):
+            self.op_capped[label] = meta["observation_period_cap"]
+        if meta.get("unit_converted"):
+            self.unit_converted[label] = meta["unit_converted"]
+        if meta.get("combination_share"):
+            self.combination_share[label] = meta["combination_share"]
+
+
+def _feature_settings(*, start, end, profile, concept_sets, c_params, attrition_mode, address_table, address_tie_break, undated,
+                      ruca_crosswalk, sdi_table, sdi_cut_points, transfer_source_values, pinned, dec, observation_period_cap,
+                      feature_kwargs) -> dict[str, Any]:
+    """What the saved features of a site depend on: reuse_features refuses features built with other settings."""
+    return json.loads(json.dumps({"window": [start, end], "profile": profile, "concept_sets": concept_sets["sha256"], "cohort_params": c_params, "attrition_mode": attrition_mode,
+                                  "address_table": address_table, "address_tie_break": address_tie_break, "address_undated": undated,
+                                  "ruca": (_file_fingerprint(ruca_crosswalk) or {}).get("sha256", None if ruca_crosswalk is None else "in memory"),
+                                  "sdi": (_file_fingerprint(sdi_table) or {}).get("sha256", None if sdi_table is None else "in memory"),
+                                  "sdi_cut_points": list(sdi_cut_points or ()), "transfer_source_values": list(transfer_source_values),
+                                  "pinned": None if pinned is None else pd.util.hash_pandas_object(pinned, index=False).sum().item(),
+                                  **({"ineligible_draw": dec["ineligible_draw"]} if pinned is not None and dec["ineligible_draw"] != "exclude" else {}),
+                                  **({"observation_period_cap": observation_period_cap} if observation_period_cap is not None else {}),
+                                  "feature_rules": FEATURE_RULES_VERSION,
+                                  "feature_kwargs": feature_kwargs or {}}, default=str, sort_keys=True))
+
+
+def _reuse_site_features(site: str, *, db: Path, out: Path, priv: Path, label: str, settings: Mapping[str, Any], sensitivity: bool,
+                         scrub: Mapping[str, str], gaps: _GapLog, acc: _SiteResults) -> bool:
+    """With reuse_features: loads the saved features of a site (moving pre-0.25 files out of out_dir) and checks they still
+    fit the settings and the database. Returns False when there is nothing to reuse, so the site is built."""
+    from omop_etl.data_gaps import group_missing_shares, sanitize
+
+    f = priv / f"features_{site}.parquet"
+    a = priv / f"attrition_{site}.csv"
+    if not (f.exists() and a.exists()) and (out / f.name).exists() and (out / a.name).exists():
+        shutil.move(str(out / f.name), f)  # a folder from 0.24.0 or earlier: move the site-named files out of the shareable folder
+        shutil.move(str(out / a.name), a)
+        if (out / f"cohort_{site}.parquet").exists():
+            shutil.move(str(out / f"cohort_{site}.parquet"), priv / f"cohort_{site}.parquet")
+    m = priv / f"features_{site}.meta.json"
+    if not (f.exists() and a.exists()):
+        return False
+    df = pd.read_parquet(f).assign(site_anon=label)  # the current labels, even if the saved run used others
+    meta = json.loads(m.read_text(encoding="utf-8")) if m.exists() else {"address_table": "unknown (reused features from before 0.29.0)"}
+    # the cohort build's own period-end warning, saved by 0.35.0 runs before the fix: it repeats the observation_period finding
+    saved = [dict(x, site=label) for x in meta.get("raised", [])
+             if not (x.get("check") == "warning" and " observation periods end on " in str(x.get("message", "")))]
+    if "settings" not in meta:
+        saved.append({"site": label, "check": "stale_features", "severity": "warning",
+                      "message": "reused features were saved before 0.29.0: the settings they were built with are unknown"})
+    elif {**meta["settings"], **_implied_feature_rules(meta)} != settings:
+        saved_settings = {**meta["settings"], **_implied_feature_rules(meta)}
+        diff = sorted(k for k in set(settings) | set(saved_settings) if settings.get(k) != saved_settings.get(k))
+        saved.append({"site": label, "check": "stale_features", "severity": "error",
+                      "message": f"reused features were built with different settings ({', '.join(diff)}); rerun without --reuse-features"})
+    now_prov = _site_provenance(db, site) if (db / f"omop_{site}.duckdb").exists() else None
+    if not meta.get("provenance"):
+        saved.append({"site": label, "check": "pooling_compatibility", "severity": "warning",
+                      "message": "reused features were saved before 0.49.0: the package, DuckDB and vocabulary versions and the "
+                                 "database they were built from are unknown"})
+    elif not meta["provenance"].get("database_fingerprint"):
+        # 0.49.0 could not fingerprint a site database whose vocabulary tables are views over central_vocabulary.duckdb
+        saved.append({"site": label, "check": "pooling_compatibility", "severity": "warning",
+                      "message": "reused features carry no database fingerprint: whether the site database changed since they "
+                                 "were saved is unknown"})
+    elif now_prov is not None and now_prov.get("database_fingerprint") != meta["provenance"].get("database_fingerprint"):
+        saved.append({"site": label, "check": "pooling_compatibility", "severity": "error",
+                      "message": "the site database changed (tables, columns or row counts) since these features were saved; "
+                                 "rerun this site without --reuse-features"})
+    acc.site_provenance[site] = dict(meta.get("provenance") or {**(now_prov or {}), "package_version": None, "duckdb_version": None})
+    acc.address_used[label] = sanitize(str(meta.get("address_table")), scrub)
+    gaps.coverage[label] = group_missing_shares(df, meta.get("feature_groups"))
+    if meta.get("geography"):
+        gaps.geography[label] = {k: v for k, v in meta["geography"].items() if k != "address_table"}
+    gaps.gate(_with_coverage(saved, df, meta, label, gaps.threshold))
+    acc.qualifying_stays[label] = meta.get("qualifying_stays")
+    acc.redrawn_total += int(meta.get("redrawn") or 0)
+    acc.note_meta(label, meta)
+    if sensitivity:
+        fa = priv / f"features_all_{site}.parquet"
+        if not fa.exists():
+            raise ValueError(f"sensitivity=True with reuse_features=True needs the saved all-stays features of every site "
+                             f"({label} has none): rerun once without reuse_features.")
+        acc.all_frames.append(pd.read_parquet(fa).assign(site_anon=label))
+    acc.frames.append(df)
+    acc.atts.append(pd.read_csv(a))
+    return True
+
+
+def _build_site_features(site: str, *, db: Path, priv: Path, labels: Mapping[str, str], settings: Mapping[str, Any],
+                         scrub: Mapping[str, str], gaps: _GapLog, acc: _SiteResults, site_frame_kwargs: Mapping[str, Any]) -> None:
+    """Builds one site's cohort and features, saves them to private_dir and gates its data-gap findings."""
+    import warnings
+
+    from omop_etl.data_gaps import group_missing_shares, sanitize
+
+    label = labels[site]
+    f = priv / f"features_{site}.parquet"
+    a = priv / f"attrition_{site}.csv"
+    m = priv / f"features_{site}.meta.json"
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        df, att, meta = _site_frame(db, site, work=priv, **site_frame_kwargs)
+    df["site_anon"] = labels.get(site, site)
+    acc.site_provenance[site] = dict(meta.get("provenance") or {})
+    every = meta.pop("all_stays_frame", None)
+    if every is not None:
+        every["site_anon"] = labels.get(site, site)
+        every.to_parquet(priv / f"features_all_{site}.parquet")
+        acc.all_frames.append(every)
+    acc.note_meta(label, meta)
+    raised = _caught_findings(caught, label, scrub)
+    acc.address_used[label] = sanitize(str(meta.get("address_table")), scrub)
+    df.to_parquet(f)
+    att.to_csv(a, index=False)
+    m.write_text(json.dumps({**meta, "settings": settings, "raised": [{k: v for k, v in x.items() if k != "site"} for x in raised]}, indent=1, default=str),
+                 encoding="utf-8")
+    gaps.coverage[label] = group_missing_shares(df, meta.get("feature_groups"))
+    if meta.get("geography"):
+        gaps.geography[label] = {k: v for k, v in meta["geography"].items() if k != "address_table"}
+    gaps.gate(_with_coverage(raised, df, meta, label, gaps.threshold))
+    acc.qualifying_stays[label] = meta.get("qualifying_stays")
+    acc.redrawn_total += int(meta.get("redrawn") or 0)
+    acc.frames.append(df)
+    acc.atts.append(att)
+
+
+def _check_site_pooling(acc: _SiteResults, labels: Mapping[str, str], gaps: _GapLog) -> dict[str, Any]:
+    """Every site's features must come from the same package, DuckDB line and vocabulary before they are pooled."""
+    from omop_etl.run_manifest import PoolingCompatibilityError, check_pooling_compatibility
+
+    try:
+        return check_pooling_compatibility({labels[s_]: {"provenance": p_} for s_, p_ in acc.site_provenance.items()},
+                                           checks=("package_version", "duckdb_version", "vocabulary_version", "cdm_version"))
+    except PoolingCompatibilityError as exc:
+        gaps.gate([{"site": "-", "check": "pooling_compatibility", "severity": "error", "message": " ".join(str(exc).split())}])
+        return exc.report
+
+
+def _export_champion_bundles(pooled: pd.DataFrame, res: Mapping[str, Any], priv: Path, *, random_state: int,
+                             holdout_cutoff: str | None) -> dict[str, Any]:
+    from omop_etl.champion import export_study_bundle
+
+    if "XGBoost" not in res["summary"]["tuning"]:
+        raise ValueError("export_champion=True needs XGBoost in the model grid (pip install xgboost).")
+    sel = res["summary"]["tuning"]["XGBoost"]["best_by_f1"]
+    champion = {"full": export_study_bundle(pooled, priv / "champion" / "full", config=sel, benchmark_manifest=res.get("benchmark"),
+                                            random_state=random_state)}
+    if holdout_cutoff:
+        champion["pre_cutoff"] = export_study_bundle(pooled, priv / "champion" / f"pre_{holdout_cutoff}", config=sel,
+                                                     benchmark_manifest=res.get("benchmark"), random_state=random_state,
+                                                     holdout_cutoff=holdout_cutoff)
+    return champion
+
+
+def _stay_sensitivity_run(pooled: pd.DataFrame, all_frames: list[pd.DataFrame], dec: Mapping[str, Any], seeds: Sequence[int],
+                          random_state: int) -> tuple[pd.DataFrame, dict[str, Any]]:
+    from omop_etl.study_report import stay_sensitivity
+
+    every_pooled = apply_lab_decisions(drop_duplicate_predictors(_canonical_order(all_frames)), dec)
+    every_pooled = every_pooled[[c for c in pooled.columns if c in every_pooled.columns]]   # the primary models' columns
+    if {"site_source", "person_id"} <= set(every_pooled.columns) and {"site_source", "person_id"} <= set(pooled.columns):
+        # the primary cohort's patients only: a patient left out of the primary draw (outside a pinned draw) is not in the
+        # sensitivity analyses either, so each seed draw has exactly the primary N (C18 had one stay more)
+        keys_ = pd.MultiIndex.from_frame(pooled[["site_source", "person_id"]].astype(str))
+        every_pooled = every_pooled[pd.MultiIndex.from_frame(every_pooled[["site_source", "person_id"]].astype(str)).isin(keys_)]
+    return stay_sensitivity(every_pooled, seeds, random_state=random_state)
+
+
+def _compare_with_workbook(wb_path: Path, compare_to: str | Path, out: Path, prefix: str) -> tuple[pd.DataFrame, pd.DataFrame]:
+    from omop_etl.manuscript_tables import compare_workbooks, workbook_deltas, workbook_similarity
+
+    summary, diffs = compare_workbooks(wb_path, compare_to)
+    summary.to_csv(out / f"{prefix}_Comparison_Summary.csv", index=False)
+    diffs.to_csv(out / f"{prefix}_Comparison_Differences.csv", index=False)
+    workbook_similarity(wb_path, compare_to).to_csv(out / f"{prefix}_Similarity.csv", index=False)
+    d_cells, d_rows = workbook_deltas(wb_path, compare_to)
+    d_cells.to_csv(out / f"{prefix}_Deltas.csv", index=False)
+    d_rows.to_csv(out / f"{prefix}_Delta_Rows.csv", index=False)
+    return summary, diffs
+
+
+def _privacy_scan(out: Path, staged: list[Path], names: list[str], manuscript_params: Any) -> tuple[dict[str, Any], list]:
+    """Scans out_dir and the staged manuscript for site names; returns (record, hits)."""
+    from omop_etl.run_privacy import scan, scan_files
+
+    hits, skipped = scan(out, names)
+    # the review-board statement and the affiliations may name the institution (Dr. Rubin, 2026-11-18); only the rendered
+    # document is excused, and only inside those passages (C370 withheld its document for its own review-board statement)
+    s_hits, s_skipped = scan_files(staged, names, allowed_passages=_allowed_passages(manuscript_params))
+    hits += s_hits
+    skipped += s_skipped
+    # a document that could not be read is not called clean; images carry no searchable text here
+    unread = [x for x in skipped if not x.split(" (")[0].lower().endswith((".png", ".jpg", ".jpeg", ".svg"))]
+    privacy = {"checked": True, "n_names": len(names), "hits": len(hits), "not_scanned": skipped,
+               "hit_files": sorted({h[0] for h in hits}), "unreadable": unread}
+    if unread and not hits:
+        hits = [(x, 0, "not readable, so not shown to be clean") for x in unread]
+    return privacy, hits
+
+
+def _write_run_records(out: Path, priv: Path, *, prefix, labels, sites, start, end, profile, preset, dec, pinned, acc: _SiteResults,
+                       bmi_fill_used, sens_summary, observation_period_cap, hgb_from_hct, res, pooled, n_qualifying, n_bootstraps,
+                       random_state, timings, c_params, address_table, ruca_crosswalk, sdi_table, sdi_cut_points, transfer_source_values,
+                       label_mode, concept_sets, pinned_stays, compare_to, gaps: _GapLog, doc_record, privacy, run_stamp, pooling,
+                       label_seed, run_args) -> None:
+    """``<prefix>_run.json`` (shareable) and ``<prefix>_run_private.json`` (private_dir: the --sites order and the command line)."""
+    from omop_etl.data_gaps import GAP_CAUSES
+
+    findings = gaps.findings
+    (out / f"{prefix}_run.json").write_text(json.dumps({"n_sites": len(labels), "labels": sorted(labels.values()), "window": [start, end], "profile": profile, "preset": preset, "decisions": dec, "pinned": pinned is not None,
+                                                     **({"random_draw_redrawn": acc.redrawn_total} if pinned is not None else {}),
+                                                       "bmi_fill": bmi_fill_used,
+                                                       **({"sensitivity": sens_summary} if sens_summary else {}),
+                                                       **({"observation_period_cap": {"cap": observation_period_cap, "by_site": dict(sorted(acc.op_capped.items()))}}
+                                                          if observation_period_cap is not None else {}),
+                                                       "unit_converted": dict(sorted(acc.unit_converted.items())),
+                                                       "medication_combination_share": dict(sorted(acc.combination_share.items())),
+                                                       "hemoglobin_from_hematocrit": hgb_from_hct,
+                                                       # the exact model columns, so a count that moves is explained by name (C370: 96, not the 97 expected)
+                                                       "model_features": list((res.get("summary") or {}).get("features") or []),
+                                                       "n": int(len(pooled)), "qualifying_stays": n_qualifying, "bootstraps": n_bootstraps, "random_state": random_state, "timings_seconds": timings,
+                                                       "cohort_params": json.loads(json.dumps(c_params, default=str)),
+                                                       "address_table": {"requested": address_table, "used": dict(sorted(acc.address_used.items()))},
+                                                       "sdoh": {"on": ruca_crosswalk is not None and sdi_table is not None, "sdi_cut_points": list(sdi_cut_points or ())},
+                                                       "transfer_source_values": list(transfer_source_values), "site_labels": label_mode,
+                                                       "concept_sets": concept_sets,
+                                                       "inputs": {k: v for k, v in {"ruca_crosswalk": _file_fingerprint(ruca_crosswalk), "sdi_table": _file_fingerprint(sdi_table),
+                                                                                     "pinned_stays": _file_fingerprint(pinned_stays), "compare_to": _file_fingerprint(compare_to)}.items() if v},
+                                                       "data_checks": {"threshold": gaps.threshold, "allowed": gaps.allow, "findings": findings,
+                                                                       "share_missing_by_group": dict(sorted(gaps.coverage.items())),
+                                                                       "geography": dict(sorted(gaps.geography.items())),
+                                                                       "n_errors_allowed": sum(1 for x in findings if x.get("severity") == "error"),
+                                                                       "n_warnings": sum(1 for x in findings if x.get("severity") == "warning"),
+                                                                       "by_cause": {c: sum(1 for x in findings if x.get("cause") == c) for c in GAP_CAUSES},
+                                                                       "n_unexpected": sum(1 for x in findings if not x.get("expected")),
+                                                                       "known_source_gaps": len(gaps.known_gaps)},
+                                                       "document": doc_record, "privacy_check": privacy, "environment": run_environment(),
+                                                       "provenance": run_stamp,
+                                                       "pooling_compatibility": {"checked": sorted(pooling["values"]),
+                                                                                 "differences": [d["check"] for d in pooling["differences"]],
+                                                                                 "allowed": pooling["allowed"]}}, indent=1, default=str), encoding="utf-8")
+    # what only the operating site may see: the --sites order and the command line (with real names they reveal the labels)
+    (priv / f"{prefix}_run_private.json").write_text(json.dumps({"sites": list(sites), "label_seed": label_seed, "address_table_by_site":
+                                                                {s_: acc.address_used.get(labels[s_]) for s_ in sites}, "run_args": dict(run_args or {}),
+                                                                "provenance_by_site": {s_: acc.site_provenance.get(s_) for s_ in sites}},
+                                                               indent=1, default=str), encoding="utf-8")
+
+
 def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], site_labels: Mapping[str, str] | str | Path | None = None, label_seed: int | None = None, labels_out: str | Path | None = None,
               start: str = "2017-01-01", end: str = "2022-09-30", cohort_params: Mapping[str, Any] | None = None, profile: str | None = "ederri",
               pinned_stays: str | Path | pd.DataFrame | None = None, ruca_crosswalk: str | Path | None = None, sdi_table: str | Path | None = None,
@@ -889,7 +1241,10 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
     file under that stamp (:func:`write_output_manifest`)."""
     if document and not check_only:
         require_manuscript_extra(pdf_scan=privacy_check and "pdf" in [str(f).lower() for f in document_formats])
-    from omop_etl.manuscript_tables import compare_workbooks, manuscript_workbook
+    import time
+
+    from omop_etl.data_gaps import assess, collapse_concept_set_exclusions, load_known_source_gaps
+    from omop_etl.manuscript_tables import manuscript_workbook
     from omop_etl.study_report import build_study_tables
 
     dec = resolve_decisions(preset, attrition_mode=attrition_mode, table5=table5, sdi_missing_term=sdi_missing_term,
@@ -899,56 +1254,23 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
                             ineligible_draw=ineligible_draw, acute_labs=acute_labs)
     attrition_mode, table5, sdi_missing_term, address_tie_break = (dec["attrition_mode"], dec["table5"], dec["sdi_missing_term"], dec["address_tie_break"])
     undated = dec["address_undated"]
-    c_params = dict(cohort_params or PROTOCOL_COHORT_PARAMS)
-    # an explicit age_method wins over cohort_params; the preset's value only fills a cohort_params that does not set one
-    if age_method is not None or "age_method" not in c_params:
-        c_params["age_method"] = dec["age_method"]
-    dec["age_method"] = c_params["age_method"]  # the run record shows the rule that was actually used
+    c_params = _study_cohort_params(cohort_params, age_method, dec)
     db, out = Path(db_dir), Path(out_dir)
     site_labels_arg = site_labels
     out.mkdir(parents=True, exist_ok=True)
-    if isinstance(site_labels, (str, Path)) and str(site_labels) not in ("random", "ordered"):
-        site_labels = load_site_labels(site_labels)  # a JSON file written by save_site_labels
-    elif isinstance(site_labels, str):
-        site_labels = assign_site_labels(sites, mode=site_labels, seed=label_seed)
-    labels = validate_site_labels(sites, site_labels or assign_site_labels(sites, mode="ordered"))
-    priv = Path(private_dir) if private_dir is not None else out.parent / f"{out.name}_private"
-    if priv.resolve() == out.resolve():
-        raise ValueError("private_dir must not be out_dir: out_dir is the shareable folder.")
-    priv.mkdir(parents=True, exist_ok=True)
+    labels = _resolve_run_labels(sites, site_labels, label_seed)
+    priv = _private_run_dir(out, private_dir)
     if labels_out is not None:
         save_site_labels(labels, labels_out)
     pinned = None if pinned_stays is None else (pd.read_csv(pinned_stays) if isinstance(pinned_stays, (str, Path)) else pinned_stays)
-    import time
-    import warnings
-
-    from omop_etl.data_gaps import GAP_CAUSES, DataGapError, assess, group_missing_shares, sanitize
 
     allow = [str(x) for x in (allow_data_gaps or ())]
     assess([], allow)  # unknown names are refused before any site is built
-    from omop_etl.data_gaps import classify_findings, collapse_concept_set_exclusions, load_known_source_gaps
-
     known_gaps = load_known_source_gaps(known_source_gaps)
-    site_keys = {labels[s_]: s_ for s_ in sites}
-    if observation_period_cap is not None:
-        from omop_etl.build_omop_cdm import _iso_date
+    gaps = _GapLog(out, prefix, data_gap_threshold, allow, known_gaps, {labels[s_]: s_ for s_ in sites}, check_only)
+    observation_period_cap = _check_observation_period_cap(observation_period_cap, end, c_params)
+    scrub = _path_scrub(db, sites, labels)
 
-        observation_period_cap = _iso_date(observation_period_cap, "observation_period_cap")
-        need = pd.Timestamp(end) + pd.Timedelta(days=int(c_params.get("followup_days") or 30))
-        if pd.Timestamp(observation_period_cap) < need:
-            raise ValueError(f"observation_period_cap ({observation_period_cap}) is before the study end plus the follow-up window "
-                             f"({need.date()}): the last stays would lose their follow-up.")
-    findings: list[dict[str, Any]] = []
-    address_used: dict[str, Any] = {}
-    coverage: dict[str, dict[str, float]] = {}
-    geography: dict[str, Any] = {}
-    home = str(Path.home())
-    scrub: dict[str, str] = {str(db.resolve()): "<db_dir>", str(db): "<db_dir>", **({home: "~"} if len(home) > 1 else {})}
-    for s_ in sites:
-        scrub.update({str((db / f"omop_{s_}.duckdb").resolve()): f"<db_dir>/omop_<{labels[s_]}>.duckdb", f"omop_{s_}": f"omop_<{labels[s_]}>",
-                      **({s_: labels[s_]} if len(s_) >= 3 else {})})
-
-    # what the saved features of a site depend on: reuse_features refuses features built with other settings
     from omop_etl.concept_sets import concept_set_version_fingerprint, legacy_feature_codes
 
     concept_sets = concept_set_version_fingerprint(dec["concept_sets"])
@@ -961,178 +1283,60 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
             allow.append("concept_set_coverage")
     # how a missing in-stay BMI is filled (extract_benchmark_features' default for the profile); the Methods text describes it
     bmi_fill_used = (feature_kwargs or {}).get("bmi_fill") or ("derive_lookback" if profile in ("ederri", "both") else "derive")
-    settings = json.loads(json.dumps({"window": [start, end], "profile": profile, "concept_sets": concept_sets["sha256"], "cohort_params": c_params, "attrition_mode": attrition_mode,
-                                      "address_table": address_table, "address_tie_break": address_tie_break, "address_undated": undated,
-                                      "ruca": (_file_fingerprint(ruca_crosswalk) or {}).get("sha256", None if ruca_crosswalk is None else "in memory"),
-                                      "sdi": (_file_fingerprint(sdi_table) or {}).get("sha256", None if sdi_table is None else "in memory"),
-                                      "sdi_cut_points": list(sdi_cut_points or ()), "transfer_source_values": list(transfer_source_values),
-                                      "pinned": None if pinned is None else pd.util.hash_pandas_object(pinned, index=False).sum().item(),
-                                      **({"ineligible_draw": dec["ineligible_draw"]} if pinned is not None and dec["ineligible_draw"] != "exclude" else {}),
-                                      **({"observation_period_cap": observation_period_cap} if observation_period_cap is not None else {}),
-                                      "feature_rules": FEATURE_RULES_VERSION,
-                                      "feature_kwargs": feature_kwargs or {}}, default=str, sort_keys=True))
-
-    def _write_gaps() -> None:
-        (out / f"{prefix}_data_gaps.json").write_text(json.dumps({"threshold": data_gap_threshold, "allowed": allow, "findings": findings,
-                                                                "share_missing_by_group": coverage, "geography": geography},
-                                                               indent=1, default=str), encoding="utf-8")
-
-    def _gate(new: list[dict[str, Any]]) -> None:
-        classify_findings(new, known_gaps, site_keys)
-        for f_ in new:  # the reason comes from the private known-gaps file and may name a site: it stays out of the shareable record
-            f_.pop("known_reason", None)
-        findings.extend(new)
-        try:
-            assess(new, allow)
-        except DataGapError:
-            if not check_only:  # check_only: keep going, every site's gaps are reported together at the end
-                _write_gaps()
-                raise
+    settings = _feature_settings(start=start, end=end, profile=profile, concept_sets=concept_sets, c_params=c_params,
+                                 attrition_mode=attrition_mode, address_table=address_table, address_tie_break=address_tie_break,
+                                 undated=undated, ruca_crosswalk=ruca_crosswalk, sdi_table=sdi_table, sdi_cut_points=sdi_cut_points,
+                                 transfer_source_values=transfer_source_values, pinned=pinned, dec=dec,
+                                 observation_period_cap=observation_period_cap, feature_kwargs=feature_kwargs)
 
     if compare_to is not None and preset == "package":
-        findings.extend(classify_findings([{"site": "-", "check": "preset", "severity": "warning", "cause": "intentional",
-                         "message": "--compare-to with the default preset 'package': a workbook delivered under another preset (such as "
-                                    "delivered_2026_11_11) differs in its decisions too, so not every difference is a data difference"}]))
+        from omop_etl.data_gaps import classify_findings
 
+        gaps.findings.extend(classify_findings([{"site": "-", "check": "preset", "severity": "warning", "cause": "intentional",
+                             "message": "--compare-to with the default preset 'package': a workbook delivered under another preset (such as "
+                                        "delivered_2026_11_11) differs in its decisions too, so not every difference is a data difference"}]))
     if pinned is not None and "site_source" in pinned:
         stray = sorted(set(pinned["site_source"].dropna().astype(str)) - set(map(str, sites)))
         if stray:
-            _gate([{"site": "-", "check": "pinned", "severity": "error",
-                    "message": f"the pinned stay list names {len(stray)} site(s) that are not in --sites; their stays are not used"}])
+            gaps.gate([{"site": "-", "check": "pinned", "severity": "error",
+                        "message": f"the pinned stay list names {len(stray)} site(s) that are not in --sites; their stays are not used"}])
 
     t_start = time.time()
     timings: dict[str, float] = {}
-    frames, atts, all_frames = [], [], []
-    op_capped: dict[str, Any] = {}
-    unit_converted: dict[str, Any] = {}
-    combination_share: dict[str, Any] = {}
-    qualifying_stays: dict[str, int | None] = {}
-    redrawn_total = 0
-    site_provenance: dict[str, dict[str, Any]] = {}
+    acc = _SiteResults()
+    site_frame_kwargs = dict(start=start, end=end, params=c_params, profile=profile, pinned=pinned, ruca=ruca_crosswalk, sdi=sdi_table,
+                             cuts=sdi_cut_points, address_table=address_table, transfer_source_values=transfer_source_values,
+                             feature_kwargs={"address_tie_break": address_tie_break, "address_undated": undated, **dict(feature_kwargs or {})},
+                             attrition_mode=attrition_mode, redraw=dec["ineligible_draw"] == "redraw", random_state=random_state,
+                             observation_period_cap=observation_period_cap, all_stays=sensitivity)
     for site in sites:
         t_site = time.time()
-        f = priv / f"features_{site}.parquet"
-        a = priv / f"attrition_{site}.csv"
-        if reuse_features and not (f.exists() and a.exists()) and (out / f.name).exists() and (out / a.name).exists():
-            shutil.move(str(out / f.name), f)  # a folder from 0.24.0 or earlier: move the site-named files out of the shareable folder
-            shutil.move(str(out / a.name), a)
-            if (out / f"cohort_{site}.parquet").exists():
-                shutil.move(str(out / f"cohort_{site}.parquet"), priv / f"cohort_{site}.parquet")
-        m = priv / f"features_{site}.meta.json"
-        if reuse_features and f.exists() and a.exists():
-            df = pd.read_parquet(f).assign(site_anon=labels[site])  # the current labels, even if the saved run used others
-            meta = json.loads(m.read_text(encoding="utf-8")) if m.exists() else {"address_table": "unknown (reused features from before 0.29.0)"}
-            # the cohort build's own period-end warning, saved by 0.35.0 runs before the fix: it repeats the observation_period finding
-            saved = [dict(x, site=labels[site]) for x in meta.get("raised", [])
-                     if not (x.get("check") == "warning" and " observation periods end on " in str(x.get("message", "")))]
-            if "settings" not in meta:
-                saved.append({"site": labels[site], "check": "stale_features", "severity": "warning",
-                              "message": "reused features were saved before 0.29.0: the settings they were built with are unknown"})
-            elif {**meta["settings"], **_implied_feature_rules(meta)} != settings:
-                saved_settings = {**meta["settings"], **_implied_feature_rules(meta)}
-                diff = sorted(k for k in set(settings) | set(saved_settings) if settings.get(k) != saved_settings.get(k))
-                saved.append({"site": labels[site], "check": "stale_features", "severity": "error",
-                              "message": f"reused features were built with different settings ({', '.join(diff)}); rerun without --reuse-features"})
-            now_prov = _site_provenance(db, site) if (db / f"omop_{site}.duckdb").exists() else None
-            if not meta.get("provenance"):
-                saved.append({"site": labels[site], "check": "pooling_compatibility", "severity": "warning",
-                              "message": "reused features were saved before 0.49.0: the package, DuckDB and vocabulary versions and the "
-                                         "database they were built from are unknown"})
-            elif not meta["provenance"].get("database_fingerprint"):
-                # 0.49.0 could not fingerprint a site database whose vocabulary tables are views over central_vocabulary.duckdb
-                saved.append({"site": labels[site], "check": "pooling_compatibility", "severity": "warning",
-                              "message": "reused features carry no database fingerprint: whether the site database changed since they "
-                                         "were saved is unknown"})
-            elif now_prov is not None and now_prov.get("database_fingerprint") != meta["provenance"].get("database_fingerprint"):
-                saved.append({"site": labels[site], "check": "pooling_compatibility", "severity": "error",
-                              "message": "the site database changed (tables, columns or row counts) since these features were saved; "
-                                         "rerun this site without --reuse-features"})
-            site_provenance[site] = dict(meta.get("provenance") or {**(now_prov or {}), "package_version": None, "duckdb_version": None})
-            address_used[labels[site]] = sanitize(str(meta.get("address_table")), scrub)
-            coverage[labels[site]] = group_missing_shares(df, meta.get("feature_groups"))
-            if meta.get("geography"):
-                geography[labels[site]] = {k: v for k, v in meta["geography"].items() if k != "address_table"}
-            _gate(_with_coverage(saved, df, meta, labels[site], data_gap_threshold))
-            qualifying_stays[labels[site]] = meta.get("qualifying_stays")
-            redrawn_total += int(meta.get("redrawn") or 0)
-            if meta.get("observation_period_cap"):
-                op_capped[labels[site]] = meta["observation_period_cap"]
-            if meta.get("unit_converted"):
-                unit_converted[labels[site]] = meta["unit_converted"]
-            if meta.get("combination_share"):
-                combination_share[labels[site]] = meta["combination_share"]
-            if sensitivity:
-                fa = priv / f"features_all_{site}.parquet"
-                if not fa.exists():
-                    raise ValueError(f"sensitivity=True with reuse_features=True needs the saved all-stays features of every site "
-                                     f"({labels[site]} has none): rerun once without reuse_features.")
-                all_frames.append(pd.read_parquet(fa).assign(site_anon=labels[site]))
-            frames.append(df)
-            atts.append(pd.read_csv(a))
+        if reuse_features and _reuse_site_features(site, db=db, out=out, priv=priv, label=labels[site], settings=settings,
+                                                   sensitivity=sensitivity, scrub=scrub, gaps=gaps, acc=acc):
             continue
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            df, att, meta = _site_frame(db, site, start=start, end=end, params=c_params, profile=profile, pinned=pinned,
-                                        ruca=ruca_crosswalk, sdi=sdi_table, cuts=sdi_cut_points, address_table=address_table,
-                                        transfer_source_values=transfer_source_values, feature_kwargs={"address_tie_break": address_tie_break, "address_undated": undated, **dict(feature_kwargs or {})}, work=priv,
-                                        attrition_mode=attrition_mode, redraw=dec["ineligible_draw"] == "redraw", random_state=random_state,
-                                        observation_period_cap=observation_period_cap, all_stays=sensitivity)
-        df["site_anon"] = labels.get(site, site)
-        site_provenance[site] = dict(meta.get("provenance") or {})
-        every = meta.pop("all_stays_frame", None)
-        if every is not None:
-            every["site_anon"] = labels.get(site, site)
-            every.to_parquet(priv / f"features_all_{site}.parquet")
-            all_frames.append(every)
-        if meta.get("observation_period_cap"):
-            op_capped[labels[site]] = meta["observation_period_cap"]
-        if meta.get("unit_converted"):
-            unit_converted[labels[site]] = meta["unit_converted"]
-        if meta.get("combination_share"):
-            combination_share[labels[site]] = meta["combination_share"]
-        raised = _caught_findings(caught, labels[site], scrub)
-        address_used[labels[site]] = sanitize(str(meta.get("address_table")), scrub)
-        df.to_parquet(f)
-        att.to_csv(a, index=False)
-        m.write_text(json.dumps({**meta, "settings": settings, "raised": [{k: v for k, v in x.items() if k != "site"} for x in raised]}, indent=1, default=str),
-                     encoding="utf-8")
-        coverage[labels[site]] = group_missing_shares(df, meta.get("feature_groups"))
-        if meta.get("geography"):
-            geography[labels[site]] = {k: v for k, v in meta["geography"].items() if k != "address_table"}
-        _gate(_with_coverage(raised, df, meta, labels[site], data_gap_threshold))
-        qualifying_stays[labels[site]] = meta.get("qualifying_stays")
-        redrawn_total += int(meta.get("redrawn") or 0)
-        frames.append(df)
-        atts.append(att)
+        _build_site_features(site, db=db, priv=priv, labels=labels, settings=settings, scrub=scrub, gaps=gaps, acc=acc,
+                             site_frame_kwargs=site_frame_kwargs)
         timings[f"site_{labels.get(site, site)}"] = round(time.time() - t_site, 1)  # keyed by the anonymous letter: the run record is shareable and must not name sites
-    # every site's features must come from the same package, DuckDB line and vocabulary before they are pooled
-    from omop_etl.run_manifest import PoolingCompatibilityError, check_pooling_compatibility
-
-    try:
-        pooling = check_pooling_compatibility({labels[s_]: {"provenance": p_} for s_, p_ in site_provenance.items()},
-                                              checks=("package_version", "duckdb_version", "vocabulary_version", "cdm_version"))
-    except PoolingCompatibilityError as exc:
-        pooling = exc.report
-        _gate([{"site": "-", "check": "pooling_compatibility", "severity": "error", "message": " ".join(str(exc).split())}])
-    findings[:] = collapse_concept_set_exclusions(findings)   # an intentional concept-set exclusion is listed once per study
+    pooling = _check_site_pooling(acc, labels, gaps)
+    gaps.findings[:] = collapse_concept_set_exclusions(gaps.findings)   # an intentional concept-set exclusion is listed once per study
     if check_only:
-        _write_gaps()
-        assess(findings, allow)  # raises with every site's gaps at once
-        return {"data_checks": findings, "address_table": address_used, "share_missing_by_group": coverage, "geography": geography,
-                "private_dir": priv, "checked_only": True}
-    pooled = _canonical_order(frames)
+        gaps.write()
+        assess(gaps.findings, allow)  # raises with every site's gaps at once
+        return {"data_checks": gaps.findings, "address_table": acc.address_used, "share_missing_by_group": gaps.coverage,
+                "geography": gaps.geography, "private_dir": priv, "checked_only": True}
+    pooled = _canonical_order(acc.frames)
     hgb_from_hct = hemoglobin_is_hematocrit(pooled)
     pooled = apply_lab_decisions(drop_duplicate_predictors(pooled), dec)  # Methods 2.2, Tables 1 and 4 and the models alike
-    attrition = pd.concat(atts, ignore_index=True)
+    attrition = pd.concat(acc.atts, ignore_index=True)
     # Figure 1 always shows every step down to the analysed cohort, the grant protocol window included, so the figure, the text and
     # the tables give the same N; consort_final_steps only decides whether Table S3 of the workbook lists the last two steps
     first = figure1_attrition(attrition, start, end)
     if int(first["subjects_retained"].iloc[-1]) != int(len(pooled)):
-        _gate([{"site": "all", "check": "figure1_cohort", "severity": "warning",
-                "message": f"Figure 1 ends at {int(first['subjects_retained'].iloc[-1]):,} patients but the analysed cohort has {len(pooled):,}"}])
+        gaps.gate([{"site": "all", "check": "figure1_cohort", "severity": "warning",
+                    "message": f"Figure 1 ends at {int(first['subjects_retained'].iloc[-1]):,} patients but the analysed cohort has {len(pooled):,}"}])
     if not dec["consort_final_steps"]:
         attrition = attrition[~_final_steps(attrition)].reset_index(drop=True)
-    qualifying = [qualifying_stays.get(labels[s_]) for s_ in sites]
+    qualifying = [acc.qualifying_stays.get(labels[s_]) for s_ in sites]
     n_qualifying = sum(qualifying) if qualifying and all(q is not None for q in qualifying) else None
     t_tab = time.time()
     res = build_study_tables(pooled, out, prefix=prefix, n_bootstraps=n_bootstraps, loso=loso, attrition=first, figures=figures, workbook=False,
@@ -1141,18 +1345,8 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
     timings["tables_figures"] = round(time.time() - t_tab, 1)
     champion: dict[str, Any] | None = None
     if export_champion:
-        from omop_etl.champion import export_study_bundle
-
         t_ch = time.time()
-        if "XGBoost" not in res["summary"]["tuning"]:
-            raise ValueError("export_champion=True needs XGBoost in the model grid (pip install xgboost).")
-        sel = res["summary"]["tuning"]["XGBoost"]["best_by_f1"]
-        champion = {"full": export_study_bundle(pooled, priv / "champion" / "full", config=sel, benchmark_manifest=res.get("benchmark"),
-                                                random_state=random_state)}
-        if holdout_cutoff:
-            champion["pre_cutoff"] = export_study_bundle(pooled, priv / "champion" / f"pre_{holdout_cutoff}", config=sel,
-                                                         benchmark_manifest=res.get("benchmark"), random_state=random_state,
-                                                         holdout_cutoff=holdout_cutoff)
+        champion = _export_champion_bundles(pooled, res, priv, random_state=random_state, holdout_cutoff=holdout_cutoff)
         timings["champion_bundles"] = round(time.time() - t_ch, 1)
     wb = manuscript_workbook(pooled, res["tables"], out / f"{prefix}_Manuscript_Tables.xlsx", attrition=attrition, site_labels=labels, min_cell=min_cell,
                              title=document_title or f"{prefix} manuscript tables", byline=f"Authors: {document_author}" if document_author else "",
@@ -1172,36 +1366,14 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
         warnings.warn(DataGapWarning(f"BMI by age not written: {e}", "bmi_by_age"), stacklevel=2)
     sens_summary = None
     if sensitivity:
-        from omop_etl.study_report import stay_sensitivity
-
         t_sens = time.time()
-        every_pooled = apply_lab_decisions(drop_duplicate_predictors(_canonical_order(all_frames)), dec)
-        every_pooled = every_pooled[[c for c in pooled.columns if c in every_pooled.columns]]   # the primary models' columns
-        if {"site_source", "person_id"} <= set(every_pooled.columns) and {"site_source", "person_id"} <= set(pooled.columns):
-            # the primary cohort's patients only: a patient left out of the primary draw (outside a pinned draw) is not in the
-            # sensitivity analyses either, so each seed draw has exactly the primary N (C18 had one stay more)
-            keys_ = pd.MultiIndex.from_frame(pooled[["site_source", "person_id"]].astype(str))
-            every_pooled = every_pooled[pd.MultiIndex.from_frame(every_pooled[["site_source", "person_id"]].astype(str)).isin(keys_)]
-        sens_tab, sens_summary = stay_sensitivity(every_pooled, sensitivity_seeds, random_state=random_state)
+        sens_tab, sens_summary = _stay_sensitivity_run(pooled, acc.all_frames, dec, sensitivity_seeds, random_state)
         sens_tab.to_csv(out / f"{prefix}_Sensitivity.csv", index=False)
         res["files"].append(str(out / f"{prefix}_Sensitivity.csv"))
         timings["sensitivity"] = round(time.time() - t_sens, 1)
         if n_qualifying is not None:  # the same stays by definition: one count in the text (reused features from before the fix)
             n_qualifying = int(sens_summary["all_stays_n"])
-    comparison = None
-    if compare_to is not None:
-        summary, diffs = compare_workbooks(wb["path"], compare_to)
-        summary.to_csv(out / f"{prefix}_Comparison_Summary.csv", index=False)
-        diffs.to_csv(out / f"{prefix}_Comparison_Differences.csv", index=False)
-        from omop_etl.manuscript_tables import workbook_similarity
-
-        workbook_similarity(wb["path"], compare_to).to_csv(out / f"{prefix}_Similarity.csv", index=False)
-        from omop_etl.manuscript_tables import workbook_deltas
-
-        d_cells, d_rows = workbook_deltas(wb["path"], compare_to)
-        d_cells.to_csv(out / f"{prefix}_Deltas.csv", index=False)
-        d_rows.to_csv(out / f"{prefix}_Delta_Rows.csv", index=False)
-        comparison = (summary, diffs)
+    comparison = None if compare_to is None else _compare_with_workbook(wb["path"], compare_to, out, prefix)
     files = res["files"] + [str(wb["path"])]
     doc_record: dict[str, Any] = {"requested": bool(document)}
     staged: list[Path] = []
@@ -1219,7 +1391,7 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
                                             "random_state": random_state, "preset": preset, "environment": run_environment(),
                                             "cohort_params": c_params, "qualifying_stays": n_qualifying,
                                             "hemoglobin_from_hematocrit": hgb_from_hct,  # the record has it; the live text needs it too (Kyle, 0.37.0 review)
-                                            **({"random_draw_redrawn": redrawn_total} if pinned is not None else {}), "bmi_fill": bmi_fill_used,
+                                            **({"random_draw_redrawn": acc.redrawn_total} if pinned is not None else {}), "bmi_fill": bmi_fill_used,
                                             **({"sensitivity": sens_summary} if sens_summary else {}),
                                             # the text names the fixed SDI cut points and the observation-period cap (0.36.1); the
                                             # document is rendered before the run record is written, so pass them as the record has them
@@ -1234,22 +1406,9 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
     privacy: dict[str, Any] = {"checked": False}
     hits: list = []
     if privacy_check:
-        from omop_etl.run_privacy import scan, scan_files
-
         names = _privacy_names(sites, labels, site_names)
         if names:
-            hits, skipped = scan(out, names)
-            # the review-board statement and the affiliations may name the institution (Dr. Rubin, 2026-11-18); only the rendered
-            # document is excused, and only inside those passages (C370 withheld its document for its own review-board statement)
-            s_hits, s_skipped = scan_files(staged, names, allowed_passages=_allowed_passages(manuscript_params))
-            hits += s_hits
-            skipped += s_skipped
-            # a document that could not be read is not called clean; images carry no searchable text here
-            unread = [x for x in skipped if not x.split(" (")[0].lower().endswith((".png", ".jpg", ".jpeg", ".svg"))]
-            privacy = {"checked": True, "n_names": len(names), "hits": len(hits), "not_scanned": skipped,
-                       "hit_files": sorted({h[0] for h in hits}), "unreadable": unread}
-            if unread and not hits:
-                hits = [(x, 0, "not readable, so not shown to be clean") for x in unread]
+            privacy, hits = _privacy_scan(out, staged, names, manuscript_params)
     if staged and not hits:
         for p_ in staged:
             shutil.move(str(p_), out / p_.name)
@@ -1259,46 +1418,15 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
                            "note": "; ".join(x for x in [doc_record.get("note"), "withheld: the privacy check found a site name; nothing was written to the output folder"] if x)})
     shutil.rmtree(stage, ignore_errors=True)
     timings["total"] = round(time.time() - t_start, 1)
-    run_stamp = _pooled_provenance(site_provenance)
-    label_mode = ("explicit" if isinstance(site_labels_arg, Mapping) else "file" if isinstance(site_labels_arg, (str, Path)) and
-                  str(site_labels_arg) not in ("random", "ordered") else str(site_labels_arg or "ordered"))
-    (out / f"{prefix}_run.json").write_text(json.dumps({"n_sites": len(labels), "labels": sorted(labels.values()), "window": [start, end], "profile": profile, "preset": preset, "decisions": dec, "pinned": pinned is not None,
-                                                     **({"random_draw_redrawn": redrawn_total} if pinned is not None else {}),
-                                                       "bmi_fill": bmi_fill_used,
-                                                       **({"sensitivity": sens_summary} if sens_summary else {}),
-                                                       **({"observation_period_cap": {"cap": observation_period_cap, "by_site": dict(sorted(op_capped.items()))}}
-                                                          if observation_period_cap is not None else {}),
-                                                       "unit_converted": dict(sorted(unit_converted.items())),
-                                                       "medication_combination_share": dict(sorted(combination_share.items())),
-                                                       "hemoglobin_from_hematocrit": hgb_from_hct,
-                                                       # the exact model columns, so a count that moves is explained by name (C370: 96, not the 97 expected)
-                                                       "model_features": list((res.get("summary") or {}).get("features") or []),
-                                                       "n": int(len(pooled)), "qualifying_stays": n_qualifying, "bootstraps": n_bootstraps, "random_state": random_state, "timings_seconds": timings,
-                                                       "cohort_params": json.loads(json.dumps(c_params, default=str)),
-                                                       "address_table": {"requested": address_table, "used": dict(sorted(address_used.items()))},
-                                                       "sdoh": {"on": ruca_crosswalk is not None and sdi_table is not None, "sdi_cut_points": list(sdi_cut_points or ())},
-                                                       "transfer_source_values": list(transfer_source_values), "site_labels": label_mode,
-                                                       "concept_sets": concept_sets,
-                                                       "inputs": {k: v for k, v in {"ruca_crosswalk": _file_fingerprint(ruca_crosswalk), "sdi_table": _file_fingerprint(sdi_table),
-                                                                                     "pinned_stays": _file_fingerprint(pinned_stays), "compare_to": _file_fingerprint(compare_to)}.items() if v},
-                                                       "data_checks": {"threshold": data_gap_threshold, "allowed": allow, "findings": findings,
-                                                                       "share_missing_by_group": dict(sorted(coverage.items())),
-                                                                       "geography": dict(sorted(geography.items())),
-                                                                       "n_errors_allowed": sum(1 for x in findings if x.get("severity") == "error"),
-                                                                       "n_warnings": sum(1 for x in findings if x.get("severity") == "warning"),
-                                                                       "by_cause": {c: sum(1 for x in findings if x.get("cause") == c) for c in GAP_CAUSES},
-                                                                       "n_unexpected": sum(1 for x in findings if not x.get("expected")),
-                                                                       "known_source_gaps": len(known_gaps)},
-                                                       "document": doc_record, "privacy_check": privacy, "environment": run_environment(),
-                                                       "provenance": run_stamp,
-                                                       "pooling_compatibility": {"checked": sorted(pooling["values"]),
-                                                                                 "differences": [d["check"] for d in pooling["differences"]],
-                                                                                 "allowed": pooling["allowed"]}}, indent=1, default=str), encoding="utf-8")
-    # what only the operating site may see: the --sites order and the command line (with real names they reveal the labels)
-    (priv / f"{prefix}_run_private.json").write_text(json.dumps({"sites": list(sites), "label_seed": label_seed, "address_table_by_site":
-                                                                {s_: address_used.get(labels[s_]) for s_ in sites}, "run_args": dict(run_args or {}),
-                                                                "provenance_by_site": {s_: site_provenance.get(s_) for s_ in sites}},
-                                                               indent=1, default=str), encoding="utf-8")
+    run_stamp = _pooled_provenance(acc.site_provenance)
+    _write_run_records(out, priv, prefix=prefix, labels=labels, sites=sites, start=start, end=end, profile=profile, preset=preset, dec=dec,
+                       pinned=pinned, acc=acc, bmi_fill_used=bmi_fill_used, sens_summary=sens_summary,
+                       observation_period_cap=observation_period_cap, hgb_from_hct=hgb_from_hct, res=res, pooled=pooled,
+                       n_qualifying=n_qualifying, n_bootstraps=n_bootstraps, random_state=random_state, timings=timings, c_params=c_params,
+                       address_table=address_table, ruca_crosswalk=ruca_crosswalk, sdi_table=sdi_table, sdi_cut_points=sdi_cut_points,
+                       transfer_source_values=transfer_source_values, label_mode=_label_mode(site_labels_arg), concept_sets=concept_sets,
+                       pinned_stays=pinned_stays, compare_to=compare_to, gaps=gaps, doc_record=doc_record, privacy=privacy,
+                       run_stamp=run_stamp, pooling=pooling, label_seed=label_seed, run_args=run_args)
     # last: every shareable file (run record, workbook, CSVs, figures, manuscript) hashed under the run's provenance stamp
     out_manifest = write_output_manifest(out, run_stamp, prefix=prefix)
     files.append(str(out_manifest))
@@ -1307,5 +1435,5 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
         raise RunPrivacyError(f"{len(hits)} privacy finding(s) in the study outputs, reported by file only: {where}. "
                               "The manuscript DOCX/PDF were not written to the output folder. Do not share the folder until this is fixed.")
     return {"data": pooled, "tables": res["tables"], "workbook": wb["path"], "files": files, "comparison": comparison, "summary": res["summary"], "timings": timings,
-            "document": doc_record, "privacy_check": privacy, "private_dir": priv, "data_checks": findings, "address_table": address_used,
+            "document": doc_record, "privacy_check": privacy, "private_dir": priv, "data_checks": gaps.findings, "address_table": acc.address_used,
             "benchmark": res.get("benchmark"), "champion": champion}
