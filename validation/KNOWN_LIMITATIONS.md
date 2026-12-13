@@ -62,5 +62,7 @@ removes a limitation.
 
 ## Software
 
-- Coverage floors are overall only (Python 88%, R 82%); critical-module targets are goals, not enforced. There is no mutation testing.
+- Coverage floors: overall Python 88% and R 82%, and per-module floors for 9 critical Python modules; R has no per-file floors.
+- Mutation testing is run by hand, not in CI; its surviving mutants are listed in `validation/results/mutation_testing.md`, and
+  survival (71%) and propensity (64%) still have open gaps beyond the equivalent mutants.
 - CI runs on Linux; Windows and macOS are checked by hand only.

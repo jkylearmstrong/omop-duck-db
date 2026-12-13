@@ -36,7 +36,7 @@ This is an ongoing programme, not a one-off review.
 | 2. Statistical validation | Propensity scores, weights and overlap, matching, survival and competing-risk simulations, calibration and decision curves | Package maintainer, then independent statistician | In review | Reference tests against `survfit`, `cmprsk::crr`, `WeightIt`, `MatchIt` and `glm`; survival simulation (`validation/results/survival_simulation.md`); register rows CR-04/05, SIM-01, PS-01..03, MT-01/02, CA-01/02. No independent statistician has reviewed it | 2026-12-13 |
 | 3. Cohort and ETL validation | Cohort membership fixtures, phenotype concept sets, index dates and outcome windows, OMOP integrity and reconciliation, vocabulary mapping review | Package maintainer | Partly evidenced | Circe parity, DQD, key checks, cross-language parity; membership case table (CO-03); source-to-target reconciliation and rebuild check (ET-03, ET-04); mapping review template (no review recorded) | 2026-12-13 |
 | 4. Clinical validation | Phenotype specifications, independent clinical review, reference-standard validation, sensitivity and PPV, subgroup and external validation | Clinical reviewer (to be named) | Not started | Templates only (specification, review record); a draft specification of the study cohort with the clinical sections open. No clinical reviewer named, no review recorded | 2026-12-13 |
-| 5. Release governance | Enforced CI and coverage thresholds, mutation testing, validation dossier, statistical and clinical approval | Package maintainer | Partly evidenced | CI, overall coverage floors (Python 88%, R 82%), API freeze, environment pins (section 6) | 2026-12-12 |
+| 5. Release governance | Enforced CI and coverage thresholds, mutation testing, validation dossier, statistical and clinical approval | Package maintainer | Partly evidenced | CI, overall coverage floors (Python 88%, R 82%), Python floors for 9 critical modules, mutation testing of survival, metrics, OMCP and propensity (`validation/results/mutation_testing.md`), API freeze, environment pins (section 6). No validation dossier or approvals | 2026-12-13 |
 
 Status values: Not started, Partly evidenced, In review, Evidence complete (awaiting sign-off), Signed off.
 
@@ -160,8 +160,8 @@ summaries in the repository, patient-level adjudication at the site).
 
 | Requirement | Repository evidence |
 | --- | --- |
-| Coverage thresholds | CI fails below 88% (Python) and 82% (R) overall, just under main (about 90% and 84% on 2026-12-12). Goal, not yet enforced: 90% on critical modules (survival, propensity, metrics, OMCP, suppression, pooling) |
-| Mutation testing | None |
+| Coverage thresholds | CI fails below 88% (Python) and 82% (R) overall, just under main (about 90% and 84% on 2026-12-12), and below a per-module floor for 9 critical Python modules (survival, propensity, metrics, telemetry, OMCP, disclosure, federated survival, cohort, ETL reconciliation; `scripts/validation/check_critical_coverage.py`, floors 80-95%). Goal 90% on each; R per-file floors not yet set |
+| Mutation testing | `scripts/validation/mutation_test.py` (seeded, run by hand before a release); results in `validation/results/mutation_testing.md`: metrics 99%, OMCP 92%, survival 71%, propensity 64% of sampled mutants killed, survivors listed with notes. Not run in CI |
 | Required CI checks | CI on every PR; branch rulesets proposed |
 | OS and architectures | CI on Linux; arm64 image build (`dgx-build.yml`); Windows by hand only |
 | Pinned dependencies, versions recorded | `constraints/`, `renv.lock`, run manifests record package, DuckDB, CDM and vocabulary versions |
@@ -206,5 +206,5 @@ Each item is meant to be one pull request.
 - ~~**M3a**~~ (implemented, CO-03) Expected-membership fixtures for each shipped cohort (index date, washout, repeated events, overlapping episodes).
 - ~~**M3b**~~ (implemented, ET-03/04; mapping review is a template) ETL reconciliation report (source-to-target counts, idempotence) and a vocabulary-mapping review template.
 - ~~**M4**~~ (templates and one draft specification; the review itself needs a named clinical reviewer) Phenotype specification template and clinical review record template (needs a named clinical reviewer; no records invented).
-- **M5a** Critical-module coverage targets and required checks (overall floors are in place); **M5b** mutation testing on survival, metrics and OMCP.
+- ~~**M5a**~~ (implemented for Python; R per-file floors and required checks still open) Critical-module coverage targets and required checks (overall floors are in place); ~~**M5b**~~ (implemented: script and first results) mutation testing on survival, metrics and OMCP.
 - ~~**Security**~~ (implemented, PR-03) `validation/OMCP_THREAT_MODEL.md` and a test that error messages carry no protected values.

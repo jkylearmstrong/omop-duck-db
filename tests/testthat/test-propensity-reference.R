@@ -123,3 +123,22 @@ test_that("nearest-neighbour matching equals MatchIt and does not depend on row 
                  info = cfg)
   }
 })
+
+test_that("smallest-first matching equals MatchIt; an empty group returns nothing; truncation bounds both ends", {
+  md <- .ref_matching_data()
+  ref <- as.numeric(strsplit("0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,1,0,1,0,0,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,0,0,0,0,0,1,0,1,0,1,0,1,0,0,0,0,0,1,0,1,0,0", ",")[[1]])
+  r <- match_nearest_neighbor(md, "ps", "tr", caliper = 0.2, order = "smallest")
+  w <- numeric(nrow(md))
+  w[as.integer(rownames(r$matched_data))] <- r$matched_data$match_weight
+  expect_equal(w, ref, tolerance = 1e-8)
+  empty <- match_nearest_neighbor(md[md$tr == 1, ], "ps", "tr")
+  expect_equal(nrow(empty$matched_data), 0L)
+  res <- .ref_fit(.ref_weighting_data(), trim = 0.25)
+  raw <- res$data$propensity_score_untruncated
+  expect_true(max(raw) > 0.75 && min(raw) < 0.25)
+  expect_equal(range(res$data$propensity_score), c(0.25, 0.75))
+  skip_if_not_installed("MatchIt")
+  mi <- suppressWarnings(MatchIt::matchit(tr ~ x, data = md, distance = stats::qlogis(md$ps), method = "nearest", caliper = 0.2,
+                                          std.caliper = TRUE, m.order = "smallest"))
+  expect_equal(w, unname(mi$weights), tolerance = 1e-10)
+})

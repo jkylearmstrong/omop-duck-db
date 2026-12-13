@@ -31,6 +31,8 @@ such as row-order invariance), **Adversarial** (an attempt to get around a contr
 | PR-01 | 4 counts as text, arithmetic, casts, CTEs | `tests/test_omcp_cast_suppression.py` | — | Adversarial | PR 175 |
 | PR-02 | 4 shares, scalar-subquery and aggregate denominators | `tests/test_omcp_rate_classification.py` | — | Adversarial, Regression | Milestone 1 PR |
 | PR-03 | 4 error messages do not quote values or suppressed counts | `tests/test_omcp_error_messages.py` | — | Adversarial, Regression | M5 PR (security) |
+| MU-01 | 6 mutation testing of survival, metrics, OMCP, propensity | `scripts/validation/mutation_test.py` → `validation/results/mutation_testing.md`; gap tests `tests/test_model_ablation_reference.py`, `tests/test_omcp_set_operations.py` | Mutants | Mutation | M5 PR (M5b) |
+| CV-01 | 6 critical-module coverage floors | `scripts/validation/check_critical_coverage.py` (CI step) | Coverage data | Governance | M5 PR (M5a) |
 | CO-01 | 2 Circe compiler vs CirceR | `scripts/ohdsi_parity_circe_on_cdm.R`, `scripts/ohdsi_parity_circe_synthetic.R` | CirceR | Independent | 0.49.0 |
 | CO-02 | 2 Charlson from the vocabulary | `scripts/ohdsi_parity_charlson.R` | FeatureExtraction | Independent | 0.49.0 |
 | CO-03 | 2 expected membership: index stay, age, length of stay, wash-in, in-hospital death, follow-up, outcome window edges, repeated and overlapping stays | `tests/test_cohort_membership_cases.py` / `tests/testthat/test-cohort-membership-cases.R`, cases in `validation/fixtures/cohort_membership_cases.csv` | Documented rules | Analytical | M3 PR (M3a) |

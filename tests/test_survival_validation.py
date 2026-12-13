@@ -155,3 +155,38 @@ def test_censoring_tied_with_events_stays_in_the_risk_set():
     tl = estimate_km_survival(REF).to_dataframe().set_index("time")
     assert tl.loc[2, "n_at_risk"] == 10 and tl.loc[2, "n_censored"] == 1
     assert tl.loc[3, "n_at_risk"] == 7
+
+
+# ---- gaps found by mutation testing (validation M5b) ------------------------------------------------------------------------
+
+def test_linear_interval_upper_bound():
+    lin = estimate_km_survival(REF, ci_type="linear", alpha=0.1).to_dataframe()
+    z = 1.6448536269514722
+    np.testing.assert_allclose(lin["ci_upper"], np.clip(np.array(SURV) + z * np.array(SE), 0, 1), atol=1e-6)
+
+
+def test_cif_without_competing_events_mirrors_the_km_interval():
+    df = REF.assign(status=REF["status"].replace(2, 0))
+    km = estimate_km_survival(df).to_dataframe()
+    tl = estimate_cif(df).cif_table
+    np.testing.assert_allclose(tl["cif_primary"], 1 - km["survival"], atol=1e-12)
+    np.testing.assert_allclose(tl["cif_primary_ci_lower"], 1 - km["ci_upper"], atol=1e-12)
+    np.testing.assert_allclose(tl["cif_primary_ci_upper"], 1 - km["ci_lower"], atol=1e-12)
+
+
+def test_day_30_summary_and_naive_km_bias():
+    s = estimate_cif(REF).summary()
+    assert s["cif_primary_30d"] == pytest.approx(CIF1[-1], abs=1e-6)       # all follow-up is within 30 days
+    assert s["cif_competing_30d"] == pytest.approx(CIF2[-1], abs=1e-6)
+    # 1 - KM with competing events censored overstates the primary incidence
+    km_naive = 1 - estimate_km_survival(REF.assign(status=REF["status"].replace(2, 0))).to_dataframe()["survival"].iloc[-1]
+    assert s["naive_km_30d"] == pytest.approx(km_naive, abs=1e-9)
+    assert s["km_overestimation_bias_30d"] == pytest.approx(km_naive - CIF1[-1], abs=1e-6) and s["km_overestimation_bias_30d"] > 0
+
+
+def test_fine_gray_counts_and_group_label():
+    fg = fine_gray_estimator(REF.assign(g=["a", "b"] * 6), group_col="g")
+    d = fg.to_dict() if hasattr(fg, "to_dict") else fg.summary()
+    assert d["n_competing_events"] == 3
+    assert fg.n_events == 5 and fg.group_name == "g (b vs a)"
+    assert fg.log_shr == pytest.approx(CRR_BETA, abs=1e-10)  # string groups: the second level is the exposed group
