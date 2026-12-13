@@ -37,28 +37,24 @@ DEFAULT_MEDICATION_CONCEPTS: dict[str, list[int]] = {
 
 
 def _calc_smd_continuous(s1: pd.Series, s0: pd.Series) -> float | None:
-    """Calculates Cohen's d Standardized Mean Difference for continuous variables."""
+    """Absolute SMD for continuous variables: |m1 - m0| / sqrt((v1 + v0) / 2). A pooled SD of 0 falls back to the SD of both
+    groups together, as ``cobalt::col_w_smd`` (``omop_etl._smd``): equal constants give 0, different constants a large SMD."""
+    from ._smd import smd_continuous
+
     s1_clean = s1.dropna()
     s0_clean = s0.dropna()
     if len(s1_clean) < 2 or len(s0_clean) < 2:
         return None
-    m1, m0 = float(s1_clean.mean()), float(s0_clean.mean())
-    v1, v0 = float(s1_clean.var()), float(s0_clean.var())
-    pooled_sd = math.sqrt((v1 + v0) / 2.0)
-    if pooled_sd <= 1e-9:
-        # Both groups are constant. Equal constants are balanced; different constants are perfectly separated
-        # (infinite SMD), never "0.0 = perfect balance".
-        return 0.0 if abs(m1 - m0) <= 1e-9 else math.inf
-    return abs(m1 - m0) / pooled_sd
+    return abs(smd_continuous(float(s1_clean.mean()), float(s1_clean.std()), len(s1_clean),
+                              float(s0_clean.mean()), float(s0_clean.std()), len(s0_clean)))
 
 
-def _calc_smd_binary(p1: float, p0: float) -> float | None:
-    """Calculates SMD for binary proportions."""
-    denom = math.sqrt((p1 * (1.0 - p1) + p0 * (1.0 - p0)) / 2.0)
-    if denom <= 1e-9:
-        # p1, p0 each in {0, 1}: identical means balanced, different (e.g. 0 vs 1) means perfectly separated.
-        return 0.0 if abs(p1 - p0) <= 1e-9 else math.inf
-    return abs(p1 - p0) / denom
+def _calc_smd_binary(p1: float, p0: float, n1: float = 1.0, n0: float = 1.0) -> float | None:
+    """Absolute SMD for binary proportions; when both proportions are 0 or 1 the denominator is sqrt(p(1 - p)) of the combined
+    proportion (group sizes ``n1``, ``n0``), as ``cobalt::col_w_smd``."""
+    from ._smd import smd_binary
+
+    return abs(smd_binary(p1, n1, p0, n0))
 
 
 def _calc_pvalue_continuous(s1: pd.Series, s0: pd.Series) -> float | None:
@@ -399,7 +395,7 @@ def generate_table1(
                 if compute_smd and len(strata_values) == 2:
                     p1 = prop_strata[strata_values[1]]
                     p0 = prop_strata[strata_values[0]]
-                    smd_cat = _calc_smd_binary(p1, p0)
+                    smd_cat = _calc_smd_binary(p1, p0, strata_ns[strata_values[1]], strata_ns[strata_values[0]])
                     cat_row["SMD"] = f"{smd_cat:.3f}" if smd_cat is not None else "-"
                 elif compute_smd:
                     cat_row["SMD"] = "-"
