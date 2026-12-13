@@ -95,3 +95,8 @@ per person, and that is individual-level data even without names.
 - Use the answers to explore. Publish and share only the tables above, with their own suppression. Two queries can be subtracted
   from each other, and the tool does not notice.
 - It keeps no log of the questions asked.
+- It is **experimental** and has no user accounts. Start it with `serve_omcp()` or `python -m omop_etl.omcp_server db.duckdb`: by
+  default it talks to the assistant over stdio on the same machine. Over HTTP (`--transport streamable-http`) it listens on
+  127.0.0.1 only; listening on the network needs `--allow-remote` and a token of at least 32 characters in `OMCP_AUTH_TOKEN`, which
+  every request must send as `Authorization: Bearer <token>`. A token is one shared secret: for several people, put the server behind
+  the site's own login and TLS.

@@ -154,6 +154,7 @@ def test_omcp_caps_the_rows_and_says_so(tmp_path, monkeypatch):
     fake = types.ModuleType("mcp.server.fastmcp")
     fake.FastMCP = FastMCP
     monkeypatch.setitem(sys.modules, "mcp.server.fastmcp", fake)
+    monkeypatch.setitem(sys.modules, "mcp.server.mcpserver", None)  # an installed mcp 2.x would be found first
     omcp_server.build_fastmcp_server(path)
     out = tools["read_only_query"](sql)
     assert len(out["rows"]) == 200 and "first 200 rows" in out["notes"][0]

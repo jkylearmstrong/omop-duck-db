@@ -1,6 +1,9 @@
 # OMCP threat model
 
-**Status: Proposed.** What the read-only OMOP query server (`omop_etl.omcp_server`, the OMCP tools) protects against, how, what it
+**Status: Proposed. The server is experimental**: it is outside the stable API and may change in any release; do not put it in
+front of a real database without the site's own access decision (section 3).
+
+What the read-only OMOP query server (`omop_etl.omcp_server`, the OMCP tools) protects against, how, what it
 does not protect against, and which tests show each control. Update it in the pull request that changes a control.
 
 ## 1. What the server is for
@@ -27,6 +30,7 @@ aid inside the site. It is not an export path: what leaves the site goes through
 | The connected model and its provider | Sees every result returned | The site's data use agreement must allow it |
 | A prompt or document fed to the model | Untrusted | May try to make the model run probing queries |
 | Anyone the results are passed to | Outside the site | Must receive only suppressed, aggregate outputs |
+| Anyone else who can reach the machine or its network | Untrusted | Kept out by C9 and C10 below |
 
 ## 4. Controls
 
@@ -40,6 +44,8 @@ aid inside the site. It is not an export path: what leaves the site goes through
 | C6 | Small counts inside a share | A share is a count over a count in the outermost `SELECT`; both checked as hidden columns, the share suppressed if either is small; other divisions refused | `tests/test_omcp_rate_classification.py` (PR-02) |
 | C7 | Values and counts in error messages | A run-time error (conversion, overflow, invalid input, `error()`) shows only its kind; errors found before any row is read keep their message | `tests/test_omcp_error_messages.py` (PR-03) |
 | C8 | Very large results | At most 1000 rows, with a note when rows were left out | `tests/test_review_0490.py::test_omcp_caps_the_rows_and_says_so` |
+| C9 | Someone other than the analyst connecting | `serve_omcp()` / `python -m omop_etl.omcp_server`: stdio by default (the client starts the server on the same machine, no listener); an HTTP transport binds to 127.0.0.1 unless `allow_remote=True`, which refuses to start without a token | `tests/test_omcp_access.py` (PR-05) |
+| C10 | Unauthenticated HTTP requests | Opt-in shared secret (`$OMCP_AUTH_TOKEN`, at least 32 characters): every HTTP request needs `Authorization: Bearer <token>`, compared with `hmac.compare_digest`; otherwise 401 before any tool runs. The token is read from the environment, never the command line, and never printed, logged or put in `repr`; a token that is set but too short stops the server instead of being ignored | `tests/test_omcp_access.py` (PR-05) |
 
 ## 5. Residual risks (not prevented)
 
@@ -52,6 +58,8 @@ aid inside the site. It is not an export path: what leaves the site goes through
 | R5 | Free-text columns that are not blocked (for example `drug_exposure.sig`, `stop_reason`, `lot_number`, `device_exposure.unique_device_id`, `specimen.specimen_source_id`) | Kept open so the tool does not block insight; at the study sites these fields hold no patient names | A site whose data hold identifiers there should block them or empty them in the analysis copy |
 | R6 | Column names in compile-time errors (DuckDB suggests similar column names, blocked ones included) | Names only, no values | None needed |
 | R7 | No audit log | The server keeps none | Keep the assistant's transcript where a record is needed |
+| R8 | One shared token, not per-user identity; no TLS of its own | A token is a shared secret; HTTPS needs a certificate the site controls | For more than one person, or any network beyond the machine, put the server behind the site's authenticating gateway with TLS; rotate the token when someone leaves |
+| R9 | `build_fastmcp_server()` started by other means (for example the caller's own `.run("sse")`) | The returned object has no access control of its own | Start it with `serve_omcp()`; the docstring says so |
 
 Small-cell suppression is not differential privacy and must not be described as such.
 

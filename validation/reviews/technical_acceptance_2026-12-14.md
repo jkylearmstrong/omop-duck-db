@@ -46,18 +46,17 @@ No claim about a statistical result or a reported number was found wrong.
 | --- | --- | --- |
 | **C-1** (F4) legacy exclusion concepts behind an explicit study-protocol option | Already met at 0.50.0 | `exclude_metformin_only_prediabetes_pcos` defaults to off in R and Python and is not part of the ETL; only the eDERRI protocol preset turns it on. The module docstring now says so. No default or output changes |
 | **C-2** (D2) C500-vs-C372 before/after reconciliation recorded in `validation/` before any manuscript number is replaced | Open, waiting on the C500 run | Acceptance matrix G2-09; record goes in `validation/results/` after C500. C372 stays the paper of record until then |
-| **C-3** (F10) an authentication story for the MCP path before it fronts a real database | Open, maintainer's choice | Options below |
+| **C-3** (F10) an authentication story for the MCP path before it fronts a real database | Done (next release): the maintainer chose all three options below | `serve_omcp()` and `python -m omop_etl.omcp_server`; threat model C9, C10, R8, R9; register PR-05 |
 | **C-4** (R-2) manuscript tests skip without the `[manuscript]` extra | Done | The three render tests pass `cite_software = FALSE` (citations are tested by their own tests, which skip without `grateful_py`); the PDF half of the privacy-scan test is a separate test that skips without `pypdf` |
 
-### Options for C-3 (not decided)
+### Options for C-3 (maintainer chose all three, 2026-12-13)
 
-1. **Local-only by contract.** Document that the OMCP server is run over stdio by the analyst on the site's own machine, under the
-   operating-system account that already may read the database, with no network listener; any network deployment must sit behind
-   the site's authenticating gateway. Cheapest; matches the threat model's "exploration aid inside the site".
-2. **Token check in the package.** When the server is started on a network transport, require a bearer token from an environment
-   variable and refuse to start without it. Adds code and a test; still not identity-based access control.
-3. **Mark OMCP experimental for real databases.** Keep it in the experimental API list and say it must not front a real database
-   until a site-level access-control decision is recorded.
+1. **Local only by default.** stdio by default (no listener); an HTTP transport binds to 127.0.0.1 unless `allow_remote=True`.
+2. **Token check in the package.** Opt-in shared secret in `$OMCP_AUTH_TOKEN` (at least 32 characters): every HTTP request needs
+   `Authorization: Bearer <token>`, compared in constant time, 401 otherwise; `allow_remote=True` refuses to start without it; the
+   token is never on the command line, printed or logged. Still a shared secret, not per-user identity (threat model R8).
+3. **Marked experimental.** Module docstring, README, disclosure vignette and threat model; it must not front a real database
+   without the site's own access decision.
 
 ## Signoff scope, as the report states it
 
