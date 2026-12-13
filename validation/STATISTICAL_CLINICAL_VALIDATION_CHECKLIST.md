@@ -244,6 +244,10 @@ summaries in the repository, patient-level adjudication at the site).
 Present: this checklist, [`TEST_REGISTER.md`](TEST_REGISTER.md), [`KNOWN_LIMITATIONS.md`](KNOWN_LIMITATIONS.md), the survival
 simulation script and its results.
 
+Also present: [`LIVE_TESTING_ACCEPTANCE.md`](LIVE_TESTING_ACCEPTANCE.md), the to-do list for external acceptance on real data
+(LT-01..LT-11, pre-registered expectations for 0.50.0 live testing, each with the evidence that closes it and its surprise
+condition). None is closed.
+
 Also present: the phenotype specification and clinical review record templates, a draft specification of the study cohort,
 the vocabulary mapping review template, and the per-domain mapping specification template.
 
@@ -287,3 +291,16 @@ Next, from the proposed review standard (2026-12-13), in this order:
 - ~~**D4**~~ (implemented, PS-04) Standardized mean difference with zero pooled SD, one rule in R and Python.
 - **D5** Exposure and observation-period validation with before/after follow-up distributions (gate 2).
 - **D6** A versioned validation report: cohort reconciliation, mapping decisions, test evidence, open limitations, reviewer approvals.
+
+From live testing of 0.50.0 ([`LIVE_TESTING_ACCEPTANCE.md`](LIVE_TESTING_ACCEPTANCE.md)); the C500 rerun covers parts of LT-03,
+LT-04 and LT-11 only:
+
+- **LT-01** Package PCORnet ETL drop-and-count audit on real site extracts.
+- **LT-02** Vocabulary stamping and the pooling stop across sister sites.
+- **LT-04b** Canonical cohort vs Circe/SQL diabetes definitions on the same site data.
+- **LT-05** Charlson hierarchy vs Quan ICD lists on real data, by category.
+- **LT-06** DQD, including the concept-level checks, on each site database.
+- **LT-07** Clinical review of the phenotypes used in live testing (Milestone 4).
+- **LT-08** Drug eras vs the OHDSI era scripts on the same exposures (`gap_days` 11 vs 12).
+- **LT-09** Site-scale ETL runtime, memory, file size and operational friction.
+- **LT-10** OMCP and `read_only_query` on real exploratory sessions.
