@@ -396,7 +396,9 @@ def test_converter_date_fallbacks_and_undated_row_guards(tmp_path, capsys):
     assert set(by_src["ENCOUNTER"]["end_date_from_admit"]) == {"inpatient", "other"}
     assert by_src["DIAGNOSIS"] == {"source": "DIAGNOSIS", "cdm_table": "condition_occurrence", "dated_by_fallback": 2, "fallback_by_column": {"ADMIT_DATE": 1, "visit_start_date": 1}, "dropped_undated": 1}
     assert by_src["PROCEDURES"] == {"source": "PROCEDURES", "cdm_table": "procedure_occurrence", "dated_by_fallback": 2, "fallback_by_column": {"ADMIT_DATE": 1, "visit_start_date": 1}, "dropped_undated": 1}
-    assert by_src["LAB_RESULT_CM"] == {"source": "LAB_RESULT_CM", "cdm_table": "measurement", "dated_by_fallback": 2, "fallback_by_column": {"SPECIMEN_DATE": 1, "LAB_ORDER_DATE": 1}, "dropped_undated": 1}
+    lab = dict(by_src["LAB_RESULT_CM"])
+    assert set(lab.pop("concept_mapping")) == {"unit_unmapped", "unit_unmapped_top", "result_unmapped", "result_unmapped_top"}
+    assert lab == {"source": "LAB_RESULT_CM", "cdm_table": "measurement", "dated_by_fallback": 2, "fallback_by_column": {"SPECIMEN_DATE": 1, "LAB_ORDER_DATE": 1}, "dropped_undated": 1}
     assert by_src["VITAL"] == {"source": "VITAL", "cdm_table": "measurement", "dated_by_fallback": 0, "fallback_by_column": {}, "dropped_undated": 1}
     assert by_src["PRESCRIBING"] == {"source": "PRESCRIBING", "cdm_table": "drug_exposure", "dated_by_fallback": 2, "fallback_by_column": {"RX_ORDER_DATE": 1, "visit_start_date": 1}, "dropped_undated": 1}
     assert by_src["MED_ADMIN"] == {"source": "MED_ADMIN", "cdm_table": "drug_exposure", "dated_by_fallback": 1, "fallback_by_column": {"visit_start_date": 1}, "dropped_undated": 1}

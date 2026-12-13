@@ -78,6 +78,7 @@ packages = ["python/omop_etl", "python/omop_duck_db"]
 # works, not just running from a git checkout.
 [tool.hatch.build.targets.wheel.force-include]
 "inst/sql/mapping_macros.sql" = "omop_etl/resources/sql/mapping_macros.sql"
+"inst/sql/maps_to.sql" = "omop_etl/resources/sql/maps_to.sql"
 "inst/sql/cohort_readmission.sql" = "omop_etl/resources/sql/cohort_readmission.sql"
 "inst/sql/cohort_mortality.sql" = "omop_etl/resources/sql/cohort_mortality.sql"
 "inst/sql/table1_aggregations.sql" = "omop_etl/resources/sql/table1_aggregations.sql"

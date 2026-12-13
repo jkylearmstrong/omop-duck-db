@@ -432,12 +432,7 @@ load_care_site <- function(con, source_dir, site_id = NULL, site_anon = NULL, si
     LEFT JOIN concept c
       ON c.vocabulary_id = 'NUCC'
      AND c.concept_code = src.PROVIDER_SPECIALTY_PRIMARY
-    LEFT JOIN (
-        SELECT concept_id_1, MIN(concept_id_2) AS concept_id_2
-        FROM concept_relationship
-        WHERE relationship_id = 'Maps to' AND invalid_reason IS NULL
-        GROUP BY concept_id_1
-    ) cr
+    LEFT JOIN @MAPS_TO@ cr
       ON cr.concept_id_1 = c.concept_id
     LEFT JOIN (
         SELECT source_code, MIN(target_concept_id) AS target_concept_id
@@ -923,12 +918,7 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
     LEFT JOIN _dx_codes c2
       ON c2.vocabulary_id = src.dx_other_vocabulary_id
      AND c2.k = src.dx_key
-    LEFT JOIN (
-        SELECT concept_id_1, MIN(concept_id_2) AS concept_id_2
-        FROM concept_relationship
-        WHERE relationship_id = 'Maps to' AND invalid_reason IS NULL
-        GROUP BY concept_id_1
-    ) cr
+    LEFT JOIN @MAPS_TO@ cr
       ON cr.concept_id_1 = COALESCE(c1.concept_id, c2.concept_id)
     LEFT JOIN (
         SELECT source_vocabulary_id, source_code, MIN(target_concept_id) AS target_concept_id
@@ -1012,12 +1002,7 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
     LEFT JOIN concept c
       ON c.vocabulary_id = src.px_vocabulary_id
      AND c.concept_code = src.PX
-    LEFT JOIN (
-        SELECT concept_id_1, MIN(concept_id_2) AS concept_id_2
-        FROM concept_relationship
-        WHERE relationship_id = 'Maps to' AND invalid_reason IS NULL
-        GROUP BY concept_id_1
-    ) cr
+    LEFT JOIN @MAPS_TO@ cr
       ON cr.concept_id_1 = c.concept_id
     LEFT JOIN (
         SELECT source_vocabulary_id, source_code, MIN(target_concept_id) AS target_concept_id
@@ -1156,12 +1141,7 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
     LEFT JOIN concept c
       ON c.vocabulary_id = 'LOINC'
      AND c.concept_code = src.LAB_LOINC
-    LEFT JOIN (
-        SELECT concept_id_1, MIN(concept_id_2) AS concept_id_2
-        FROM concept_relationship
-        WHERE relationship_id = 'Maps to' AND invalid_reason IS NULL
-        GROUP BY concept_id_1
-    ) cr
+    LEFT JOIN @MAPS_TO@ cr
       ON cr.concept_id_1 = c.concept_id
     LEFT JOIN (
         SELECT source_code, MIN(target_concept_id) AS target_concept_id
@@ -1311,12 +1291,7 @@ load_vital <- function(con, source_dir, site_id = NULL, disambiguate_patids = FA
       LEFT JOIN concept c
         ON c.vocabulary_id = 'LOINC'
        AND c.concept_code = '%s'
-      LEFT JOIN (
-          SELECT concept_id_1, MIN(concept_id_2) AS concept_id_2
-          FROM concept_relationship
-          WHERE relationship_id = 'Maps to' AND invalid_reason IS NULL
-          GROUP BY concept_id_1
-      ) cr
+      LEFT JOIN @MAPS_TO@ cr
         ON cr.concept_id_1 = c.concept_id
       LEFT JOIN (
           SELECT source_code, MIN(target_concept_id) AS target_concept_id
@@ -1436,12 +1411,7 @@ load_vital <- function(con, source_dir, site_id = NULL, disambiguate_patids = FA
       LEFT JOIN concept c
         ON c.vocabulary_id = 'RxNorm'
        AND c.concept_code = src.RXNORM_CUI
-      LEFT JOIN (
-          SELECT concept_id_1, MIN(concept_id_2) AS concept_id_2
-          FROM concept_relationship
-          WHERE relationship_id = 'Maps to' AND invalid_reason IS NULL
-          GROUP BY concept_id_1
-      ) cr
+      LEFT JOIN @MAPS_TO@ cr
         ON cr.concept_id_1 = c.concept_id
       LEFT JOIN (
           SELECT source_code, MIN(target_concept_id) AS target_concept_id
@@ -1523,12 +1493,7 @@ load_vital <- function(con, source_dir, site_id = NULL, disambiguate_patids = FA
              ELSE 'RxNorm'
            END
        AND c.concept_code = COALESCE(src.MEDADMIN_CODE, src.RAW_RX_NDC)
-      LEFT JOIN (
-          SELECT concept_id_1, MIN(concept_id_2) AS concept_id_2
-          FROM concept_relationship
-          WHERE relationship_id = 'Maps to' AND invalid_reason IS NULL
-          GROUP BY concept_id_1
-      ) cr
+      LEFT JOIN @MAPS_TO@ cr
         ON cr.concept_id_1 = c.concept_id
       LEFT JOIN (
           SELECT source_code, source_vocabulary_id, MIN(target_concept_id) AS target_concept_id
@@ -1612,12 +1577,7 @@ load_vital <- function(con, source_dir, site_id = NULL, disambiguate_patids = FA
              ELSE 'NDC'
            END
        AND c.concept_code = src.RAW_RX_NDC
-      LEFT JOIN (
-          SELECT concept_id_1, MIN(concept_id_2) AS concept_id_2
-          FROM concept_relationship
-          WHERE relationship_id = 'Maps to' AND invalid_reason IS NULL
-          GROUP BY concept_id_1
-      ) cr
+      LEFT JOIN @MAPS_TO@ cr
         ON cr.concept_id_1 = c.concept_id
       LEFT JOIN (
           SELECT source_code, source_vocabulary_id, MIN(target_concept_id) AS target_concept_id

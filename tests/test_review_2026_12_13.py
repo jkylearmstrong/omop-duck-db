@@ -753,3 +753,12 @@ def test_etl_progress_can_be_quieted_with_logging(tmp_path, capsys):
     assert "Loading PERSON" not in capsys.readouterr().out
     etl_pcornet(str(SAMPLE_DIR), str(db), key_check="ignore", overwrite=True)
     assert "Loading PERSON" in capsys.readouterr().out        # the default still prints, as print() did
+
+
+def test_one_maps_to_definition_for_both_etls():
+    for f in ("python/omop_etl/build_omop_cdm.py", "R/etl_pcornet.R"):
+        text = (ROOT / f).read_text(encoding="utf-8")
+        assert not re.search(r"SELECT concept_id_1, MIN\(concept_id_2\) AS concept_id_2\s+FROM concept_relationship", text), f
+        assert text.count("@MAPS_TO@") >= 8, f
+    from omop_etl.build_omop_cdm import maps_to_sql
+    assert "relationship_id = 'Maps to' AND invalid_reason IS NULL" in maps_to_sql()
