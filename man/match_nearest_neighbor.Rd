@@ -9,7 +9,9 @@ match_nearest_neighbor(
   propensity_score_col = "propensity_score",
   treatment_col = "treatment",
   caliper = 0.2,
-  ratio = 1L
+  ratio = 1L,
+  replacement = FALSE,
+  order = c("largest", "smallest", "data")
 )
 }
 \arguments{
@@ -19,14 +21,24 @@ match_nearest_neighbor(
 
 \item{treatment_col}{Binary indicator column (1 = target/treated, 0 = comparator/control).}
 
-\item{caliper}{Caliper distance in units of SD of logit(PS) (default 0.2).}
+\item{caliper}{Caliper in standard deviations of logit(PS) over all units (default 0.2); \code{NULL} for none.}
 
 \item{ratio}{Number of comparator subjects to match per target subject (default 1L).}
+
+\item{replacement}{Match controls with replacement (default \code{FALSE}).}
+
+\item{order}{\code{"largest"}, \code{"smallest"} or \code{"data"} (row order).}
 }
 \value{
-A list with \code{matched_data} (subset of matched rows) and \code{pairs} (pairing ledger).
+A list with \code{matched_data} (matched rows with \code{matched} and \code{match_weight}, MatchIt's
+weights) and \code{pairs} (pairing ledger with \code{round}).
 }
 \description{
-Performs greedy nearest-neighbor matching on the logit of the propensity score
-within a user-specified standard deviation caliper.
+Greedy nearest-neighbor matching on the logit of the propensity score within a caliper, as
+\code{MatchIt::matchit(method = "nearest")}. Treated units are matched in \code{order} (\code{"largest"}
+propensity score first by default, as MatchIt; ties by row position), so the result does not
+depend on how the rows are sorted. Without replacement, matching runs in \code{ratio} rounds; with
+replacement each treated unit takes its \code{ratio} nearest controls. Treated units with no control
+inside the caliper are dropped, which changes the estimand to the ATT of the matched treated
+units (\code{attr(matched_data, "n_treated_unmatched")}).
 }

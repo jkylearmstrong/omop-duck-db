@@ -170,6 +170,15 @@ plot.consortium_calibration <- function(x, ...) {
 }
 
 
+# Refuse outcomes other than 0/1 and probabilities that are missing, non-finite or outside [0, 1]:
+# such rows would otherwise be counted silently (a missing probability as "below every threshold").
+.check_outcome_and_probability <- function(y, p) {
+  if (anyNA(y) || !all(y %in% c(0, 1))) stop("`y_true` must hold only 0 and 1 (no missing values).", call. = FALSE)
+  if (anyNA(p) || any(!is.finite(p)) || any(p < 0 | p > 1)) {
+    stop("`y_prob` must hold finite probabilities between 0 and 1 (no missing values).", call. = FALSE)
+  }
+}
+
 #' Clinical Decision Curve Analysis (DCA)
 #'
 #' @description
@@ -194,6 +203,7 @@ decision_curve_analysis <- function(y_true, y_prob, threshold_range = c(0.05, 0.
   if (length(y) == 0) {
     stop("Input vectors must not be empty.", call. = FALSE)
   }
+  .check_outcome_and_probability(y, p)
 
   n <- length(y)
   events <- sum(y)

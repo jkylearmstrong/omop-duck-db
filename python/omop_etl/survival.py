@@ -484,6 +484,51 @@ class CIFResult:
         )
 
 
+def _aalen_johansen_se(times: np.ndarray, statuses: np.ndarray, grid: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Infinitesimal-jackknife standard errors of the two Aalen-Johansen CIFs (status 1 and 2) at each ``grid`` time.
+
+    Subjects with the same time and status have the same influence, so the sum runs over those groups: memory and time are
+    (number of distinct time/status pairs) x (grid length), done in blocks. Matches ``survival::survfit`` on multi-state data."""
+    u = np.asarray(grid, dtype=float)
+    order = np.sort(times)
+    Y = (len(times) - np.searchsorted(order, u, side="left")).astype(float)
+    by_time = pd.DataFrame({"t": times, "s": statuses})
+    d1 = (by_time["s"] == 1).groupby(by_time["t"]).sum().reindex(u, fill_value=0).to_numpy(dtype=float)
+    d2 = (by_time["s"] == 2).groupby(by_time["t"]).sum().reindex(u, fill_value=0).to_numpy(dtype=float)
+    d = d1 + d2
+    Ys = np.where(Y > 0, Y, 1.0)
+    S = np.cumprod(np.where(Y > 0, 1.0 - d / Ys, 1.0))
+    Sm = np.r_[1.0, S[:-1]]
+    den = Y - d
+    dens = np.where(den > 0, den, 1.0)
+    keys, cnt = np.unique(np.c_[times, statuses], axis=0, return_counts=True)
+    out = []
+    for k, dk in ((1, d1), (2, d2)):
+        lam = dk / Ys
+        var = np.zeros(len(u))
+        for lo in range(0, len(keys), 512):
+            tg, sg, ng = keys[lo:lo + 512, 0][:, None], keys[lo:lo + 512, 1][:, None], cnt[lo:lo + 512][:, None]
+            Yg = (u[None, :] <= tg).astype(float)
+            at = (u[None, :] == tg).astype(float)
+            dMk = at * (sg == k) - Yg * dk / Ys
+            dM = at * (sg > 0) - Yg * d / Ys
+            r = np.where(den > 0, dM / dens, 0.0)
+            cum_r = np.cumsum(r, axis=1)
+            ifs_minus = -Sm * np.c_[np.zeros((len(tg), 1)), cum_r[:, :-1]]
+            IF = np.cumsum(Sm * dMk / Ys + lam * ifs_minus, axis=1)
+            var += np.sum(ng * IF ** 2, axis=0)
+        out.append(np.sqrt(var))
+    return out[0], out[1]
+
+
+def _log_ci(f: np.ndarray, se: np.ndarray, z: float) -> tuple[np.ndarray, np.ndarray]:
+    """Log-transformed interval f * exp(+-z se / f), clipped to [0, 1]; (0, 0) where f is 0."""
+    f = np.asarray(f, dtype=float)
+    pos = f > 0
+    w = np.where(pos, z * se / np.where(pos, f, 1.0), 0.0)
+    return np.where(pos, np.clip(f * np.exp(-w), 0.0, 1.0), 0.0), np.where(pos, np.clip(f * np.exp(w), 0.0, 1.0), 0.0)
+
+
 def _as_frame(data: Any) -> pd.DataFrame:
     if isinstance(data, tuple):
         return data[0]
@@ -555,18 +600,14 @@ def estimate_cif(
         tl["events_primary"] = tl["n_events"]
         tl["events_competing"] = 0
     else:
-        # Approximate Greenwood variance for CIF: Var(CIF) ~ (1 - S)^2 * sum(d_1 / (n * (n - d_1)))
-        # Standard Choudhury formula
+        # Aalen-Johansen standard errors by the infinitesimal jackknife (as survival::survfit for multi-state data),
+        # with log-transformed intervals (survfit's default for multi-state curves).
         z_crit = _z_critical(alpha)
-        cif_1 = tl["cif_primary"].to_numpy()
-        var_est = (cif_1 ** 2) * np.cumsum(
-            np.where(tl["n_at_risk"] > tl["events_primary"],
-                     tl["events_primary"] / (tl["n_at_risk"] * np.maximum(1, tl["n_at_risk"] - tl["events_primary"])),
-                     0.0)
-        )
-        se_cif = np.sqrt(np.maximum(0.0, var_est))
-        tl["cif_primary_ci_lower"] = np.clip(cif_1 - z_crit * se_cif, 0.0, 1.0)
-        tl["cif_primary_ci_upper"] = np.clip(cif_1 + z_crit * se_cif, 0.0, 1.0)
+        se_1, se_2 = _aalen_johansen_se(coded[time_col].to_numpy(dtype=float), coded["status"].to_numpy(), tl["time"].to_numpy())
+        for col, se in (("cif_primary", se_1), ("cif_competing", se_2)):
+            f = tl[col].to_numpy()
+            tl[f"{col}_se"] = se
+            tl[f"{col}_ci_lower"], tl[f"{col}_ci_upper"] = _log_ci(f, se, z_crit)
 
     summary_stats = surv_res.summary()
 
@@ -650,6 +691,69 @@ class FineGrayResult:
         )
 
 
+def _fine_gray_fit(times: np.ndarray, statuses: np.ndarray, z: np.ndarray, ev: int, cr: int,
+                   tol: float = 1e-12, max_iter: int = 100) -> tuple[float, float, float]:
+    """``(beta, sandwich SE, model-based SE)`` of the Fine-Gray model with one covariate ``z``, as ``cmprsk::crr``.
+
+    Subjects with the same time, status and covariate have the same contributions, so sums run over those groups. Returns
+    ``(0, nan, nan)`` when the covariate does not vary among the subjects at risk or there is no primary event."""
+    times = np.asarray(times, dtype=float)
+    z = np.asarray(z, dtype=float)
+    keys, cnt = np.unique(np.c_[times, statuses, z], axis=0, return_counts=True)
+    tg, sg, zg, ng = keys[:, 0], keys[:, 1].astype(int), keys[:, 2], cnt.astype(float)
+    evt = np.unique(tg[sg == ev])
+    if len(evt) == 0 or np.unique(zg).size < 2:
+        return 0.0, float("nan"), float("nan")
+    # censoring Kaplan-Meier, read just before a time: G(x-)
+    ut = np.unique(tg)
+    at_risk = np.array([ng[tg >= u].sum() for u in ut])
+    n_cens = np.array([ng[(tg == u) & (sg == 0)].sum() for u in ut])
+    G = np.cumprod(1.0 - n_cens / at_risk)
+
+    def g_minus(x: np.ndarray) -> np.ndarray:
+        i = np.searchsorted(ut, x, side="left")
+        return np.where(i > 0, G[np.maximum(i - 1, 0)], 1.0)
+
+    comp = sg == cr
+    W = (tg[None, :] >= evt[:, None]).astype(float)
+    later = (tg[None, :] < evt[:, None]) & comp[None, :]
+    W = np.where(later, g_minus(evt)[:, None] / g_minus(tg)[None, :], W)
+    is_ev = (sg == ev)[None, :] & (tg[None, :] == evt[:, None])
+    D = (is_ev * ng[None, :]).sum(1)
+    Zd = (is_ev * (ng * zg)[None, :]).sum(1)
+
+    def sums(beta: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        e = np.exp(beta * zg)
+        return e, W @ (ng * e), W @ (ng * e * zg), W @ (ng * e * zg * zg)
+
+    beta = 0.0
+    for _ in range(max_iter):
+        e, S0, S1, S2 = sums(beta)
+        info = float(np.sum(D * (S2 / S0 - (S1 / S0) ** 2)))
+        if info <= 0:
+            return 0.0, float("nan"), float("nan")
+        step = float(np.sum(Zd - D * S1 / S0)) / info
+        beta += step
+        if abs(step) < tol:
+            break
+    e, S0, S1, S2 = sums(beta)
+    zbar = S1 / S0
+    info = float(np.sum(D * (S2 / S0 - zbar ** 2)))
+    dL = D / S0
+    # eta: score residual of each subject
+    eta = ((zg[None, :] - zbar[:, None]) * (is_ev - W * e[None, :] * dL[:, None])).sum(0)
+    # psi: the part from estimating G, over censoring times u
+    A = (zg[None, :] - zbar[:, None]) * W * (e * ng * comp)[None, :] * dL[:, None]
+    psi = np.zeros(len(tg))
+    for u in np.unique(tg[sg == 0]):
+        pi_u = ng[tg >= u].sum()
+        q = A[np.ix_(evt >= u, tg < u)].sum()
+        dlc = ng[(tg == u) & (sg == 0)].sum() / pi_u
+        psi += (q / pi_u) * (((tg == u) & (sg == 0)).astype(float) - (tg >= u) * dlc)
+    var = float(np.sum(ng * (eta + psi) ** 2)) / info ** 2
+    return float(beta), float(np.sqrt(var)), float(1.0 / np.sqrt(info))
+
+
 def fine_gray_estimator(
     data: Any,
     time_col: str | None = None,
@@ -730,47 +834,15 @@ def fine_gray_estimator(
         z_cov = np.ones(n_samples, dtype=float)
         group_name = "Overall"
 
-    # Fine-Gray score equation estimation
-    # For subjects experiencing competing risks, they remain in risk set for primary event
-    # Distinct event times for primary event
-    event_times = np.sort(np.unique(times[statuses == event_code]))
+    # Fine and Gray (1999) proportional subdistribution hazards for one covariate, as cmprsk::crr: competing-event
+    # subjects stay in the risk set with weight G(t-) / G(X-) (G = Kaplan-Meier of censoring), Breslow ties, Newton-Raphson,
+    # and crr's sandwich variance with the censoring-estimation term.
+    log_shr, se_beta, se_model = _fine_gray_fit(times, statuses, z_cov, int(event_code), int(competing_code))
 
-    score_num = 0.0
-    score_denom = 0.0
-
-    # Simplified Fine-Gray IPCW / risk set weighting
-    for t in event_times:
-        # Risk set at time t under subdistribution hazard:
-        # 1) Subjects with time >= t
-        # 2) Subjects with time < t who experienced COMPETING risk (code 2)
-        in_risk = (times >= t) | ((times < t) & (statuses == competing_code))
-        n_risk = np.sum(in_risk)
-        if n_risk <= 0:
-            continue
-
-        z_risk = z_cov[in_risk]
-        mean_z = np.mean(z_risk)
-        var_z = np.var(z_risk)
-
-        # Primary events at t
-        ev_mask = (times == t) & (statuses == event_code)
-        d_ev = np.sum(ev_mask)
-        z_ev = np.sum(z_cov[ev_mask])
-
-        score_num += z_ev - d_ev * mean_z
-        score_denom += d_ev * var_z
-
-    if score_denom > 1e-6:
-        log_shr = score_num / score_denom
-        se_beta = 1.0 / np.sqrt(score_denom)
-    else:
-        log_shr = 0.0
-        se_beta = 1.0
-
-    z_stat = log_shr / se_beta if se_beta > 0 else 0.0
+    z_stat = log_shr / se_beta if np.isfinite(se_beta) and se_beta > 0 else float("nan")
     # Two-sided p-value
     import math
-    p_val = float(math.erfc(abs(z_stat) / math.sqrt(2.0)))
+    p_val = float(math.erfc(abs(z_stat) / math.sqrt(2.0))) if np.isfinite(z_stat) else float("nan")
 
     shr = float(np.exp(log_shr))
     ci_low = float(np.exp(log_shr - z_crit * se_beta))

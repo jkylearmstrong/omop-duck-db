@@ -36,6 +36,9 @@ average_precision <- function(y, p) {
 }
 
 .calibration_fit <- function(y, p) {
+  if (anyNA(y) || !all(y %in% c(0, 1)) || anyNA(p) || any(!is.finite(p)) || any(p < 0 | p > 1)) {
+    stop("calibration needs 0/1 outcomes and finite probabilities in [0, 1], with no missing values.", call. = FALSE)
+  }
   pc <- pmin(pmax(p, 1e-9), 1 - 1e-9)
   z <- log(pc / (1 - pc))
   X <- cbind(1, z)

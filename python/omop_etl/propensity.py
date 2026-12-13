@@ -7,6 +7,7 @@ Provides comparative effectiveness propensity score estimation, IPTW weighting
 from __future__ import annotations
 
 from dataclasses import dataclass
+import warnings
 from typing import Any, Mapping, Sequence
 import numpy as np
 import pandas as pd
@@ -16,9 +17,9 @@ from omop_etl.sqlsafe import check_ident
 def _fit_logistic_irls(
     X: np.ndarray,
     y: np.ndarray,
-    max_iter: int = 50,
-    tol: float = 1e-6,
-    l2_reg: float = 1e-4,
+    max_iter: int = 100,
+    tol: float = 1e-10,
+    l2_reg: float = 0.0,
 ) -> tuple[np.ndarray, bool]:
     """Fits logistic regression using Iteratively Reweighted Least Squares (IRLS).
 
@@ -27,7 +28,7 @@ def _fit_logistic_irls(
         y: Binary target array of shape (n_samples,) with values in {0, 1}.
         max_iter: Maximum number of Newton-Raphson iterations.
         tol: Convergence tolerance on step norm.
-        l2_reg: Small L2 regularization on non-intercept coefficients for numerical stability.
+        l2_reg: L2 penalty on non-intercept coefficients (default 0: plain maximum likelihood, as R ``glm``).
 
     Returns:
         tuple[np.ndarray, bool]: Coefficients vector (intercept first) and convergence flag.
@@ -125,6 +126,7 @@ class PropensityResult:
     coefficients: dict[str, float]
     max_post_smd: float
     converged: bool = True
+    n_truncated: int = 0
 
     def __getitem__(self, key: str) -> Any:
         if key == "data":
@@ -217,6 +219,8 @@ def generate_propensity_weights(
             "propensity_score",
             "iptw_ate",
             "iptw_att",
+            "iptw_stabilized_ate",
+            "propensity_score_untruncated",
         }
         covariate_cols = [
             c
@@ -227,12 +231,19 @@ def generate_propensity_weights(
     if not covariate_cols:
         raise ValueError("No valid covariate columns found or specified for propensity modeling.")
 
-    # Prepare feature matrix X (impute missing with column median)
+    # Prepare feature matrix X (impute missing with column median, and say so)
     X_mat = np.zeros((len(df), len(covariate_cols)), dtype=np.float64)
+    imputed: dict[str, int] = {}
     for idx, col in enumerate(covariate_cols):
         col_vals = pd.to_numeric(df[col], errors="coerce").to_numpy(dtype=np.float64)
         median_val = np.nanmedian(col_vals) if not np.all(np.isnan(col_vals)) else 0.0
+        if np.isnan(col_vals).any():
+            imputed[col] = int(np.isnan(col_vals).sum())
         X_mat[:, idx] = np.where(np.isnan(col_vals), median_val, col_vals)
+    if imputed:
+        warnings.warn(f"Missing covariate values were set to the column median before fitting the propensity model: {imputed}. "
+                      f"Median imputation assumes the values are missing at random; consider a missingness indicator.",
+                      UserWarning, stacklevel=2)
 
     # Standardize X for numerical stability in logistic regression
     means = np.mean(X_mat, axis=0)
@@ -246,11 +257,19 @@ def generate_propensity_weights(
     # Compute raw propensity scores
     eta = beta[0] + X_scaled @ beta[1:]
     e_raw = 1.0 / (1.0 + np.exp(-np.clip(eta, -30.0, 30.0)))
+    if not converged or np.any(e_raw < 1e-8) or np.any(e_raw > 1 - 1e-8):
+        warnings.warn("The propensity model did not converge or gives scores of 0 or 1: the covariates separate the groups "
+                      "completely or almost completely. Weights are unreliable; drop or combine the separating covariates, or "
+                      "restrict the cohort to the region of overlap.", UserWarning, stacklevel=2)
 
+    # ``trim`` truncates (bounds) the scores; no subject is dropped. Truncation changes the weights, so it changes the estimand
+    # slightly: the number of truncated scores is reported in ``n_truncated``.
     if trim is not None and trim > 0:
         e = np.clip(e_raw, trim, 1.0 - trim)
     else:
         e = np.clip(e_raw, 1e-6, 1.0 - 1e-6)
+    n_truncated = int(np.sum(e != e_raw))
+    df["propensity_score_untruncated"] = e_raw
 
     # Compute IPTW weights
     ate = (z / e) + ((1.0 - z) / (1.0 - e))
@@ -307,7 +326,8 @@ def generate_propensity_weights(
     balance_df = pd.DataFrame(balance_rows)
     max_post_smd = float(balance_df["post_smd_ate"].max()) if len(balance_df) > 0 else 0.0
 
-    coef_dict = {"(Intercept)": float(beta[0])}
+    # Back to the original covariate scale (the same coefficients as glm on the raw covariates)
+    coef_dict = {"(Intercept)": float(beta[0] - np.sum(beta[1:] * means / stds))}
     for idx, col in enumerate(covariate_cols):
         coef_dict[col] = float(beta[idx + 1] / stds[idx])
 
@@ -319,87 +339,145 @@ def generate_propensity_weights(
         coefficients=coef_dict,
         max_post_smd=max_post_smd,
         converged=converged,
+        n_truncated=n_truncated,
     )
+
+
+def weight_diagnostics(
+    df: pd.DataFrame,
+    treatment_col: str = "treatment",
+    weight_cols: Sequence[str] = ("iptw_ate", "iptw_att", "iptw_stabilized_ate"),
+    propensity_score_col: str = "propensity_score",
+) -> pd.DataFrame:
+    """Weight and overlap diagnostics by treatment group (validation checklist 1.3).
+
+    One row per weight column and group (1 = treated, 0 = comparator): ``n``, ``sum_weights``, ``ess`` (Kish effective sample
+    size, (sum w)^2 / sum w^2), ``min_weight``, ``p50_weight``, ``p99_weight``, ``max_weight``, ``max_weight_share`` (largest
+    weight / sum of weights), and the group's propensity-score range with ``share_outside_other_range`` (the share of the group
+    whose score lies outside the other group's range: no comparable subject on the other side). ``treatment_col`` may hold
+    0/1 or True/False."""
+    tr = df[treatment_col].astype(int).to_numpy()
+    ps = pd.to_numeric(df[propensity_score_col], errors="coerce").to_numpy(dtype=float) if propensity_score_col in df.columns \
+        else np.full(len(df), np.nan)
+    rng = {g: (np.nanmin(ps[tr == g]), np.nanmax(ps[tr == g])) if np.any(tr == g) else (np.nan, np.nan) for g in (0, 1)}
+    rows = []
+    for col in [c for c in weight_cols if c in df.columns]:
+        w_all = pd.to_numeric(df[col], errors="coerce").to_numpy(dtype=float)
+        for g in (1, 0):
+            w = w_all[tr == g]
+            if len(w) == 0:
+                continue
+            lo, hi = rng[1 - g]
+            p = ps[tr == g]
+            outside = float(np.mean((p < lo) | (p > hi))) if np.isfinite(lo) else float("nan")
+            s = float(np.sum(w))
+            rows.append({"weight": col, "group": g, "n": len(w), "sum_weights": s,
+                         "ess": float(s ** 2 / np.sum(w ** 2)) if np.sum(w ** 2) > 0 else 0.0,
+                         "min_weight": float(np.min(w)), "p50_weight": float(np.median(w)),
+                         "p99_weight": float(np.quantile(w, 0.99)), "max_weight": float(np.max(w)),
+                         "max_weight_share": float(np.max(w) / s) if s > 0 else float("nan"),
+                         "ps_min": rng[g][0], "ps_max": rng[g][1], "share_outside_other_range": outside})
+    return pd.DataFrame(rows)
 
 
 def match_nearest_neighbor(
     df: pd.DataFrame,
     propensity_score_col: str = "propensity_score",
     treatment_col: str = "treatment",
-    caliper: float = 0.2,
+    caliper: float | None = 0.2,
     ratio: int = 1,
     replacement: bool = False,
+    order: str = "largest",
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Matches treated and comparator units via 1:k nearest-neighbor caliper matching on logit(PS).
+    """Greedy 1:k nearest-neighbor matching on logit(PS) within a caliper, as ``MatchIt::matchit(method = "nearest")``.
+
+    Treated units are matched in ``order``: ``"largest"`` (default, MatchIt's default) or ``"smallest"`` propensity score
+    first, ties by row position, so the result does not depend on how the rows are sorted (``"data"`` keeps the row order).
+    Without replacement, matching runs in ``ratio`` rounds: every treated unit gets its first control, then its second, and
+    so on. With replacement each treated unit takes its ``ratio`` nearest controls. The caliper is ``caliper`` standard
+    deviations of logit(PS) over all units (``None``: no caliper).
+
+    Treated units with no control inside the caliper are dropped, which changes the estimand from the ATT of all treated
+    units to the ATT of the matched ones: see ``matched.attrs["n_treated_unmatched"]``.
 
     Args:
         df: DataFrame containing features, treatment indicator, and propensity scores.
         propensity_score_col: Column containing propensity score values e_i in (0, 1).
         treatment_col: Binary treatment indicator column (1 = treated, 0 = control).
-        caliper: Caliper width in standard deviations of logit(PS) (default 0.2).
+        caliper: Caliper width in standard deviations of logit(PS) (default 0.2); None for none.
         ratio: Matching ratio k (1:k matching, default 1).
         replacement: Whether to match controls with replacement (default False).
+        order: ``"largest"``, ``"smallest"`` or ``"data"``.
 
     Returns:
-        tuple[pd.DataFrame, pd.DataFrame]: Matched dataset and pairs linkage table.
+        tuple[pd.DataFrame, pd.DataFrame]: the matched rows with ``matched`` and ``match_weight`` (MatchIt's weights: 1 for a
+        matched treated unit; for a control, the sum over its matches of 1 / the number of controls of that treated unit,
+        scaled to sum to the number of matched controls), and the pairs table.
     """
-    treated = df[df[treatment_col] == 1].copy()
-    control = df[df[treatment_col] == 0].copy()
+    if order not in ("largest", "smallest", "data"):
+        raise ValueError("order must be 'largest', 'smallest' or 'data'.")
+    if int(ratio) < 1:
+        raise ValueError("ratio must be at least 1.")
+    ps = pd.to_numeric(df[propensity_score_col], errors="coerce").to_numpy(dtype=float)
+    if not np.all(np.isfinite(ps)):
+        raise ValueError(f"{propensity_score_col!r} has missing or non-finite propensity scores.")
+    tr = df[treatment_col].to_numpy()
+    if not np.all(np.isin(tr, (0, 1))):
+        raise ValueError(f"{treatment_col!r} must hold only 0 and 1.")
+    t_pos, c_pos = np.flatnonzero(tr == 1), np.flatnonzero(tr == 0)
+    if len(t_pos) == 0 or len(c_pos) == 0:
+        return pd.DataFrame(columns=list(df.columns) + ["matched", "match_weight"]), pd.DataFrame()
 
-    if len(treated) == 0 or len(control) == 0:
-        return pd.DataFrame(), pd.DataFrame()
+    ps = np.clip(ps, 1e-6, 1.0 - 1e-6)
+    lg = np.log(ps / (1.0 - ps))
+    sd = float(np.std(lg, ddof=1)) if len(lg) > 1 else 0.0
+    cal = np.inf if caliper is None else (float(caliper) * sd if sd > 1e-12 else float(caliper))
+    if order == "largest":
+        t_order = t_pos[np.argsort(-lg[t_pos], kind="stable")]
+    elif order == "smallest":
+        t_order = t_pos[np.argsort(lg[t_pos], kind="stable")]
+    else:
+        t_order = t_pos
 
-    ps_t = np.clip(treated[propensity_score_col].values.astype(float), 1e-6, 1.0 - 1e-6)
-    ps_c = np.clip(control[propensity_score_col].values.astype(float), 1e-6, 1.0 - 1e-6)
+    matches: dict[int, list[tuple[int, float, int]]] = {int(i): [] for i in t_order}
+    if replacement:
+        for i in t_order:
+            d = np.abs(lg[c_pos] - lg[i])
+            ok = np.flatnonzero(d <= cal)
+            for j in ok[np.argsort(d[ok], kind="stable")][: int(ratio)]:
+                matches[int(i)].append((int(c_pos[j]), float(d[j]), 1))
+    else:
+        free = np.ones(len(c_pos), dtype=bool)
+        for rnd in range(int(ratio)):
+            for i in t_order:
+                if len(matches[int(i)]) != rnd:
+                    continue
+                d = np.where(free, np.abs(lg[c_pos] - lg[i]), np.inf)
+                j = int(np.argmin(d))
+                if not np.isfinite(d[j]) or d[j] > cal:
+                    continue
+                free[j] = False
+                matches[int(i)].append((int(c_pos[j]), float(d[j]), rnd + 1))
 
-    logit_t = np.log(ps_t / (1.0 - ps_t))
-    logit_c = np.log(ps_c / (1.0 - ps_c))
-
-    all_logit = np.concatenate([logit_t, logit_c])
-    sd_logit = float(np.std(all_logit, ddof=1)) if len(all_logit) > 1 else 1.0
-    caliper_dist = caliper * sd_logit
-
-    matched_pairs = []
-    used_controls = set()
-
-    c_indices = control.index.values
-    t_indices = treated.index.values
-
-    for i, t_idx in enumerate(t_indices):
-        lt = logit_t[i]
-        dists = np.abs(logit_c - lt)
-        eligible = np.where(dists <= caliper_dist)[0]
-        if len(eligible) == 0:
-            continue
-
-        if not replacement:
-            eligible = [idx for idx in eligible if c_indices[idx] not in used_controls]
-            if len(eligible) == 0:
-                continue
-
-        sorted_eligible = sorted(eligible, key=lambda idx: dists[idx])
-        selected_c = sorted_eligible[:ratio]
-
-        for sc in selected_c:
-            c_idx = c_indices[sc]
-            used_controls.add(c_idx)
-            matched_pairs.append({
-                "subclass_id": i + 1,
-                "target_index": t_idx,
-                "control_index": c_idx,
-                "distance": float(dists[sc]),
-            })
-
-    pairs_df = pd.DataFrame(matched_pairs)
-    if pairs_df.empty:
-        return pd.DataFrame(columns=df.columns), pairs_df
-
-    target_set = set(pairs_df["target_index"])
-    ctrl_set = set(pairs_df["control_index"])
-    matched_indices = list(target_set.union(ctrl_set))
-
-    matched_df = df.loc[matched_indices].copy()
+    w = np.zeros(len(df))
+    rows = []
+    for sub, i in enumerate((i for i in t_order if matches[int(i)]), start=1):
+        m = matches[int(i)]
+        w[i] = 1.0
+        for j, dist, rnd in m:
+            w[j] += 1.0 / len(m)
+            rows.append({"subclass_id": sub, "target_index": df.index[i], "control_index": df.index[j], "distance": dist,
+                         "round": rnd})
+    cw = w[c_pos]
+    if cw.sum() > 0:
+        w[c_pos] = cw * ((cw > 0).sum() / cw.sum())
+    pairs_df = pd.DataFrame(rows, columns=["subclass_id", "target_index", "control_index", "distance", "round"])
+    keep = np.flatnonzero(w > 0)
+    matched_df = df.iloc[keep].copy()
     matched_df["matched"] = 1
+    matched_df["match_weight"] = w[keep]
+    matched_df.attrs["n_treated_unmatched"] = int(sum(1 for i in t_order if not matches[int(i)]))
+    matched_df.attrs["caliper_logit"] = float(cal)
     return matched_df, pairs_df
 
 

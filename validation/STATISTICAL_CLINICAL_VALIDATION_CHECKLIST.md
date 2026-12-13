@@ -33,7 +33,7 @@ This is an ongoing programme, not a one-off review.
 | Milestone | Scope | Owner | Status | Evidence | Last reviewed |
 | --- | --- | --- | --- | --- | --- |
 | 1. Immediate correctness | OMCP share classification; survival `alpha`; competing risks with one event type absent; survival inputs and event-time edge cases; AUPRC and weighted-metric reference tests | Package maintainer | In review | Survival, metric and OMCP reference tests in the Milestone 1 PR; AUPRC ties and OMCP casts in PR 175 | 2026-12-12 |
-| 2. Statistical validation | Propensity scores, weights and overlap, matching, survival and competing-risk simulations, calibration and decision curves | Package maintainer, then independent statistician | Not started | — | — |
+| 2. Statistical validation | Propensity scores, weights and overlap, matching, survival and competing-risk simulations, calibration and decision curves | Package maintainer, then independent statistician | In review | Reference tests against `survfit`, `cmprsk::crr`, `WeightIt`, `MatchIt` and `glm`; survival simulation (`validation/results/survival_simulation.md`); register rows CR-04/05, SIM-01, PS-01..03, MT-01/02, CA-01/02. No independent statistician has reviewed it | 2026-12-13 |
 | 3. Cohort and ETL validation | Cohort membership fixtures, phenotype concept sets, index dates and outcome windows, OMOP integrity and reconciliation, vocabulary mapping review | Package maintainer | Partly evidenced | Circe parity, DQD, key checks, cross-language parity (see sections 2 and 3) | — |
 | 4. Clinical validation | Phenotype specifications, independent clinical review, reference-standard validation, sensitivity and PPV, subgroup and external validation | Clinical reviewer (to be named) | Not started | — | — |
 | 5. Release governance | Enforced CI and coverage thresholds, mutation testing, validation dossier, statistical and clinical approval | Package maintainer | Partly evidenced | CI, overall coverage floors (Python 88%, R 82%), API freeze, environment pins (section 6) | 2026-12-12 |
@@ -58,7 +58,7 @@ The **Repository evidence** column names what exists today. "None" means no evid
 | Events at time zero; negative times refused | Same tests; fixed in the Milestone 1 PR (time-0 rows were dropped) |
 | Status codes validated, unsupported codes refused | Same tests; fixed in the Milestone 1 PR |
 | All-censored, all-event, single-event data | All-censored and all-event tested; single-event not yet |
-| Sparse events, small risk sets, survival reaching 0 | Survival reaching 0 tested; sparse-event simulation not yet (Milestone 2) |
+| Sparse events, small risk sets, survival reaching 0 | Survival reaching 0 tested; KM interval coverage simulated at n = 200 (SIM-01); sparse-event and small-sample simulation not yet |
 | Numbers at risk and events correct | Same tests |
 | Federated survival (`consortium_survival_meta_analysis`) | Fixed 95% intervals, no `alpha`; no reference test (see KNOWN_LIMITATIONS) |
 
@@ -72,17 +72,17 @@ The **Repository evidence** column names what exists today. "None" means no evid
 | Simultaneous primary and competing events | Covered by the reference data (time 2) |
 | Tie rule for same-day events documented | Events at the same time share one risk set; no ordering is applied (KNOWN_LIMITATIONS) |
 | CIFs non-decreasing; sum ≤ 1 | Same tests (sum equals 1 − all-cause KM) |
-| Cause-specific hazard vs Fine-Gray distinguished | `fine_gray_estimator()` is a one-step score approximation without censoring weights, not a Fine-Gray regression (KNOWN_LIMITATIONS). No comparison with `cmprsk::crr` yet |
-| CIF intervals | Approximate variance, not the Aalen or delta-method variance; not validated (KNOWN_LIMITATIONS, Milestone 2) |
+| Cause-specific hazard vs Fine-Gray distinguished | `fine_gray_estimator()` fits the Fine-Gray model with censoring weights and equals `cmprsk::crr` (coefficient and sandwich SE) for one covariate (CR-04); single covariate only (KNOWN_LIMITATIONS) |
+| CIF intervals | Aalen-Johansen SE equal to `survfit` (CR-05); log-scale intervals with 95-96% simulated coverage (SIM-01) |
 
 ### 1.3 Propensity scores and matching
 
 | Requirement | Repository evidence |
 | --- | --- |
-| PS estimation, ATE/ATT/stabilised weights, SMD, matching | `tests/test_propensity.py`, AIPW (R `estimate_ate_aipw`, stratified) and `scripts/ohdsi_parity_cohortmethod.R`. No independent-package numerical comparison recorded yet |
-| Missing covariates, separation, poor overlap, extreme weights | None |
-| Weight distributions, effective sample size, trimming, estimand changes | None documented |
-| Matching with/without replacement, caliper, ratio, row-order invariance | None |
+| PS estimation, ATE/ATT/stabilised weights, SMD, matching | Scores, weights and coefficients equal `WeightIt` / `glm` (PS-01). SMD tables are not compared with `cobalt` yet. AIPW (R `estimate_ate_aipw`, stratified) and `scripts/ohdsi_parity_cohortmethod.R` |
+| Missing covariates, separation, poor overlap, extreme weights | Missing covariates and separation warn (PS-03); overlap share and largest-weight share in `weight_diagnostics()` (PS-02) |
+| Weight distributions, effective sample size, trimming, estimand changes | `weight_diagnostics()` ESS equals `summary(weightit)` (PS-02); truncation counted, untruncated score kept (PS-03); estimand changes documented in KNOWN_LIMITATIONS |
+| Matching with/without replacement, caliper, ratio, row-order invariance | Equals `MatchIt` nearest for 1:1 and 1:2, with and without replacement, caliper 0.2 SD; row-order free; unmatched treated counted (MT-01, MT-02). Fixed in the M2 PR (matched in row order before) |
 
 ### 1.4 Prediction and model performance
 
@@ -92,16 +92,18 @@ The **Repository evidence** column names what exists today. "None" means no evid
 | AUPRC including ties | Same tests; `model_ablation` fixed in PR 175 (`tests/test_auprc_ties.py`) |
 | Row-order invariance | Same tests |
 | Weighted metrics | `model_ablation` weighted bootstrap equals repeated rows (PR 175); study report uses scikit-learn `sample_weight`; pooled `auprc_weighted` is an n-weighted mean, not exact (documented in `telemetry`) |
-| Bootstrap intervals and resampling unit | Not documented |
-| Calibration-in-the-large, slope, Brier | Implemented (`telemetry.calibration_fit`, `transport`); no reference test yet |
-| Decision curves / net benefit | Implemented (`decision_curve_analysis`); no reference test yet |
+| Bootstrap intervals and resampling unit | Documented in KNOWN_LIMITATIONS (rows or patients in `study_report`, rows in `model_ablation`; single-class resamples skipped). No coverage simulation yet |
+| Calibration-in-the-large, slope, Brier | `telemetry.calibration_fit` equals R `glm` (CA-01) |
+| Decision curves / net benefit | Hand-calculated reference, row-order free; non-0/1 outcomes and bad probabilities refused (CA-02) |
 | Empty, single-class, imbalanced outcomes; non-finite predictions | Single-class tested for `transport`; others not yet |
 | Threshold selection and intended use documented | Not yet |
 
 ### 1.5 Simulation
 
-None yet. Needed for Milestone 2: null and known effects, bias, coverage, type I error and power, sparse outcomes, censoring and
-competing events, confounding, missing data, misspecification and poor overlap, with seeds and parameters under version control.
+`scripts/validation/simulate_survival.py` (seeded) checks bias, SE ratio and interval coverage for KM, CIF and Fine-Gray under the
+null and a known effect; results in `validation/results/survival_simulation.md`, a 200-replicate version runs in CI (SIM-01).
+Still needed: type I error and power, sparse outcomes, confounding and poor overlap for the propensity estimators, missing data and
+misspecification, and bootstrap coverage.
 
 ## 2. Cohort and phenotype validity
 
@@ -170,10 +172,11 @@ summaries in the repository, patient-level adjudication at the site).
 
 ## 7. Sign-off artifacts
 
-Present: this checklist, [`TEST_REGISTER.md`](TEST_REGISTER.md) (skeleton), [`KNOWN_LIMITATIONS.md`](KNOWN_LIMITATIONS.md) (skeleton).
+Present: this checklist, [`TEST_REGISTER.md`](TEST_REGISTER.md), [`KNOWN_LIMITATIONS.md`](KNOWN_LIMITATIONS.md), the survival
+simulation script and its results.
 
 Still to write: `VALIDATION_PLAN.md`, `STATISTICAL_VALIDATION_REPORT.md`, `CLINICAL_VALIDATION_REPORT.md`,
-`validation/OMCP_THREAT_MODEL.md`, phenotype specifications, simulation scripts and results, ETL reconciliation reports, and
+`validation/OMCP_THREAT_MODEL.md`, phenotype specifications, propensity simulations, ETL reconciliation reports, and
 clinical review and adjudication records (kept where governance requires).
 
 ## 8. Approval criteria
@@ -191,12 +194,12 @@ source revision; no open critical or high finding without a recorded disposition
 
 Each item is meant to be one pull request.
 
-- **M2a** Propensity scores against an independent package (WeightIt / MatchIt or `CohortMethod`), with weight distributions,
+- ~~**M2a**~~ (implemented, PS-01..03) Propensity scores against an independent package (WeightIt / MatchIt or `CohortMethod`), with weight distributions,
   effective sample size and extreme-overlap tests.
-- **M2b** Matching: with and without replacement, caliper, ratio, row-order invariance.
-- **M2c** Survival and competing-risk simulations (coverage of KM and CIF intervals); replace the CIF variance with the
+- ~~**M2b**~~ (implemented, MT-01/02) Matching: with and without replacement, caliper, ratio, row-order invariance.
+- ~~**M2c**~~ (implemented, CR-04/05, SIM-01) Survival and competing-risk simulations (coverage of KM and CIF intervals); replace the CIF variance with the
   Aalen-Johansen (delta-method) variance; compare `fine_gray_estimator()` with `cmprsk::crr` or rename it.
-- **M2d** Calibration, Brier and decision-curve reference tests; document bootstrap units.
+- ~~**M2d**~~ (implemented, CA-01/02; bootstrap units in KNOWN_LIMITATIONS) Calibration, Brier and decision-curve reference tests; document bootstrap units.
 - **M3a** Expected-membership fixtures for each shipped cohort (index date, washout, repeated events, overlapping episodes).
 - **M3b** ETL reconciliation report (source-to-target counts, idempotence) and a vocabulary-mapping review template.
 - **M4** Phenotype specification template and clinical review record template (needs a named clinical reviewer; no records invented).

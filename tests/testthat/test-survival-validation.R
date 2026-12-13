@@ -43,12 +43,44 @@ test_that("alpha sets the critical value for KM, CIF and Fine-Gray", {
   for (bad in list(0, 1, -0.1, NA_real_, "x")) expect_error(estimate_km_survival(ref, alpha = bad), "alpha")
 })
 
-test_that("Fine-Gray matches the Python estimator (risk-set variance)", {
+test_that("Fine-Gray matches cmprsk::crr", {
   d <- ref
   d$g <- rep(c(0, 1), 6)
   fg <- fine_gray_estimator(d, group_col = "g")
-  # value from omop_etl.survival.fine_gray_estimator on the same data
-  expect_equal(fg$log_shr, -0.3598371052807263, tolerance = 1e-8)
+  # crr(time, status, g, gtol = 1e-14): coefficient and sqrt(var)
+  expect_equal(fg$log_shr, -0.383807424521095, tolerance = 1e-10)
+  expect_equal(fg$std_err, 0.847000199949529, tolerance = 1e-10)
+  if (requireNamespace("cmprsk", quietly = TRUE)) {
+    set.seed(11)
+    n <- 150
+    g <- stats::rbinom(n, 1, 0.5)
+    sim <- data.frame(time = round(stats::rexp(n, 0.05 * (1 + g))), status = sample(0:2, n, TRUE, prob = c(0.3, 0.45, 0.25)), g = g)
+    ref_fit <- cmprsk::crr(sim$time, sim$status, sim$g, gtol = 1e-14, maxiter = 200)
+    fg <- fine_gray_estimator(sim, group_col = "g")
+    expect_equal(fg$log_shr, unname(ref_fit$coef), tolerance = 1e-8)
+    expect_equal(fg$std_err, sqrt(ref_fit$var[1, 1]), tolerance = 1e-8)
+  }
+  overall <- fine_gray_estimator(ref)
+  expect_equal(overall$shr, 1)
+  expect_true(is.na(overall$std_err))
+})
+
+test_that("CIF standard errors and intervals match survfit", {
+  tl <- estimate_cif(ref)$cif_table
+  expect_equal(tl$cif_primary_se, c(0.07978559231, 0.10758287073, 0.125, 0.125, 0.14074520726, 0.14074520726,
+                                    0.14074520726, 0.17515389981, 0.17515389981), tolerance = 1e-9)
+  if (requireNamespace("survival", quietly = TRUE)) {
+    set.seed(2)
+    d2 <- data.frame(time = round(stats::rexp(300, 0.1)), status = sample(0:2, 300, TRUE))
+    tl <- estimate_cif(d2)$cif_table
+    ms <- survival::survfit(survival::Surv(time, factor(status, 0:2)) ~ 1, data = d2)
+    i <- match(tl$time, ms$time)
+    ok <- !is.na(i)
+    expect_equal(tl$cif_primary_se[ok], ms$std.err[i[ok], 2], tolerance = 1e-9)
+    expect_equal(tl$cif_competing_se[ok], ms$std.err[i[ok], 3], tolerance = 1e-9)
+    expect_equal(tl$cif_primary_ci_lower[ok], ms$lower[i[ok], 2], tolerance = 1e-9)
+    expect_equal(tl$cif_competing_ci_upper[ok], ms$upper[i[ok], 3], tolerance = 1e-9)
+  }
 })
 
 test_that("CIF matches Aalen-Johansen and stays coherent", {
