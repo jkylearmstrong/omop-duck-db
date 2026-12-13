@@ -40,7 +40,7 @@
 #'   If `NULL`, auto-detects all numeric columns excluding cohort identifiers.
 #' @param treatment_col Column containing group indicators (default `"cohort_definition_id"`).
 #' @param trim Optional clipping threshold for extreme propensity scores (default `0.01`).
-#'   `NULL` or a number in \[0, 0.5); anything else is refused.
+#'   `NULL` or a number in `[0, 0.5)`; anything else is refused.
 #'
 #' @return An object of class `c("omop_propensity_result", "list")` containing:
 #' \describe{
@@ -408,8 +408,14 @@ match_nearest_neighbor <- function(df,
   matched_df <- df[keep, , drop = FALSE]
   matched_df$matched <- rep(1L, length(keep))
   matched_df$match_weight <- w[keep]
-  attr(matched_df, "n_treated_unmatched") <- sum(vapply(matches, nrow, integer(1)) == 0)
+  n_unmatched <- sum(vapply(matches, nrow, integer(1)) == 0)
+  attr(matched_df, "n_treated_unmatched") <- n_unmatched
   attr(matched_df, "caliper_logit") <- cal
+  if (n_unmatched > 0) {
+    warning(sprintf(paste0("%d of %d treated subjects had no control within the caliper and were dropped: the estimand is now ",
+                           "the effect in the matched treated (ATM), not the ATT of every treated subject. Report the number ",
+                           "dropped, widen the caliper, or use weighting."), n_unmatched, length(matches)), call. = FALSE)
+  }
   pairs_df <- if (length(pair_rows) > 0) do.call(rbind, pair_rows) else data.frame()
   list(matched_data = matched_df, pairs = pairs_df)
 }

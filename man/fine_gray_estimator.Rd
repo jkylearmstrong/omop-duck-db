@@ -17,7 +17,9 @@ fine_gray_estimator(
 \arguments{
 \item{df_or_list}{A \code{data.frame} or output list from \code{prepare_competing_risks_data()}.}
 
-\item{group_col}{Character column name for group comparison (e.g. \code{"high_risk"}).}
+\item{group_col}{Character column name for group comparison (e.g. \code{"high_risk"}). It must hold
+exactly two values and no missing values; the second sorted value is the exposed group.
+Anything else is refused rather than pooled.}
 
 \item{time_col}{Character column name for event times.}
 

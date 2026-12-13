@@ -521,8 +521,13 @@ def match_nearest_neighbor(
     matched_df = df.iloc[keep].copy()
     matched_df["matched"] = 1
     matched_df["match_weight"] = w[keep]
-    matched_df.attrs["n_treated_unmatched"] = int(sum(1 for i in t_order if not matches[int(i)]))
+    n_unmatched = int(sum(1 for i in t_order if not matches[int(i)]))
+    matched_df.attrs["n_treated_unmatched"] = n_unmatched
     matched_df.attrs["caliper_logit"] = float(cal)
+    if n_unmatched:
+        warnings.warn(f"{n_unmatched} of {len(t_order)} treated subjects had no control within the caliper and were dropped: the "
+                      "estimand is now the effect in the matched treated (ATM), not the ATT of every treated subject. Report the "
+                      "number dropped, widen the caliper, or use weighting.", UserWarning, stacklevel=2)
     return matched_df, pairs_df
 
 

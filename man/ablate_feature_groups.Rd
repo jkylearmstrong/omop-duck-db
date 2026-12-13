@@ -13,7 +13,8 @@ ablate_feature_groups(
   folds = 5L,
   n_boot = 200L,
   ci_level = 0.95,
-  seed = 0
+  seed = 0,
+  cluster = NULL
 )
 }
 \arguments{
@@ -34,6 +35,11 @@ ablate_feature_groups(
 \item{ci_level}{Interval level.}
 
 \item{seed}{Random seed (the caller's RNG state is restored).}
+
+\item{cluster}{Optional patient id per row. The default resamples rows and assigns folds by row, which treats
+rows as independent: right with one row per patient (the study cohort keeps one index stay per patient), too
+narrow when a patient has several stays. With \code{cluster}, each patient's rows share one fold and whole patients
+are resampled (a cluster bootstrap). Without it results are unchanged from earlier releases.}
 }
 \value{
 A data frame with one row per \verb{(mode, group)} plus the full model (\code{mode = "full"}): \code{n_features}, \code{n}, \code{events}, and for
