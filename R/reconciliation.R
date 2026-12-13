@@ -425,7 +425,8 @@ compare_feature_tables <- function(left, right, keys = NULL, by = NULL, toleranc
       sd_r <- if (length(v2) > 1) stats::sd(v2) else 0.0
 
       pooled_sd <- if (sd_l > 0 || sd_r > 0) sqrt((sd_l^2 + sd_r^2) / 2.0) else 0.0
-      smd <- if (pooled_sd > 0) abs(mean_l - mean_r) / pooled_sd else 0.0
+      if (pooled_sd <= 1e-12) pooled_sd <- .ps_whole_sample_sd(v1, v2)  # cobalt convention (R/propensity.R)
+      smd <- .ps_smd_or_inf(mean_l, mean_r, pooled_sd)
 
       corr <- if (sd_l > 0 && sd_r > 0) stats::cor(v1, v2) else (if (mean_l == mean_r) 1.0 else 0.0)
 

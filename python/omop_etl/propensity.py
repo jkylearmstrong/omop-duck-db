@@ -108,13 +108,42 @@ def _calculate_smd(
     if pooled_sd is None:
         pooled_var = (var_tgt + var_cmp) / 2.0
         pooled_sd = float(np.sqrt(pooled_var)) if pooled_var > 0 else 0.0
+        if pooled_sd <= 1e-12:
+            # Constant within each group: use the SD of the whole sample instead, as cobalt::col_w_smd does. Without this a
+            # covariate that separates the groups perfectly (all treated 1, all comparators 0) would show SMD 0.
+            pooled_sd = _whole_sample_sd(x_target, x_comp)
 
-    if pooled_sd <= 1e-12:
-        smd = 0.0
-    else:
-        smd = float(np.abs(mean_tgt - mean_cmp) / pooled_sd)
-
+    smd = _smd_or_inf(mean_tgt, mean_cmp, pooled_sd)
     return smd, mean_tgt, mean_cmp, pooled_sd
+
+
+def _whole_sample_sd(x_a: np.ndarray, x_b: np.ndarray) -> float:
+    """SD (n - 1 denominator) of both groups together: the fallback denominator when the pooled within-group SD is 0."""
+    both = np.concatenate([np.asarray(x_a, dtype=float), np.asarray(x_b, dtype=float)])
+    return float(np.std(both, ddof=1)) if len(both) > 1 else 0.0
+
+
+def _smd_or_inf(mean_a: float, mean_b: float, pooled_sd: float, tol: float = 1e-12) -> float:
+    """``|mean_a - mean_b| / pooled_sd``; 0 when the means are equal, ``inf`` when they differ over a zero denominator.
+
+    Callers pass a denominator that is already never 0 unless every value is the same (see ``_whole_sample_sd``), so ``inf``
+    is a guard: a difference is never reported as balance.
+    """
+    diff = abs(float(mean_a) - float(mean_b))
+    if diff <= tol:
+        return 0.0
+    if not np.isfinite(pooled_sd) or pooled_sd <= tol:
+        return float("inf")
+    return float(diff / pooled_sd)
+
+
+def _check_trim(trim: Any) -> None:
+    """``trim`` must be ``None`` or a number in [0, 0.5): at 0.5 or more the clipping interval is empty or a single point."""
+    if trim is None:
+        return
+    if isinstance(trim, bool) or not isinstance(trim, (int, float, np.integer, np.floating)) or not np.isfinite(trim) \
+            or trim < 0 or trim >= 0.5:
+        raise ValueError(f"trim must be None or a number in [0, 0.5) (scores are bounded to [trim, 1 - trim]), not {trim!r}.")
 
 
 @dataclass
@@ -181,12 +210,24 @@ def generate_propensity_weights(
         comparator_id: Identifier value representing comparator group (Z = 0).
         covariate_cols: List of covariate column names to balance. If None, auto-detects numeric/bool columns.
         treatment_col: Column containing group indicators (default 'cohort_definition_id').
-        trim: Optional clipping threshold for extreme propensity scores (e.g. 0.01 for [0.01, 0.99]).
+        trim: Optional clipping threshold for extreme propensity scores (e.g. 0.01 for [0.01, 0.99]). ``None`` or a number in
+            [0, 0.5); anything else is refused.
+
+    Balance: SMD = |difference in means| / pooled SD of the unweighted groups, sqrt((var_t + var_c) / 2). A covariate that
+    is constant within each group has a pooled SD of 0; its denominator is then the SD of the whole unweighted sample, as in
+    ``cobalt::col_w_smd`` (cobalt 5.1.0, continuous treatment of the column), so a perfectly separating covariate shows a
+    large SMD, never 0. A covariate constant in the whole sample has SMD 0.
+
+    Raises:
+        ValueError: ``target_id`` equals ``comparator_id``, either group has no rows, or ``trim`` is out of range.
 
     Returns:
         PropensityResult: Result container with weighted DataFrame, SMD balance table,
             model coefficients, and max post-weighting SMD.
     """
+    if target_id == comparator_id:
+        raise ValueError(f"target_id and comparator_id must differ (both are {target_id!r}).")
+    _check_trim(trim)
     if isinstance(cohort_table, str):
         if con is None:
             raise ValueError("Must provide active DuckDB connection `con` when cohort_table is a string table name.")
@@ -205,6 +246,10 @@ def generate_propensity_weights(
     # Treatment binary indicator: 1 = target, 0 = comparator
     df["_treatment_z"] = (df[treatment_col] == target_id).astype(int)
     z = df["_treatment_z"].to_numpy(dtype=np.float64)
+    n_target, n_comp = int(z.sum()), int(len(z) - z.sum())
+    if n_target == 0 or n_comp == 0:
+        raise ValueError(f"The propensity model needs both groups: {n_target} rows have {treatment_col} = {target_id!r} (target) "
+                         f"and {n_comp} have {treatment_col} = {comparator_id!r} (comparator).")
 
     if covariate_cols is None:
         exclude_cols = {
@@ -265,7 +310,7 @@ def generate_propensity_weights(
     # ``trim`` truncates (bounds) the scores; no subject is dropped. Truncation changes the weights, so it changes the estimand
     # slightly: the number of truncated scores is reported in ``n_truncated``.
     if trim is not None and trim > 0:
-        e = np.clip(e_raw, trim, 1.0 - trim)
+        e = np.clip(e_raw, float(trim), 1.0 - float(trim))
     else:
         e = np.clip(e_raw, 1e-6, 1.0 - 1e-6)
     n_truncated = int(np.sum(e != e_raw))
@@ -515,6 +560,7 @@ def consortium_propensity_score(
 
     if exposure_col not in df.columns:
         raise ValueError(f"Exposure column '{exposure_col}' not found in cohort.")
+    _check_trim(trim)
 
     # 1. First estimate propensity scores via generate_propensity_weights
     iptw_res = generate_propensity_weights(
@@ -613,7 +659,9 @@ def plot_love_plot(
     width = 650
 
     # Scales
-    max_smd = max(0.40, float(df["pre_smd"].max()) * 1.1)
+    finite = pd.to_numeric(pd.concat([df["pre_smd"], df["post_smd"]]), errors="coerce")
+    finite = finite[np.isfinite(finite)]
+    max_smd = max(0.40, float(finite.max()) * 1.1 if len(finite) else 0.0)
     margin_left = 180
     margin_right = 50
     margin_top = 60
