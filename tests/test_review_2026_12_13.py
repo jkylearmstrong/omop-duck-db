@@ -212,6 +212,21 @@ def test_no_dp_guarantee_wording_left():
         assert "Differential Privacy Laplace Noise" not in text
 
 
+def test_laplace_inverse_cdf_uses_the_correct_sign():
+    py = (ROOT / "python" / "omop_etl" / "federation.py").read_text(encoding="utf-8")
+    r = (ROOT / "R" / "federation.R").read_text(encoding="utf-8")
+    assert "-scale * sign" not in py
+    assert "scale * sign" in py
+    assert "-%.17g * sign" not in r
+    assert "%.17g * sign" in r
+
+
+def test_check_env_logs_every_import_exception():
+    text = (ROOT / "scripts" / "check_env.py").read_text(encoding="utf-8")
+    assert "except Exception as exc:" in text
+    assert "[check_env] failed to import" in text
+
+
 # --- F13: a partial vocabulary load warns --------------------------------------------------------------------------
 
 def test_partial_vocabulary_load_warns(tmp_path):

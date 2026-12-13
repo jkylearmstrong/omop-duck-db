@@ -29,7 +29,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_REF = REPO_ROOT / "config" / "reference_env.json"
 
 _PROBE_SNIPPET = r"""
-import importlib, json, platform, re, shutil, subprocess
+import importlib, json, platform, re, shutil, subprocess, sys
 mods = {"duckdb": "duckdb", "pandas": "pandas", "pyarrow": "pyarrow",
         "scikit-learn": "sklearn", "xgboost": "xgboost", "numpy": "numpy", "torch": "torch"}
 out = {"python": platform.python_version()}
@@ -37,7 +37,8 @@ for name, mod in mods.items():
     try:
         m = importlib.import_module(mod)
         out[name] = getattr(m, "__version__", "unknown")
-    except Exception:
+    except Exception as exc:
+        print(f"[check_env] failed to import {name} ({mod}): {type(exc).__name__}: {exc}", file=sys.stderr)
         out[name] = None
 for cmd, key, pat in ((["R", "--version"], "R", r"R version ([0-9]+\.[0-9]+\.[0-9]+)"),
                       (["quarto", "--version"], "quarto", r"([0-9]+\.[0-9]+\.[0-9]+)")):

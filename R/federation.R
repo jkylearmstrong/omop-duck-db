@@ -185,7 +185,7 @@ with_cell_suppression <- function(con,
 #' Writes a table holding `view_name` with Laplace(0, `sensitivity` / `epsilon`) noise added to each count column:
 #' each count becomes `GREATEST(0, ROUND(count + noise))`, with a fresh draw per cell taken once, when the table is
 #' written. Reading the table again returns the same values (a view would redraw on every read, and averaging repeated
-#' reads would recover the true counts). The draw is the inverse-CDF Laplace `-b * sign(u) * ln(1 - 2|u|)`,
+#' reads would recover the true counts). The draw is the inverse-CDF Laplace `b * sign(u) * ln(1 - 2|u|)`,
 #' `u ~ Uniform[-0.5, 0.5)`.
 #'
 #' This is the Laplace mechanism only, not a differential-privacy guarantee for a release. That needs, from the
@@ -240,7 +240,7 @@ with_laplace_noise <- function(con,
     i <- match(col, targets)
     if (is.na(i)) return(q)
     u <- sprintf("__lap_u%d", i - 1L)
-    sprintf("GREATEST(0, ROUND(CAST(%s AS DOUBLE) + (-%.17g * sign(%s) * ln(GREATEST(1e-300, 1.0 - 2.0 * abs(%s)))))) AS %s",
+    sprintf("GREATEST(0, ROUND(CAST(%s AS DOUBLE) + (%.17g * sign(%s) * ln(GREATEST(1e-300, 1.0 - 2.0 * abs(%s)))))) AS %s",
             q, scale, u, u, q)
   }, character(1))
   DBI::dbExecute(con, sprintf("CREATE OR REPLACE TABLE %s AS SELECT %s FROM (SELECT *, %s FROM %s) _lap",

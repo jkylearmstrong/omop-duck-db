@@ -232,8 +232,8 @@ def with_cell_suppression(
 
 
 def _laplace_sql(u: str, scale: float) -> str:
-    """Laplace(0, scale) by inverse CDF from ``u`` ~ Uniform[-0.5, 0.5): ``-scale * sign(u) * ln(1 - 2|u|)``."""
-    return f"(-{scale!r} * sign({u}) * ln(GREATEST(1e-300, 1.0 - 2.0 * abs({u}))))"
+    """Laplace(0, scale) by inverse CDF from ``u`` ~ Uniform[-0.5, 0.5): ``scale * sign(u) * ln(1 - 2|u|)``."""
+    return f"({scale!r} * sign({u}) * ln(GREATEST(1e-300, 1.0 - 2.0 * abs({u}))))"
 
 
 def with_laplace_noise(
