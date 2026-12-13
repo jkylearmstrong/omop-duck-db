@@ -170,8 +170,8 @@ def test_primary_keys_are_enforced_and_a_full_rerun_still_loads(keyed_builds, tm
             con.execute("INSERT INTO person SELECT * FROM person LIMIT 1")
     finally:
         con.close()
-    # A full-mode re-run empties and reloads the tables; with the keys on it must not trip over its own ids.
-    etl_pcornet(str(src), db_path=str(db), key_check="ignore")
+    # A full-mode re-run with overwrite=True empties and reloads the tables; with the keys on it must not trip over its own ids.
+    etl_pcornet(str(src), db_path=str(db), key_check="ignore", overwrite=True)
     con = duckdb.connect(str(db), read_only=True)
     try:
         assert con.execute("SELECT count(*) FROM person").fetchone()[0] == n
