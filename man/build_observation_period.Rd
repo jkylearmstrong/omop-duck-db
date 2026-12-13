@@ -9,7 +9,8 @@ build_observation_period(
   min_date = "1900-01-02",
   max_date = "auto",
   use_enrollment = FALSE,
-  enrollment_type_concept_id = 0L
+  enrollment_type_concept_id = 0L,
+  event_domains = c("all", "legacy")
 )
 }
 \arguments{
@@ -27,6 +28,10 @@ rule only for people with no enrolment record.}
 
 \item{enrollment_type_concept_id}{\code{period_type_concept_id} for enrolment-derived periods (default 0: set your
 site's concept).}
+
+\item{event_domains}{\code{"all"} (default since 0.50.0) takes event dates from visits, conditions, procedures, drugs,
+measurements, observations, devices and death, so a period never ends before a recorded death. \code{"legacy"} uses only
+the first five, as before 0.50.0 (the shallow-models paper's site databases were built that way).}
 }
 \description{
 The period is the span from a person's first to last \emph{plausible} event, not a real enrolment window. Events dated

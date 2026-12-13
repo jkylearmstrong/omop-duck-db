@@ -10,7 +10,9 @@ load_cdm_source(
   cdm_holder = NULL,
   site_id = NULL,
   site_anon = NULL,
-  site_name = NULL
+  site_name = NULL,
+  cdm_etl_reference = "https://github.com/jkylearmstrong/omop-duck-db",
+  source_documentation_reference = "https://github.com/jkylearmstrong/omop-duck-db"
 )
 }
 \arguments{
@@ -25,6 +27,11 @@ load_cdm_source(
 \item{site_anon}{Optional publication pseudonym (e.g. "Site A")}
 
 \item{site_name}{Optional institutional name}
+
+\item{cdm_etl_reference}{Where the ETL code is documented; defaults to this package's URL. A site whose database was
+built by its own code (a fork, a private builder) should name that code or its documentation instead.}
+
+\item{source_documentation_reference}{Where the source data are documented; defaults to this package's URL.}
 }
 \description{
 Populate CDM_SOURCE metadata table

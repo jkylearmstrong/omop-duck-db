@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any, Dict, Mapping, Optional, Sequence, Union
 import math
 import os
+import warnings
 import re
 import duckdb
 import numpy as np
@@ -132,39 +133,42 @@ def create_federated_consortium(
     if central_vocab_db is not None:
         attach_central_vocabulary(con, central_vocab_db, temporary=False)
 
-    # Build federated views for all CDM tables
+    # Build federated views for all CDM tables. Columns are read from every site (main schema only, where the
+    # site.table reference resolves) and aligned by name: a column some sites lack is filled with a typed NULL for them,
+    # with a warning naming the table, the column and the sites (by their labels). Before 0.50.0 the first site's columns
+    # were used for all: a column missing elsewhere failed the view, an extra column elsewhere was dropped silently.
     for tbl in FEDERATED_TABLES:
         site_selects = []
-        first_schema = None
+        site_cols: list[tuple[dict, list[tuple[str, str]]]] = []
         for s_info in attached_sites:
-            s_schema = s_info["schema"]
-            has_table = fetchone(con.execute(
-                f"SELECT 1 FROM information_schema.tables WHERE table_catalog = '{s_schema}' AND table_name = '{tbl}'"
-            ))
-            if has_table:
-                if first_schema is None:
-                    first_schema = s_schema
-
-        if first_schema is None:
+            cols_info = con.execute(
+                "SELECT column_name, data_type FROM information_schema.columns "
+                f"WHERE table_catalog = '{s_info['schema']}' AND table_schema = 'main' AND table_name = '{tbl}' "
+                "ORDER BY ordinal_position"
+            ).fetchall()
+            if cols_info:
+                site_cols.append((s_info, [(str(c), str(t)) for c, t in cols_info]))
+        if not site_cols:
             continue
-
-        cols_info = con.execute(
-            f"SELECT column_name FROM information_schema.columns WHERE table_catalog = '{first_schema}' AND table_name = '{tbl}' ORDER BY ordinal_position"
-        ).fetchall()
-        cols = [c[0] for c in cols_info]
-        cols_sql = ", ".join([f't."{c}"' for c in cols])
-
-        for s_info in attached_sites:
-            s_schema = s_info["schema"]
-            has_table = fetchone(con.execute(
-                f"SELECT 1 FROM information_schema.tables WHERE table_catalog = '{s_schema}' AND table_name = '{tbl}'"
-            ))
-            if has_table:
-                s_id = s_info["site_id"]
-                s_anon = s_info["site_anon"].replace("'", "''")
-                site_selects.append(
-                    f"SELECT {s_id} AS site_id, '{s_anon}' AS site_anon, {cols_sql} FROM {s_schema}.{tbl} t"
-                )
+        order: list[str] = []
+        types: dict[str, str] = {}
+        for _s, cols in site_cols:
+            for c, t in cols:
+                if c not in types:
+                    order.append(c)
+                    types[c] = t
+        for c in order:
+            lacking = [s_info["site_anon"] for s_info, cols in site_cols if c not in {x for x, _ in cols}]
+            if lacking:
+                warnings.warn(f"v_{tbl}: column {c} is missing at {', '.join(lacking)}; filled with NULL there",
+                              UserWarning, stacklevel=2)
+        for s_info, cols in site_cols:
+            have = {x for x, _ in cols}
+            cols_sql = ", ".join(f't."{c}"' if c in have else f'CAST(NULL AS {types[c]}) AS "{c}"' for c in order)
+            s_anon = s_info["site_anon"].replace("'", "''")
+            site_selects.append(
+                f"SELECT {s_info['site_id']} AS site_id, '{s_anon}' AS site_anon, {cols_sql} FROM {s_info['schema']}.{tbl} t"
+            )
 
         if site_selects:
             union_sql = " UNION ALL\n".join(site_selects)
@@ -232,7 +236,11 @@ def with_cell_suppression(
 
 
 def _laplace_sql(u: str, scale: float) -> str:
-    """Laplace(0, scale) by inverse CDF from ``u`` ~ Uniform[-0.5, 0.5): ``scale * sign(u) * ln(1 - 2|u|)``."""
+    """Laplace(0, scale) by inverse CDF from ``u`` ~ Uniform[-0.5, 0.5): ``scale * sign(u) * ln(1 - 2|u|)``.
+
+    The textbook form is ``-scale * sign(u) * ln(1 - 2|u|)``. Dropping the minus sign maps ``u`` to ``-X`` instead of
+    ``X``; Laplace(0, b) is symmetric, so ``-X`` has the same distribution (0.50.0 changed only this sign). The tests check
+    the distribution itself (Kolmogorov-Smirnov against the Laplace CDF), not the text of the formula."""
     return f"({scale!r} * sign({u}) * ln(GREATEST(1e-300, 1.0 - 2.0 * abs({u}))))"
 
 

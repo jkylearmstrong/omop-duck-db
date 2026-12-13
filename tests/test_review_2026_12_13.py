@@ -212,19 +212,49 @@ def test_no_dp_guarantee_wording_left():
         assert "Differential Privacy Laplace Noise" not in text
 
 
-def test_laplace_inverse_cdf_uses_the_correct_sign():
-    py = (ROOT / "python" / "omop_etl" / "federation.py").read_text(encoding="utf-8")
-    r = (ROOT / "R" / "federation.R").read_text(encoding="utf-8")
-    assert "-scale * sign" not in py
-    assert "scale * sign" in py
-    assert "-%.17g * sign" not in r
-    assert "%.17g * sign" in r
+def test_laplace_draw_follows_the_laplace_cdf():
+    """Kolmogorov-Smirnov on the unrounded draw: whatever sign convention the formula uses, the values are Laplace(0, b)."""
+    from omop_etl.federation import _laplace_sql
+
+    b, n = 3.0, 20000
+    con = duckdb.connect()
+    con.execute("SELECT setseed(0.25)")
+    x = sorted(r[0] for r in con.execute(f"SELECT {_laplace_sql('u', b)} FROM (SELECT random() - 0.5 AS u FROM range({n}))").fetchall())
+
+    def cdf(v):
+        return 0.5 * math.exp(v / b) if v < 0 else 1 - 0.5 * math.exp(-v / b)
+    d = max(max((i + 1) / n - cdf(v), cdf(v) - i / n) for i, v in enumerate(x))
+    assert d < 1.36 / math.sqrt(n)                          # KS critical value at the 5% level
+    assert abs(sum(v > 0 for v in x) / n - 0.5) < 0.015     # symmetric about 0
+    assert abs(sorted(abs(v) for v in x)[n // 2] - b * math.log(2)) < 0.15  # median |X| = b ln 2
 
 
-def test_check_env_logs_every_import_exception():
-    text = (ROOT / "scripts" / "check_env.py").read_text(encoding="utf-8")
-    assert "except Exception as exc:" in text
-    assert "[check_env] failed to import" in text
+def _probe(tmp_path, module_source):
+    """Run check_env's probe with a fake ``numpy`` on the path; return its output."""
+    import json
+    import subprocess
+
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        import check_env
+    finally:
+        sys.path.pop(0)
+    (tmp_path / "numpy.py").write_text(module_source)
+    env = {**__import__("os").environ, "PYTHONPATH": str(tmp_path)}
+    out = subprocess.run([sys.executable, "-c", check_env._PROBE_SNIPPET], capture_output=True, text=True, env=env, timeout=300)
+    return check_env, json.loads(out.stdout.strip().splitlines()[-1]), out.stderr
+
+
+def test_check_env_tells_a_broken_import_from_a_missing_package(tmp_path):
+    check_env, got, err = _probe(tmp_path, "raise ImportError('numpy ABI mismatch: compiled against 2.x')\n")
+    assert got["numpy"] is None
+    assert "numpy ABI mismatch" in got["_import_errors"]["numpy"]
+    assert "[check_env] failed to import numpy" in err
+    ref = {"versions": {"numpy": "1.26.4"}, "optional": ["numpy"], "compatible_ranges": {"numpy": ">=1.26"}}
+    row = check_env.compare_environment(got, ref)[0]
+    assert row["status"] == "import_error" and row["compatible"] is False   # never read as "missing", even when optional
+    missing = check_env.compare_environment({"numpy": None, "_import_errors": {}}, ref)[0]
+    assert missing["status"] == "missing" and missing["compatible"] is True
 
 
 # --- F13: a partial vocabulary load warns --------------------------------------------------------------------------
@@ -288,7 +318,8 @@ def test_known_limitations_says_windows_runs_in_ci():
 
 # --- F23: missing discharge dates are counted, not silent ------------------------------------------------------------
 
-def test_missing_discharge_dates_are_counted_and_printed(tmp_path, capsys):
+def _encounter_db(tmp_path, edit):
+    """Run the ETL on a copy of the sample whose encounter.csv is changed by ``edit(header, rows)``; return the ENCOUNTER audit."""
     import shutil
 
     from omop_etl import build_schema
@@ -297,23 +328,113 @@ def test_missing_discharge_dates_are_counted_and_printed(tmp_path, capsys):
     shutil.copytree(SAMPLE_DIR, src)
     enc = (src / "encounter.csv").read_text().splitlines()
     header = enc[0].split(",")
-    i_type, i_dis = header.index("ENC_TYPE"), header.index("DISCHARGE_DATE")
     rows = [r.split(",") for r in enc[1:]]
-    ip = next(r for r in rows if r[i_type] in ("IP", "EI"))
-    ip[i_dis] = ""
+    rows = edit(header, rows)
     (src / "encounter.csv").write_text("\n".join([enc[0]] + [",".join(r) for r in rows]) + "\n")
     db = tmp_path / "cdm.duckdb"
     c = duckdb.connect(str(db)); build_schema(c); c.close()
     captured = []
     etl_pcornet(str(src), str(db), key_check="ignore", date_audit_callback=captured.extend)
-    enc_audit = next(r for r in captured if r["source"] == "ENCOUNTER")
-    assert enc_audit["end_date_from_admit"]["inpatient"] == 1
+    return next(r for r in captured if r["source"] == "ENCOUNTER"), db
+
+
+def _ip_rows(header, rows):
+    i_type = header.index("ENC_TYPE")
+    return [r for r in rows if r[i_type] in ("IP", "EI")]
+
+
+def test_missing_discharge_dates_are_counted_and_printed(tmp_path, capsys):
+    def edit(h, rows):
+        _ip_rows(h, rows)[0][h.index("DISCHARGE_DATE")] = ""
+        return rows
+    audit, _ = _encounter_db(tmp_path, edit)
+    assert audit["end_date_from_admit"]["inpatient"] == 1
     assert "1 inpatient (IP/EI) stay(s) have no discharge date" in capsys.readouterr().out
+
+
+def test_unparseable_discharge_date_counts_as_missing(tmp_path):
+    def edit(h, rows):
+        _ip_rows(h, rows)[0][h.index("DISCHARGE_DATE")] = "not-a-date"
+        return rows
+    audit, _ = _encounter_db(tmp_path, edit)
+    assert audit["end_date_from_admit"]["inpatient"] == 1
+
+
+def test_discharge_audit_ignores_orphans_and_unadmitted_rows(tmp_path):
+    def edit(h, rows):
+        ip = _ip_rows(h, rows)[0]
+        i_dis, i_pat, i_adm, i_id = (h.index(c) for c in ("DISCHARGE_DATE", "PATID", "ADMIT_DATE", "ENCOUNTERID"))
+        orphan = list(ip); orphan[i_id] = "FAKE-ORPHAN-E1"; orphan[i_pat] = "FAKE-NOT-IN-DEMOGRAPHIC"; orphan[i_dis] = ""
+        unadmitted = list(ip); unadmitted[i_id] = "FAKE-NOADMIT-E1"; unadmitted[i_adm] = ""; unadmitted[i_dis] = ""
+        return rows + [orphan, unadmitted]
+    audit, _ = _encounter_db(tmp_path, edit)
+    assert audit["end_date_from_admit"]["inpatient"] == 0   # neither row becomes a loaded stay
+
+
+def test_discharge_audit_counts_a_duplicated_encounter_as_the_loader_keeps_it(tmp_path):
+    seen = {}
+
+    def edit(h, rows):
+        ip = _ip_rows(h, rows)[0]
+        i_dis, i_adm = h.index("DISCHARGE_DATE"), h.index("ADMIT_DATE")
+        assert ip[i_dis] and ip[i_dis] != ip[i_adm]
+        seen["id"] = ip[h.index("ENCOUNTERID")]
+        dup = list(ip); dup[i_dis] = ""
+        return rows + [dup]
+    audit, db = _encounter_db(tmp_path, edit)
+    zero_day = _rows(db, f"SELECT COUNT(*) FROM visit_occurrence WHERE visit_source_value = '{seen['id']}' "
+                         "AND visit_end_date = visit_start_date")[0][0]
+    assert _rows(db, f"SELECT COUNT(*) FROM visit_occurrence WHERE visit_source_value = '{seen['id']}'")[0][0] == 1
+    assert audit["end_date_from_admit"]["inpatient"] == zero_day
 
 
 # --- F12: lab units and qualitative results map to concepts from the vocabulary --------------------------------------
 
-def _lab_db(tmp_path):
+_UNIT_CONCEPTS = """
+    (8554, 'percent', 'Unit', 'UCUM', 'Unit', 'S', '%', DATE '1970-01-01', DATE '2099-12-31', NULL),
+    (8713, 'gram per deciliter', 'Unit', 'UCUM', 'Unit', 'S', 'g/dL', DATE '1970-01-01', DATE '2099-12-31', NULL),
+    (8840, 'milligram per deciliter', 'Unit', 'UCUM', 'Unit', 'S', 'mg/dL', DATE '1970-01-01', DATE '2099-12-31', NULL),
+    (8504, 'gram', 'Unit', 'UCUM', 'Unit', 'S', 'g', DATE '1970-01-01', DATE '2099-12-31', NULL),
+    (9999101, 'Gauss', 'Unit', 'UCUM', 'Unit', 'S', 'G', DATE '1970-01-01', DATE '2099-12-31', NULL),
+    (8555, 'second', 'Unit', 'UCUM', 'Unit', 'S', 's', DATE '1970-01-01', DATE '2099-12-31', NULL),
+    (9999102, 'Siemens', 'Unit', 'UCUM', 'Unit', 'S', 'S', DATE '1970-01-01', DATE '2099-12-31', NULL),
+    (45884084, 'Positive', 'Meas Value', 'LOINC', 'Answer', 'S', 'LA6576-8', DATE '1970-01-01', DATE '2099-12-31', NULL),
+    (9191, 'Positive', 'Meas Value', 'SNOMED', 'Qualifier Value', 'S', '10828004', DATE '1970-01-01', DATE '2099-12-31', NULL),
+    (9189, 'Negative', 'Meas Value', 'SNOMED', 'Qualifier Value', 'S', '260385009', DATE '1970-01-01', DATE '2099-12-31', NULL),
+    (4126681, 'Detected', 'Meas Value', 'SNOMED', 'Qualifier Value', 'S', '260373001', DATE '1970-01-01', DATE '2099-12-31', NULL),
+    (9190, 'Not detected', 'Meas Value', 'SNOMED', 'Qualifier Value', 'S', '260415000', DATE '1970-01-01', DATE '2099-12-31', NULL),
+    (9999103, 'Indeterminate', 'Meas Value', 'SNOMED', 'Qualifier Value', 'S', '82334004', DATE '1970-01-01', DATE '2099-12-31', NULL),
+    (9999104, 'Borderline', 'Meas Value', 'SNOMED', 'Qualifier Value', 'S', '52101004', DATE '1970-01-01', DATE '2099-12-31', NULL)"""
+
+# (id, LOINC, date, RESULT_NUM, RESULT_UNIT, RESULT_QUAL) -> expected (unit_concept_id, value_as_concept_id)
+_LAB_CASES = [
+    ("L01", "4548-4", "2024-01-05", "7.2", "%", "", (8554, 0)),          # exact UCUM code
+    ("L02", "1751-7", "2024-02-10", "3.9", "G/DL", "", (8713, 0)),       # reviewed spelling G/DL -> g/dL
+    ("L03", "2345-7", "2024-02-10", "99", "mg/dl", "", (8840, 0)),       # reviewed spelling (any case) -> mg/dL
+    ("L04", "1751-7", "2024-02-11", "4.0", "g", "", (8504, 0)),          # g is gram
+    ("L05", "1751-7", "2024-02-12", "4.0", "G", "", (9999101, 0)),       # G is gauss: exact, never folded to gram
+    ("L06", "1751-7", "2024-02-13", "4.0", "s", "", (8555, 0)),          # s is second
+    ("L07", "1751-7", "2024-02-14", "4.0", "S", "", (9999102, 0)),       # S is siemens: exact, never folded to second
+    ("L08", "1751-7", "2024-02-15", "4.0", "SEC", "", (8555, 0)),        # reviewed spelling SEC -> s
+    ("L09", "1751-7", "2024-02-16", "4.0", "furlongs", "", (0, 0)),      # unknown unit: 0, text kept
+    ("L10", "1751-7", "2024-02-17", "4.0", "Mg/dL", "", (8840, 0)),      # reviewed spelling, odd case
+    ("L11", "94500-6", "2024-03-01", "", "", "POSITIVE", (0, 9191)),     # SNOMED "Positive", not the LOINC answer
+    ("L12", "94500-6", "2024-03-02", "", "", "Negative", (0, 9189)),
+    ("L13", "94500-6", "2024-03-03", "", "", "DETECTED", (0, 4126681)),
+    ("L14", "94500-6", "2024-03-04", "", "", "not detected", (0, 9190)),
+    ("L15", "94500-6", "2024-03-05", "", "", "UNDETECTED", (0, 9190)),
+    ("L16", "94500-6", "2024-03-06", "", "", "INDETERMINATE", (0, 9999103)),
+    ("L17", "94500-6", "2024-03-07", "", "", "BORDERLINE", (0, 9999104)),
+    ("L18", "94500-6", "2024-03-08", "", "", "NI", (0, 0)),              # PCORnet no information
+    ("L19", "94500-6", "2024-03-09", "", "", "UN", (0, 0)),              # PCORnet unknown
+    ("L20", "94500-6", "2024-03-10", "", "", "OT", (0, 0)),              # PCORnet other
+    ("L21", "94500-6", "2024-03-11", "", "", "UNDETERMINED", (0, 0)),    # not in the reviewed list
+    ("L22", "94500-6", "2024-03-12", "", "", "EQUIVOCAL", (0, 0)),       # listed, but the vocabulary here lacks the concept
+    ("L23", "94500-6", "2024-03-13", "", "", "positive?", (0, 0)),       # free text is not guessed
+]
+
+
+def _lab_db(tmp_path, capsys=None):
     import shutil
 
     from omop_etl import build_schema
@@ -322,39 +443,61 @@ def _lab_db(tmp_path):
     shutil.copytree(SAMPLE_DIR, src)
     (src / "lab_result_cm.csv").write_text(
         "LAB_RESULT_CM_ID,PATID,ENCOUNTERID,LAB_LOINC,RESULT_DATE,RESULT_NUM,RESULT_UNIT,RESULT_QUAL,RAW_LAB_NAME,PROVIDERID\n"
-        "L1,FAKE-P001,FAKE-E001,4548-4,2024-01-05,7.2,%,,HbA1c,FAKE-PR001\n"
-        "L2,FAKE-P002,FAKE-E002,1751-7,2024-02-10,3.9,G/DL,,Albumin,FAKE-PR002\n"
-        "L3,FAKE-P002,FAKE-E002,94500-6,2024-02-10,,,POSITIVE,SARS-CoV-2,FAKE-PR002\n"
-        "L4,FAKE-P002,FAKE-E002,94500-6,2024-02-11,,,NI,SARS-CoV-2,FAKE-PR002\n"
-        "L5,FAKE-P002,FAKE-E002,1751-7,2024-02-12,4.0,furlongs,,Albumin,FAKE-PR002\n")
+        + "".join(f"{i},FAKE-P002,FAKE-E002,{loinc},{d},{num},{unit},{qual},Lab,FAKE-PR002\n"
+                  for i, loinc, d, num, unit, qual, _ in _LAB_CASES))
     db = tmp_path / "cdm.duckdb"
     c = duckdb.connect(str(db))
     build_schema(c)
-    c.execute("""INSERT INTO concept VALUES
-        (8554, 'percent', 'Unit', 'UCUM', 'Unit', 'S', '%', DATE '1970-01-01', DATE '2099-12-31', NULL),
-        (8713, 'gram per deciliter', 'Unit', 'UCUM', 'Unit', 'S', 'g/dL', DATE '1970-01-01', DATE '2099-12-31', NULL),
-        (45884084, 'Positive', 'Meas Value', 'LOINC', 'Answer', 'S', 'LA6576-8', DATE '1970-01-01', DATE '2099-12-31', NULL),
-        (9191, 'Positive', 'Meas Value', 'SNOMED', 'Qualifier Value', 'S', '10828004', DATE '1970-01-01', DATE '2099-12-31', NULL)""")
+    c.execute("INSERT INTO concept VALUES " + _UNIT_CONCEPTS)
     c.close()
-    etl_pcornet(str(src), str(db), key_check="ignore")
-    return dict((r[0], r[1:]) for r in _rows(db, "SELECT measurement_source_value || '@' || CAST(measurement_date AS VARCHAR), "
-                                                    "unit_concept_id, value_as_concept_id, unit_source_value, value_source_value "
-                                                    "FROM measurement"))
+    captured = []
+    etl_pcornet(str(src), str(db), key_check="ignore", date_audit_callback=captured.extend)
+    rows = dict((r[0], r[1:]) for r in _rows(db, "SELECT measurement_source_value || '@' || CAST(measurement_date AS VARCHAR), "
+                                                   "unit_concept_id, value_as_concept_id, unit_source_value, value_source_value "
+                                                   "FROM measurement"))
+    return rows, next(r for r in captured if r["source"] == "LAB_RESULT_CM")
 
 
 def test_lab_units_and_qualitative_results_get_concepts(tmp_path):
-    m = _lab_db(tmp_path)
-    assert m["4548-4@2024-01-05"][:2] == (8554, 0)          # exact UCUM code
-    assert m["1751-7@2024-02-10"][:2] == (8713, 0)          # G/DL read as g/dL (case-insensitive fallback)
-    assert m["94500-6@2024-02-10"][:2] == (0, 9191)         # POSITIVE -> SNOMED "Positive" before the LOINC answer
-    assert m["94500-6@2024-02-10"][3] == "POSITIVE"         # the source text is kept
-    assert m["94500-6@2024-02-11"][:2] == (0, 0)            # PCORnet NI (no information) is not a value
-    assert m["1751-7@2024-02-12"][:3] == (0, 0, "furlongs")  # an unknown unit stays 0, text kept
+    m, _ = _lab_db(tmp_path)
+    for _id, loinc, d, num, unit, qual, expected in _LAB_CASES:
+        got = m[f"{loinc}@{d}"]
+        assert got[:2] == expected, (_id, unit, qual, got)
+        assert got[2] == (unit or None), _id                      # the source unit is always kept
+        assert got[3] == (num or qual or None), _id               # and the source result
+
+
+def test_unmapped_lab_units_and_results_are_counted(tmp_path, capsys):
+    _, audit = _lab_db(tmp_path)
+    cm = audit["concept_mapping"]
+    assert cm["unit_unmapped"] == 1 and cm["unit_unmapped_top"] == {"furlongs": 1}
+    assert cm["result_unmapped"] == 3                           # UNDETERMINED, EQUIVOCAL, positive? (NI/UN/OT are not results)
+    assert set(cm["result_unmapped_top"]) == {"UNDETERMINED", "EQUIVOCAL", "POSITIVE?"}
+    out = capsys.readouterr().out
+    assert "1 row(s) have a unit with no UCUM concept (most common: furlongs=1)" in out
+    assert "3 row(s) have a non-numeric result with no Meas Value concept" in out
+
+
+def test_lab_spelling_tables_never_fold_case_sensitive_units():
+    import csv
+
+    folder = ROOT / "inst" / "extdata" / "lab_mappings"
+    with open(folder / "ucum_unit_variants.csv", encoding="utf-8") as fh:
+        units = list(csv.DictReader(fh))
+    keys = [r["source_unit"] for r in units]
+    assert len(keys) == len(set(keys)) and all(k == k.upper().strip() for k in keys)
+    # a spelling whose meaning depends on case must not be listed
+    assert not {"G", "S", "MS", "M", "L", "MG", "KS", "PS"} & set(keys)
+    with open(folder / "result_qual_values.csv", encoding="utf-8") as fh:
+        quals = {r["source_value"] for r in csv.DictReader(fh)}
+    assert not {"NI", "UN", "OT"} & quals
+    assert {"POSITIVE", "NEGATIVE", "DETECTED", "NOT DETECTED", "INDETERMINATE", "BORDERLINE"} <= quals
 
 
 # --- F6: drug eras per ingredient with gap_days; observation periods cover observations, devices and death ----------
 
-def _era_db():
+def _era_db(exposures):
+    """``exposures``: (id, drug_concept_id, start, end) with ISO dates; person 1."""
     from omop_etl import build_schema
 
     c = duckdb.connect()
@@ -366,39 +509,100 @@ def _era_db():
         (99999001, 'no ingredient drug', 'Drug', 'RxNorm', 'Clinical Drug', 'S', 'x', DATE '1970-01-01', DATE '2099-12-31', NULL)""")
     c.execute("""INSERT INTO concept_ancestor VALUES (1112807, 1112807, 0, 0), (1112807, 19059056, 1, 1),
                  (1112807, 19073183, 1, 1)""")
-    # Two products of one ingredient: 1/1-1/10 and 1/5-1/20 overlap (one sub-exposure, 19 days); 2/1 + 30 days supply
-    # starts 12 days after 1/20, inside the 30-day window -> one era 1/1..3/3 with gap 12. A 7/1 exposure starts a new era.
-    c.execute("""INSERT INTO drug_exposure (drug_exposure_id, person_id, drug_concept_id, drug_exposure_start_date,
-                                            drug_exposure_end_date, days_supply, drug_type_concept_id) VALUES
-        (1, 1, 19059056, DATE '2020-01-01', DATE '2020-01-10', NULL, 32817),
-        (2, 1, 19073183, DATE '2020-01-05', DATE '2020-01-20', NULL, 32817),
-        (3, 1, 19059056, DATE '2020-02-01', DATE '2020-03-02', 30, 32817),
-        (4, 1, 19059056, DATE '2020-07-01', DATE '2020-07-01', 30, 32817),
-        (5, 1, 99999001, DATE '2020-01-01', DATE '2020-01-02', NULL, 32817)""")
+    for i, cid, s, e in exposures:
+        c.execute(f"""INSERT INTO drug_exposure (drug_exposure_id, person_id, drug_concept_id, drug_exposure_start_date,
+                      drug_exposure_end_date, drug_type_concept_id) VALUES ({i}, 1, {cid}, DATE '{s}', DATE '{e}', 32817)""")
     return c
 
 
-def test_drug_era_rolls_up_to_the_ingredient_with_gap_days(capsys):
+def _eras(c):
+    return c.execute("SELECT drug_concept_id, drug_era_start_date::VARCHAR, drug_era_end_date::VARCHAR, "
+                     "drug_exposure_count, gap_days FROM drug_era ORDER BY drug_era_start_date").fetchall()
+
+
+A, B = 19059056, 19073183  # two aspirin products: one ingredient
+
+
+@pytest.mark.parametrize("exposures, expected", [
+    # separated: Jan 1-20 and Feb 1-Mar 2 (2020); Jan 21-31 is uncovered = 11 days
+    ([(1, A, "2020-01-01", "2020-01-20"), (2, A, "2020-02-01", "2020-03-02")], [(1112807, "2020-01-01", "2020-03-02", 2, 11)]),
+    # adjacent: Jan 1-10 then Jan 11-20, no uncovered day
+    ([(1, A, "2020-01-01", "2020-01-10"), (2, B, "2020-01-11", "2020-01-20")], [(1112807, "2020-01-01", "2020-01-20", 2, 0)]),
+    # overlapping products of one ingredient: covered once, no gap
+    ([(1, A, "2020-01-01", "2020-01-10"), (2, B, "2020-01-05", "2020-01-20")], [(1112807, "2020-01-01", "2020-01-20", 2, 0)]),
+    # same-day exposures: one day
+    ([(1, A, "2020-01-01", "2020-01-01"), (2, B, "2020-01-01", "2020-01-01")], [(1112807, "2020-01-01", "2020-01-01", 2, 0)]),
+    # two gaps in one era: Jan 11-15 (5) and Jan 26-31 (6)
+    ([(1, A, "2020-01-01", "2020-01-10"), (2, A, "2020-01-16", "2020-01-25"), (3, B, "2020-02-01", "2020-02-05")],
+     [(1112807, "2020-01-01", "2020-02-05", 3, 11)]),
+    # 30 uncovered days still join (persistence window), 31 start a new era
+    ([(1, A, "2020-01-01", "2020-01-01"), (2, A, "2020-01-31", "2020-01-31"), (3, A, "2020-03-03", "2020-03-03")],
+     [(1112807, "2020-01-01", "2020-01-31", 2, 29), (1112807, "2020-03-03", "2020-03-03", 1, 0)]),
+])
+def test_drug_era_counts_uncovered_calendar_days(exposures, expected):
     from omop_etl import build_drug_era
 
-    c = _era_db()
+    c = _era_db(exposures)
     build_drug_era(c)
-    eras = c.execute("SELECT drug_concept_id, drug_era_start_date::VARCHAR, drug_era_end_date::VARCHAR, "
-                     "drug_exposure_count, gap_days FROM drug_era ORDER BY drug_era_start_date").fetchall()
-    assert eras == [(1112807, "2020-01-01", "2020-03-02", 3, 12), (1112807, "2020-07-01", "2020-07-01", 1, 0)]
+    assert _eras(c) == expected
+
+
+def test_drug_era_missing_end_uses_days_supply_inclusively():
+    from omop_etl.build_omop_cdm import DRUG_ERA_INGREDIENT_SQL
+
+    c = _era_db([])
+    # drug_exposure_end_date is NOT NULL in the CDM DDL; another builder's table may allow NULL, so test the rule on one
+    c.execute("ALTER TABLE drug_exposure ALTER COLUMN drug_exposure_end_date DROP NOT NULL")
+    c.execute("""INSERT INTO drug_exposure (drug_exposure_id, person_id, drug_concept_id, drug_exposure_start_date,
+                 drug_exposure_end_date, days_supply, drug_type_concept_id) VALUES
+                 (1, 1, 19059056, DATE '2020-02-01', NULL, 30, 32817),
+                 (2, 2, 19059056, DATE '2020-02-01', NULL, 1, 32817),
+                 (3, 3, 19059056, DATE '2020-02-01', NULL, 0, 32817),
+                 (4, 4, 19059056, DATE '2020-02-01', NULL, NULL, 32817)""")
+    c.execute(DRUG_ERA_INGREDIENT_SQL)
+    ends = dict(c.execute("SELECT person_id, drug_era_end_date::VARCHAR FROM drug_era").fetchall())
+    assert ends == {1: "2020-03-01", 2: "2020-02-01", 3: "2020-02-01", 4: "2020-02-01"}  # 2020 is a leap year
+
+
+def test_drug_era_reports_exposures_without_an_ingredient(capsys):
+    from omop_etl import build_drug_era
+
+    c = _era_db([(1, A, "2020-01-01", "2020-01-10"), (2, 99999001, "2020-01-01", "2020-01-02")])
+    build_drug_era(c)
+    assert [e[0] for e in _eras(c)] == [1112807]
     assert "1 mapped drug exposure(s) have no RxNorm ingredient" in capsys.readouterr().out
 
 
 def test_drug_era_legacy_keeps_eras_per_drug_concept():
     from omop_etl import build_drug_era
 
-    c = _era_db()
+    c = _era_db([(1, A, "2020-01-01", "2020-01-10"), (2, B, "2020-01-05", "2020-01-20"), (3, 99999001, "2020-01-01", "2020-01-02")])
     build_drug_era(c, by="legacy")
     ids = {r[0] for r in c.execute("SELECT DISTINCT drug_concept_id FROM drug_era").fetchall()}
-    assert ids == {19059056, 19073183, 99999001}
+    assert ids == {A, B, 99999001}
     assert c.execute("SELECT COUNT(*) FROM drug_era WHERE gap_days IS NOT NULL").fetchone()[0] == 0
     with pytest.raises(ValueError, match="ingredient"):
         build_drug_era(c, by="drug")
+
+
+@pytest.mark.parametrize("sup, end", [("30", "2024-03-01"), ("1", "2024-02-01"), ("0", "2024-02-01"), ("", "2024-02-01"),
+                                      ("-5", "2024-02-01"), ("abc", "2024-02-01")])
+def test_dispensing_end_date_is_the_last_day_of_supply(tmp_path, sup, end):
+    import shutil
+
+    from omop_etl import build_schema
+
+    src = tmp_path / "src"
+    shutil.copytree(SAMPLE_DIR, src)
+    for f in ("prescribing.csv", "med_admin.csv", "dispensing.csv"):
+        (src / f).unlink(missing_ok=True)
+    (src / "dispensing.csv").write_text("DISPENSINGID,PATID,PRESCRIBINGID,DISPENSING_DATE,NDC,DISPENSING_SUP,DISPENSING_AMT\n"
+                                        f"D1,FAKE-P001,,2024-02-01,00000000001,{sup},30\n")
+    db = tmp_path / "cdm.duckdb"
+    c = duckdb.connect(str(db)); build_schema(c); c.close()
+    etl_pcornet(str(src), str(db), key_check="ignore")
+    got = _rows(db, "SELECT drug_exposure_start_date::VARCHAR, drug_exposure_end_date::VARCHAR FROM drug_exposure")
+    assert got == [("2024-02-01", end)]
 
 
 def test_observation_period_reaches_death_and_devices_unless_legacy():
@@ -477,3 +681,47 @@ def test_cdm_source_etl_reference_can_be_set():
     load_cdm_source(c, cdm_etl_reference="https://example.org/site-etl", source_documentation_reference="local docs")
     assert c.execute("SELECT cdm_etl_reference, source_documentation_reference FROM cdm_source").fetchone() == (
         "https://example.org/site-etl", "local docs")
+
+
+def test_visit_type_reconciliation_counts_the_262_stays():
+    from omop_etl import build_schema
+    from omop_etl.etl_reconciliation import visit_type_reconciliation
+
+    c = duckdb.connect()
+    build_schema(c)
+    for pid, concept in [(1, 9201), (2, 262), (3, 262), (4, 9203)]:
+        c.execute(f"INSERT INTO person (person_id, gender_concept_id, year_of_birth, race_concept_id, ethnicity_concept_id) "
+                  f"VALUES ({pid}, 8507, 1950, 0, 0)")
+        c.execute(f"""INSERT INTO visit_occurrence (visit_occurrence_id, person_id, visit_concept_id, visit_start_date,
+                      visit_end_date, visit_type_concept_id) VALUES ({pid * 10}, {pid}, {concept}, DATE '2021-01-01',
+                      DATE '2021-01-03', 32817)""")
+    kw = dict(target_outcome="none", min_age=None, washin_days=None, followup_days=None, min_los_days=None,
+              exclude_in_hospital_death=False, require_verified_followup=False)
+    r = visit_type_reconciliation(c, min_cell=None, **kw).set_index("rule")
+    assert r.loc["inpatient_only", "index_stays"] == 1 and r.loc["inpatient", "index_stays"] == 3
+    assert r.loc["difference", "index_stays"] == 2 and r.loc["difference", "patients"] == 2
+    assert r.loc["inpatient", "index_262"] == 2 and r.loc["inpatient_only", "index_262"] == 0
+    hidden = visit_type_reconciliation(c, **kw).set_index("rule")
+    assert hidden.loc["inpatient", "index_stays"] == "<11" and hidden.loc["difference", "index_stays"] == "hidden"
+
+
+# --- Review 2026-12-13 (second paste) item 3: federated views align columns across sites ---------------------------
+
+def test_federated_views_align_columns_across_sites(tmp_path):
+    from omop_etl import create_federated_consortium
+
+    paths = {}
+    for name, extra, order in (("Site A", "", "person_id, year_of_birth"), ("Site B", ", site_note VARCHAR", "year_of_birth, person_id")):
+        p = tmp_path / f"{name[-1]}.duckdb"
+        c = duckdb.connect(str(p))
+        cols = {"person_id": "person_id BIGINT", "year_of_birth": "year_of_birth INTEGER"}
+        c.execute(f"CREATE TABLE person ({', '.join(cols[x.strip()] for x in order.split(','))}{extra})")
+        c.execute("INSERT INTO person (person_id, year_of_birth) VALUES (1, 1950)")
+        if extra:
+            c.execute("UPDATE person SET site_note = 'x'")
+        c.close()
+        paths[name] = str(p)
+    with pytest.warns(UserWarning, match=r"v_person: column site_note is missing at Site A"):
+        con = create_federated_consortium(paths)
+    rows = con.execute("SELECT site_anon, person_id, year_of_birth, site_note FROM v_person ORDER BY site_anon").fetchall()
+    assert rows == [("Site A", 1, 1950, None), ("Site B", 1, 1950, "x")]   # by name, whatever the column order

@@ -1,5 +1,8 @@
 """Retroactive concept remapping and vocabulary migration helpers for OMOP CDM in DuckDB."""
 from omop_etl._duckdb_compat import fetchone
+from omop_etl._log import get_logger
+
+log = get_logger(__name__)
 
 TABLE_REMAP_CONFIG = {
     "condition_occurrence": {
@@ -188,9 +191,9 @@ def remap_cdm_table(con, table_name, dry_run=False):
               ));
         """)
         result["remapped"] = remappable_rows
-        print(f"[{tbl}] Remapped {remappable_rows} of {eligible_rows} eligible rows.")
+        log.info(f"[{tbl}] Remapped {remappable_rows} of {eligible_rows} eligible rows.")
     elif dry_run:
-        print(f"[{tbl}] Dry run: {remappable_rows} of {eligible_rows} eligible rows can be remapped.")
+        log.info(f"[{tbl}] Dry run: {remappable_rows} of {eligible_rows} eligible rows can be remapped.")
 
     con.execute(f"DROP VIEW IF EXISTS _remap_candidates_{tbl};")
     return result
@@ -207,7 +210,7 @@ def remap_all(con, dry_run=False, rebuild_eras=True):
             results[tbl] = remap_cdm_table(con, tbl, dry_run=dry_run)
 
         if not dry_run and rebuild_eras:
-            print("Rebuilding condition_era and drug_era after remapping ...")
+            log.info("Rebuilding condition_era and drug_era after remapping ...")
             build_condition_era(con)
             build_drug_era(con)
 

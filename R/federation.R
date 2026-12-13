@@ -79,44 +79,37 @@ create_federated_consortium <- function(site_dbs, central_vocab_db = NULL, outpu
     attach_central_vocabulary(con, central_vocab_db, temporary = FALSE)
   }
 
-  # Build federated views for each CDM table
+  # Build federated views for each CDM table. Columns are read from every site (main schema only) and aligned by name:
+  # a column some sites lack is filled with a typed NULL there, with a warning naming the table, the column and the
+  # sites (by their labels). Before 0.50.0 the first site's columns were used for all: a column missing elsewhere failed
+  # the view, an extra column elsewhere was dropped silently.
   for (tbl in federated_tables) {
-    first_schema <- NULL
+    site_cols <- list()
     for (s in attached_sites) {
-      has_tbl <- DBI::dbGetQuery(
-        con,
-        sprintf("SELECT 1 FROM information_schema.tables WHERE table_catalog = '%s' AND table_name = '%s'", s$schema, tbl)
-      )
-      if (nrow(has_tbl) > 0) {
-        if (is.null(first_schema)) {
-          first_schema <- s$schema
-        }
+      cd <- DBI::dbGetQuery(con, sprintf(paste0(
+        "SELECT column_name, data_type FROM information_schema.columns WHERE table_catalog = '%s' ",
+        "AND table_schema = 'main' AND table_name = '%s' ORDER BY ordinal_position"), s$schema, tbl))
+      if (nrow(cd) > 0) site_cols[[length(site_cols) + 1L]] <- list(site = s, cols = cd)
+    }
+    if (length(site_cols) == 0) next
+    all_cols <- do.call(rbind, lapply(site_cols, function(x) x$cols))
+    all_cols <- all_cols[!duplicated(all_cols$column_name), , drop = FALSE]
+    for (cn in all_cols$column_name) {
+      lacking <- vapply(Filter(function(x) !(cn %in% x$cols$column_name), site_cols), function(x) x$site$site_anon, character(1))
+      if (length(lacking) > 0) {
+        warning(sprintf("v_%s: column %s is missing at %s; filled with NULL there", tbl, cn, paste(lacking, collapse = ", ")),
+                call. = FALSE)
       }
     }
-
-    if (is.null(first_schema)) {
-      next
-    }
-
-    cols_df <- DBI::dbGetQuery(
-      con,
-      sprintf("SELECT column_name FROM information_schema.columns WHERE table_catalog = '%s' AND table_name = '%s' ORDER BY ordinal_position", first_schema, tbl)
-    )
-    cols_sql <- paste(sprintf('t."%s"', cols_df$column_name), collapse = ", ")
-
     site_selects <- c()
-    for (s in attached_sites) {
-      has_tbl <- DBI::dbGetQuery(
-        con,
-        sprintf("SELECT 1 FROM information_schema.tables WHERE table_catalog = '%s' AND table_name = '%s'", s$schema, tbl)
-      )
-      if (nrow(has_tbl) > 0) {
-        s_anon_esc <- gsub("'", "''", s$site_anon)
-        site_selects <- c(
-          site_selects,
-          sprintf("SELECT %d AS site_id, '%s' AS site_anon, %s FROM %s.%s t", s$site_id, s_anon_esc, cols_sql, s$schema, tbl)
-        )
-      }
+    for (x in site_cols) {
+      cols_sql <- paste(vapply(seq_len(nrow(all_cols)), function(j) {
+        cn <- all_cols$column_name[j]
+        if (cn %in% x$cols$column_name) sprintf('t."%s"', cn) else sprintf('CAST(NULL AS %s) AS "%s"', all_cols$data_type[j], cn)
+      }, character(1)), collapse = ", ")
+      s_anon_esc <- gsub("'", "''", x$site$site_anon)
+      site_selects <- c(site_selects, sprintf("SELECT %d AS site_id, '%s' AS site_anon, %s FROM %s.%s t",
+                                              x$site$site_id, s_anon_esc, cols_sql, x$site$schema, tbl))
     }
 
     if (length(site_selects) > 0) {
@@ -186,7 +179,8 @@ with_cell_suppression <- function(con,
 #' each count becomes `GREATEST(0, ROUND(count + noise))`, with a fresh draw per cell taken once, when the table is
 #' written. Reading the table again returns the same values (a view would redraw on every read, and averaging repeated
 #' reads would recover the true counts). The draw is the inverse-CDF Laplace `b * sign(u) * ln(1 - 2|u|)`,
-#' `u ~ Uniform[-0.5, 0.5)`.
+#' `u ~ Uniform[-0.5, 0.5)`: the textbook form with its minus sign dropped, which gives `-X` for `X`, and Laplace(0, b)
+#' is symmetric, so the distribution is the same.
 #'
 #' This is the Laplace mechanism only, not a differential-privacy guarantee for a release. That needs, from the
 #' caller: every person changes each count by at most `sensitivity` (one row per person per cell, or contributions

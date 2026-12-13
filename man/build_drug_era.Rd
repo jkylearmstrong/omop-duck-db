@@ -4,11 +4,18 @@
 \alias{build_drug_era}
 \title{Synthesize Drug Eras}
 \usage{
-build_drug_era(con)
+build_drug_era(con, by = c("ingredient", "legacy"))
 }
 \arguments{
 \item{con}{Active DuckDB connection}
+
+\item{by}{\code{"ingredient"} (default) or \code{"legacy"}.}
 }
 \description{
-Synthesize Drug Eras
+\code{by = "ingredient"} (default since 0.50.0) follows the OHDSI drug-era conventions: eras per RxNorm / RxNorm Extension
+ingredient through \code{concept_ancestor}, inclusive dates, a missing end date = start + \code{days_supply} - 1 (else the start
+date), overlapping exposures merged, the 30-day persistence window, and \code{gap_days} = the era's calendar days that no
+exposure covers. Exposures whose concept has no ingredient
+ancestor get no era, and the number is printed. \code{by = "legacy"} is the pre-0.50.0 rule: eras per \code{drug_concept_id},
+a missing end date = start date, \code{gap_days} NULL.
 }

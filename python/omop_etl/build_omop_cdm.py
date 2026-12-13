@@ -16,6 +16,9 @@ import warnings
 import duckdb
 from omop_etl.paths import sanitize_sql_path, sql_path_literal
 from omop_etl._duckdb_compat import fetchone
+from omop_etl._log import get_logger
+
+log = get_logger(__name__)
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -188,9 +191,9 @@ def prepare_source_view(con, view_name, csv_path, expected_columns, aliases=None
 
     label = os.path.basename(str(csv_path))
     if aliased:
-        print(f"  [{label}] aliased columns: {', '.join(aliased)}")
+        log.info(f"  [{label}] aliased columns: {', '.join(aliased)}")
     if padded:
-        print(f"  [{label}] null-padded missing columns: {', '.join(padded)}")
+        log.info(f"  [{label}] null-padded missing columns: {', '.join(padded)}")
 
     if _APPEND:
         sql = (f"CREATE OR REPLACE TEMPORARY VIEW {view_name} AS SELECT * FROM (SELECT {', '.join(exprs)} "
@@ -209,9 +212,9 @@ def build_safe_source_view(con, table_name, csv_path, expected_columns, aliases=
 
 
 def run_insert(con, label, sql):
-    print(f"Loading {label} ...")
+    log.info(f"Loading {label} ...")
     n = con.execute(sql).rowcount
-    print(f"  -> {n} rows inserted")
+    log.info(f"  -> {n} rows inserted")
     return n
 
 
@@ -246,7 +249,7 @@ def _audit_source_dates(con, source_name: str, cdm_table: str, view_name: str, i
     if n_fb or n_drop:
         fb_detail = ", ".join(f"{k}={v}" for k, v in fb_map.items() if v)
         fb_str = f"{n_fb} dated by fallback ({fb_detail})" if fb_detail else f"{n_fb} dated by fallback"
-        print(f"  -> [{source_name}] date audit: {fb_str}, {n_drop} dropped (no date)")
+        log.info(f"  -> [{source_name}] date audit: {fb_str}, {n_drop} dropped (no date)")
     return {
         "source": source_name,
         "cdm_table": cdm_table,
@@ -256,18 +259,28 @@ def _audit_source_dates(con, source_name: str, cdm_table: str, view_name: str, i
     }
 
 
-def _audit_missing_discharge(con) -> dict:
+def _audit_missing_discharge(con, patid_expr="src.PATID") -> dict:
     """Encounters loaded with no parseable DISCHARGE_DATE. ``visit_end_date`` is required, so it is set to the admit date
     and the stay reads as 0 days long; counted here (inpatient = IP/EI) and printed, so it is never silent. A cohort with
-    ``min_los_days >= 1`` (the readmission default) leaves these stays out."""
-    row = fetchone(con.execute("""
-        SELECT COUNT(*) FILTER (WHERE UPPER(src.ENC_TYPE) IN ('IP', 'EI')), COUNT(*) FILTER (WHERE UPPER(src.ENC_TYPE) NOT IN ('IP', 'EI') OR src.ENC_TYPE IS NULL)
-        FROM (SELECT d.* FROM _temp_encounter d WHERE ENCOUNTERID IS NOT NULL
-              QUALIFY ROW_NUMBER() OVER (PARTITION BY ENCOUNTERID ORDER BY CAST(d AS VARCHAR)) = 1) src
-        WHERE parse_omop_date(src.ADMIT_DATE) IS NOT NULL AND parse_omop_date(src.DISCHARGE_DATE) IS NULL"""))
+    ``min_los_days >= 1`` (the readmission default) leaves these stays out.
+
+    The rows counted are the rows the loader keeps (a parseable ADMIT_DATE, one row per ENCOUNTERID chosen as the loader
+    chooses it) whose patient is in ``person``: encounters of patients missing from DEMOGRAPHIC are dropped after the load
+    and are not counted. A missing and an unparseable DISCHARGE_DATE count alike."""
+    row = fetchone(con.execute(f"""
+        WITH kept AS (
+            SELECT src.ENC_TYPE, src.DISCHARGE_DATE, {patid_expr} AS patid_key FROM _temp_encounter src
+            WHERE src.ENCOUNTERID IS NOT NULL AND parse_omop_date(src.ADMIT_DATE) IS NOT NULL
+            QUALIFY ROW_NUMBER() OVER (PARTITION BY src.ENCOUNTERID ORDER BY CAST(src AS VARCHAR)) = 1
+        )
+        SELECT COUNT(*) FILTER (WHERE UPPER(k.ENC_TYPE) IN ('IP', 'EI')),
+               COUNT(*) FILTER (WHERE UPPER(k.ENC_TYPE) NOT IN ('IP', 'EI') OR k.ENC_TYPE IS NULL)
+        FROM kept k
+        WHERE parse_omop_date(k.DISCHARGE_DATE) IS NULL
+          AND EXISTS (SELECT 1 FROM person p WHERE p.person_source_value = k.patid_key)"""))
     out = {"inpatient": int(row[0] or 0), "other": int(row[1] or 0)}
     if out["inpatient"]:
-        print(f"  -> [ENCOUNTER] {out['inpatient']} inpatient (IP/EI) stay(s) have no discharge date: visit_end_date = admit "
+        log.info(f"  -> [ENCOUNTER] {out['inpatient']} inpatient (IP/EI) stay(s) have no discharge date: visit_end_date = admit "
               "date (a 0-day stay); a cohort with min_los_days >= 1 leaves them out")
     return out
 
@@ -291,13 +304,13 @@ def build_schema(con, keys=False):
     have = {r[0].lower() for r in con.execute("SELECT table_name FROM information_schema.tables").fetchall()}
     present = wanted & have
     if present and present == wanted:
-        print("Schema already present - nothing to build")
+        log.info("Schema already present - nothing to build")
     elif present:
         raise RuntimeError(f"Database already has part of the CDM schema ({sorted(present)}); refusing to build over it.")
     else:
         with _atomic(con):
             con.execute(ddl)
-        print("Schema built from", ddl_path)
+        log.info("Schema built from %s", ddl_path)
     if keys:
         _, pks = _read_cdm_sql("primary_keys")
         _, idx = _read_cdm_sql("indices")
@@ -407,7 +420,7 @@ def attach_central_vocabulary(con, vocab_db_path, temporary=True):
             else:
                 con.execute(f"DROP TABLE IF EXISTS {tbl} CASCADE;")
                 con.execute(f"CREATE OR REPLACE VIEW {tbl} AS SELECT * FROM central_vocab.{tbl};")
-    print(f"Attached central vocabulary from {vocab_db_path} with zero-copy views.")
+    log.info(f"Attached central vocabulary from {vocab_db_path} with zero-copy views.")
 
 
 VOCABULARY_TABLES = ("concept", "vocabulary", "domain", "concept_class", "relationship", "concept_relationship",
@@ -540,13 +553,13 @@ def load_care_site(con, source_dir, site_id=None, site_anon=None, site_name=None
             );
         """)
     elif not loaded_facility:
-        print("Skipping CARE_SITE - no facility.csv found and no site_id provided")
+        log.info("Skipping CARE_SITE - no facility.csv found and no site_id provided")
 
 
 def load_provider(con, source_dir):
     path = find_source_file(source_dir, "provider")
     if path is None:
-        print("Skipping PROVIDER - no provider.csv found")
+        log.info("Skipping PROVIDER - no provider.csv found")
         return
 
     prepare_source_view(
@@ -624,7 +637,7 @@ def _audit_person(con):
     if codes:
         notes.append(f"patients with a code outside the PCORnet value set, loaded as concept 0: {codes}")
     for note in notes:
-        print(f"  -> [DEMOGRAPHIC] audit: {note}")
+        log.info(f"  -> [DEMOGRAPHIC] audit: {note}")
     if notes:
         warnings.warn("DEMOGRAPHIC: " + "; ".join(notes), stacklevel=3)
 
@@ -633,7 +646,7 @@ def load_person(con, source_dir, site_id=None, disambiguate_patids=False):
     """Loads DEMOGRAPHIC into ``person``. A patient without a usable birth date is skipped and counted, like an undated event."""
     path = find_source_file(source_dir, "demographic")
     if path is None:
-        print("Skipping PERSON - no demographic.csv found")
+        log.info("Skipping PERSON - no demographic.csv found")
         return
 
     prepare_source_view(
@@ -728,7 +741,7 @@ def _repair_address_csv(path):
     out = tempfile.NamedTemporaryFile("w", suffix="_address_history.csv", delete=False, newline="", encoding="utf-8")
     with out:
         csv.writer(out).writerows(rows)
-    print(f"  [{os.path.basename(str(path))}] repaired {len(bad)} row(s) with unquoted commas in ADDRESS_CITY")
+    log.info(f"  [{os.path.basename(str(path))}] repaired {len(bad)} row(s) with unquoted commas in ADDRESS_CITY")
     return out.name
 
 
@@ -738,7 +751,7 @@ def load_location(con, source_dir, site_id=None, disambiguate_patids=False):
     if path is None:
         path = find_source_file(source_dir, "address_history")
     if path is None:
-        print("Skipping LOCATION - no lds_address_history.csv found (optional table)")
+        log.info("Skipping LOCATION - no lds_address_history.csv found (optional table)")
         return
     path = _repair_address_csv(path)
 
@@ -1839,7 +1852,7 @@ def backfill_all(con, raw_dir, *, dry_run: bool = True, supplemental_discharge=N
 def load_visit_occurrence(con, source_dir, site_id=None, disambiguate_patids=False):
     path = find_source_file(source_dir, "encounter")
     if path is None:
-        print("Skipping VISIT_OCCURRENCE - no encounter.csv found")
+        log.info("Skipping VISIT_OCCURRENCE - no encounter.csv found")
         return None
 
     prepare_source_view(
@@ -1897,7 +1910,7 @@ def load_visit_occurrence(con, source_dir, site_id=None, disambiguate_patids=Fal
         QUALIFY ROW_NUMBER() OVER (PARTITION BY src.ENCOUNTERID ORDER BY CAST(src AS VARCHAR)) = 1;
     """)
     audit = _audit_source_dates(con, "ENCOUNTER", "visit_occurrence", "_temp_encounter", "ENCOUNTERID", "parse_omop_date(src.ADMIT_DATE)")
-    audit["end_date_from_admit"] = _audit_missing_discharge(con)
+    audit["end_date_from_admit"] = _audit_missing_discharge(con, patid_expr)
     con.execute("DROP VIEW IF EXISTS _temp_encounter;")
 
     try:
@@ -1913,7 +1926,7 @@ def load_visit_occurrence(con, source_dir, site_id=None, disambiguate_patids=Fal
         """).fetchall()
         if unmapped_disch:
             unmapped_str = ", ".join(f"'{r[0]}' (n={r[1]})" for r in unmapped_disch)
-            print(f"Notice: Visit occurrence contains unmapped discharge statuses (concept_id = 0): {unmapped_str}")
+            log.info(f"Notice: Visit occurrence contains unmapped discharge statuses (concept_id = 0): {unmapped_str}")
     except Exception:
         pass
     return audit
@@ -1922,7 +1935,7 @@ def load_visit_occurrence(con, source_dir, site_id=None, disambiguate_patids=Fal
 def load_condition_occurrence(con, source_dir, site_id=None, disambiguate_patids=False):
     path = find_source_file(source_dir, "diagnosis")
     if path is None:
-        print("Skipping CONDITION_OCCURRENCE - no diagnosis.csv found")
+        log.info("Skipping CONDITION_OCCURRENCE - no diagnosis.csv found")
         return None
 
     prepare_source_view(
@@ -2024,7 +2037,7 @@ def load_condition_occurrence(con, source_dir, site_id=None, disambiguate_patids
 def load_procedure_occurrence(con, source_dir, site_id=None, disambiguate_patids=False):
     path = find_source_file(source_dir, "procedures")
     if path is None:
-        print("Skipping PROCEDURE_OCCURRENCE - no procedures.csv found")
+        log.info("Skipping PROCEDURE_OCCURRENCE - no procedures.csv found")
         return None
 
     prepare_source_view(
@@ -2131,32 +2144,76 @@ LAB_OPERATOR_SQL = """CASE regexp_extract(COALESCE(NULLIF(trim(src.RESULT_NUM), 
                 WHEN '=>' THEN 4171755 WHEN '=' THEN 4172703 ELSE 0 END"""
 
 
-#: RESULT_UNIT -> UCUM unit concept (0.50.0): exact UCUM code first, then the code compared without case (PCORnet extracts
-#: often write MG/DL for mg/dL). Units the vocabulary does not hold stay 0; unit_source_value keeps the text either way.
+#: RESULT_UNIT -> UCUM unit concept (0.50.0). UCUM is case-sensitive (g gram / G gauss, s second / S siemens), so the unit
+#: is matched to a UCUM concept_code exactly; only when that fails is it looked up, upper-cased, in the reviewed spelling
+#: table inst/extdata/lab_mappings/ucum_unit_variants.csv (MG/DL -> mg/dL). Nothing else is case-folded. Units with no
+#: concept stay 0; unit_source_value keeps the text either way.
 LAB_UNIT_JOIN_SQL = """LEFT JOIN (
-            SELECT k, MIN(concept_id) AS concept_id FROM (
-                SELECT concept_code AS k, concept_id FROM concept WHERE vocabulary_id = 'UCUM' AND invalid_reason IS NULL
-            ) GROUP BY k
+            SELECT concept_code AS k, MIN(concept_id) AS concept_id FROM concept
+            WHERE vocabulary_id = 'UCUM' AND invalid_reason IS NULL GROUP BY concept_code
         ) uc_exact ON uc_exact.k = trim(src.RESULT_UNIT)
+        LEFT JOIN _lab_ucum_variants uv ON uv.source_unit = upper(trim(src.RESULT_UNIT))
         LEFT JOIN (
-            SELECT lower(concept_code) AS k, MIN(concept_id) AS concept_id FROM concept
-            WHERE vocabulary_id = 'UCUM' AND invalid_reason IS NULL GROUP BY 1
-        ) uc_ci ON uc_ci.k = lower(trim(src.RESULT_UNIT))"""
+            SELECT concept_code AS k, MIN(concept_id) AS concept_id FROM concept
+            WHERE vocabulary_id = 'UCUM' AND invalid_reason IS NULL GROUP BY concept_code
+        ) uc_var ON uc_var.k = uv.ucum_code"""
 
-#: RESULT_QUAL -> standard Meas Value concept by name (POSITIVE -> "Positive", NOT DETECTED -> "Not detected"), from the
-#: vocabulary, SNOMED first (0.50.0). PCORnet's NI / UN / OT and values with no such concept stay 0.
-LAB_QUAL_JOIN_SQL = """LEFT JOIN (
-            SELECT lower(concept_name) AS k, concept_id FROM concept
-            WHERE domain_id = 'Meas Value' AND standard_concept = 'S' AND invalid_reason IS NULL
-            QUALIFY ROW_NUMBER() OVER (PARTITION BY lower(concept_name)
-                                       ORDER BY CASE WHEN vocabulary_id = 'SNOMED' THEN 0 ELSE 1 END, concept_id) = 1
-        ) qv ON qv.k = lower(trim(src.RESULT_QUAL)) AND upper(trim(src.RESULT_QUAL)) NOT IN ('NI', 'UN', 'OT')"""
+#: RESULT_QUAL -> standard SNOMED Meas Value concept through the reviewed table
+#: inst/extdata/lab_mappings/result_qual_values.csv (POSITIVE -> "Positive", NOT DETECTED -> "Not detected"), resolved by
+#: exact concept name in the loaded vocabulary (0.50.0). NI / UN / OT and unlisted values stay 0.
+LAB_QUAL_JOIN_SQL = """LEFT JOIN _lab_qual_values qmap ON qmap.source_value = upper(trim(src.RESULT_QUAL))
+        LEFT JOIN (
+            SELECT concept_name AS k, MIN(concept_id) AS concept_id FROM concept
+            WHERE domain_id = 'Meas Value' AND vocabulary_id = 'SNOMED' AND standard_concept = 'S' AND invalid_reason IS NULL
+            GROUP BY concept_name
+        ) qv ON qv.k = qmap.meas_value_name"""
+
+LAB_UNIT_CONCEPT_SQL = "COALESCE(uc_exact.concept_id, uc_var.concept_id, 0)"
+
+
+def _load_lab_mapping_tables(con):
+    """The reviewed lab spelling tables (inst/extdata/lab_mappings) as temp tables for LAB_UNIT_JOIN_SQL / LAB_QUAL_JOIN_SQL."""
+    for table, name in (("_lab_ucum_variants", "ucum_unit_variants.csv"), ("_lab_qual_values", "result_qual_values.csv")):
+        path = _resource_path("extdata", "lab_mappings", name).replace("'", "''")
+        con.execute(f"CREATE OR REPLACE TEMP TABLE {table} AS SELECT * FROM read_csv('{path}', header = true, all_varchar = true, "
+                    "delim = ',', quote = '\"')")
+
+
+def _audit_lab_mapping(con, first_id):
+    """Lab rows (measurement_id > ``first_id``) whose unit or qualitative result mapped to no concept, with the most common
+    source values (unit strings and result words only; no patient data). Printed, and returned for the date audit."""
+    unit = con.execute(f"""
+        SELECT unit_source_value, COUNT(*) AS n FROM measurement
+        WHERE measurement_id > {int(first_id)} AND unit_concept_id = 0 AND NULLIF(trim(unit_source_value), '') IS NOT NULL
+        GROUP BY 1 ORDER BY n DESC, 1 LIMIT 10""").fetchall()
+    n_unit = fetchone(con.execute(f"""
+        SELECT COUNT(*) FROM measurement WHERE measurement_id > {int(first_id)} AND unit_concept_id = 0
+          AND NULLIF(trim(unit_source_value), '') IS NOT NULL"""))[0]
+    qual = con.execute(f"""
+        SELECT upper(trim(value_source_value)), COUNT(*) AS n FROM measurement
+        WHERE measurement_id > {int(first_id)} AND value_as_concept_id = 0 AND value_as_number IS NULL
+          AND NULLIF(trim(value_source_value), '') IS NOT NULL
+          AND upper(trim(value_source_value)) NOT IN ('NI', 'UN', 'OT')
+        GROUP BY 1 ORDER BY n DESC, 1 LIMIT 10""").fetchall()
+    n_qual = fetchone(con.execute(f"""
+        SELECT COUNT(*) FROM measurement WHERE measurement_id > {int(first_id)} AND value_as_concept_id = 0
+          AND value_as_number IS NULL AND NULLIF(trim(value_source_value), '') IS NOT NULL
+          AND upper(trim(value_source_value)) NOT IN ('NI', 'UN', 'OT')"""))[0]
+    out = {"unit_unmapped": int(n_unit or 0), "unit_unmapped_top": {str(k): int(v) for k, v in unit},
+           "result_unmapped": int(n_qual or 0), "result_unmapped_top": {str(k): int(v) for k, v in qual}}
+    if out["unit_unmapped"]:
+        log.info(f"  -> [LAB_RESULT_CM] {out['unit_unmapped']} row(s) have a unit with no UCUM concept (most common: "
+                 + ", ".join(f"{k}={v}" for k, v in out["unit_unmapped_top"].items()) + ")")
+    if out["result_unmapped"]:
+        log.info(f"  -> [LAB_RESULT_CM] {out['result_unmapped']} row(s) have a non-numeric result with no Meas Value concept "
+                 "(most common: " + ", ".join(f"{k}={v}" for k, v in out["result_unmapped_top"].items()) + ")")
+    return out
 
 
 def load_measurement(con, source_dir, site_id=None, disambiguate_patids=False):
     path = find_source_file(source_dir, "lab_result_cm")
     if path is None:
-        print("Skipping MEASUREMENT - no lab_result_cm.csv found")
+        log.info("Skipping MEASUREMENT - no lab_result_cm.csv found")
         return None
 
     prepare_source_view(
@@ -2171,6 +2228,8 @@ def load_measurement(con, source_dir, site_id=None, disambiguate_patids=False):
     )
 
     patid_expr = _patid_with_site(site_id, disambiguate_patids)
+    _load_lab_mapping_tables(con)
+    first_id = fetchone(con.execute("SELECT COALESCE(MAX(measurement_id), 0) FROM measurement"))[0]
 
     run_insert(con, "MEASUREMENT (from LAB_RESULT_CM)", f"""
         INSERT INTO measurement
@@ -2193,7 +2252,7 @@ def load_measurement(con, source_dir, site_id=None, disambiguate_patids=False):
             {LAB_OPERATOR_SQL} AS operator_concept_id,
             {LAB_VALUE_SQL} AS value_as_number,
             COALESCE(qv.concept_id, 0) AS value_as_concept_id,
-            COALESCE(uc_exact.concept_id, uc_ci.concept_id, 0) AS unit_concept_id,
+            {LAB_UNIT_CONCEPT_SQL} AS unit_concept_id,
             NULL AS range_low,
             NULL AS range_high,
             COALESCE(pr.provider_id, pcornet_id(src.PROVIDERID)) AS provider_id,
@@ -2202,7 +2261,7 @@ def load_measurement(con, source_dir, site_id=None, disambiguate_patids=False):
             COALESCE(src.LAB_LOINC, src.RAW_LAB_NAME, src.RAW_LAB_CODE) AS measurement_source_value,
             COALESCE(c.concept_id, 0) AS measurement_source_concept_id,
             src.RESULT_UNIT AS unit_source_value,
-            COALESCE(uc_exact.concept_id, uc_ci.concept_id, 0) AS unit_source_concept_id,
+            {LAB_UNIT_CONCEPT_SQL} AS unit_source_concept_id,
             COALESCE(src.RESULT_NUM, src.RAW_RESULT, src.RESULT_QUAL) AS value_source_value,
             NULL AS measurement_event_id,
             0 AS meas_event_field_concept_id
@@ -2244,7 +2303,9 @@ def load_measurement(con, source_dir, site_id=None, disambiguate_patids=False):
         "parse_omop_date(src.RESULT_DATE)",
         [("SPECIMEN_DATE", "parse_omop_date(src.SPECIMEN_DATE)"), ("LAB_ORDER_DATE", "parse_omop_date(src.LAB_ORDER_DATE)")],
     )
+    audit["concept_mapping"] = _audit_lab_mapping(con, first_id)
     con.execute("DROP VIEW IF EXISTS _temp_lab_result;")
+    con.execute("DROP TABLE IF EXISTS _lab_ucum_variants; DROP TABLE IF EXISTS _lab_qual_values;")
     return audit
 
 
@@ -2277,7 +2338,7 @@ def load_vital(con, source_dir, site_id=None, disambiguate_patids=False, derive_
     """
     path = find_source_file(source_dir, "vital")
     if path is None:
-        print("Skipping VITAL - no vital.csv found (optional table)")
+        log.info("Skipping VITAL - no vital.csv found (optional table)")
         return {"rows_loaded": {}, "rows_dropped_implausible": {}, "dropped_undated": 0, "date_audit": None}
     ranges = dict(DEFAULT_VITAL_RANGES) if plausible_ranges is True else dict(plausible_ranges or {})
     summary = {"rows_loaded": {}, "rows_dropped_implausible": {}, "dropped_undated": 0, "date_audit": None}
@@ -2636,8 +2697,8 @@ def load_drug_exposure(con, source_dir, site_id=None, disambiguate_patids=False)
                 ) AS drug_concept_id,
                 parse_omop_date(src.DISPENSING_DATE) AS drug_exposure_start_date,
                 parse_omop_datetime(src.DISPENSING_DATE, NULL) AS drug_exposure_start_datetime,
-                parse_omop_date(src.DISPENSING_DATE) AS drug_exposure_end_date,
-                parse_omop_datetime(src.DISPENSING_DATE, NULL) AS drug_exposure_end_datetime,
+                {DISPENSING_END_DATE_SQL} AS drug_exposure_end_date,
+                NULL AS drug_exposure_end_datetime,
                 NULL AS verbatim_end_date,
                 {TYPE_CONCEPT_DISPENSING} AS drug_type_concept_id,
                 NULL AS stop_reason,
@@ -2697,11 +2758,11 @@ def load_drug_exposure(con, source_dir, site_id=None, disambiguate_patids=False)
         con.execute("DROP VIEW IF EXISTS _temp_dispensing;")
 
     if not loaded_any:
-        print("Skipping DRUG_EXPOSURE - no prescribing.csv, med_admin.csv, or dispensing.csv found")
+        log.info("Skipping DRUG_EXPOSURE - no prescribing.csv, med_admin.csv, or dispensing.csv found")
     else:
         routed = route_drug_domains(con)
         if routed["total_routed"]:
-            print(f"  -> routed {routed['total_routed']} non-Drug exposure row(s) to OMOP v5.4 domain tables: {routed}")
+            log.info(f"  -> routed {routed['total_routed']} non-Drug exposure row(s) to OMOP v5.4 domain tables: {routed}")
     return audits
 
 
@@ -2710,7 +2771,7 @@ def load_death(con, source_dir, site_id=None, disambiguate_patids=False):
     Gracefully skipped if death.csv is missing."""
     path = find_source_file(source_dir, "death")
     if path is None:
-        print("Skipping DEATH - no death.csv found (optional table)")
+        log.info("Skipping DEATH - no death.csv found (optional table)")
         return None
 
     prepare_source_view(
@@ -2754,7 +2815,7 @@ def load_death(con, source_dir, site_id=None, disambiguate_patids=False):
         )
     """))[0])
     if d_drop:
-        print(f"  -> [DEATH] date audit: 0 dated by fallback, {d_drop} dropped (no date)")
+        log.info(f"  -> [DEATH] date audit: 0 dated by fallback, {d_drop} dropped (no date)")
     con.execute("DROP VIEW IF EXISTS _temp_death;")
     return {"source": "DEATH", "cdm_table": "death", "dated_by_fallback": 0, "fallback_by_column": {}, "dropped_undated": d_drop}
 
@@ -2865,7 +2926,7 @@ def load_enrollment_spans(con, source_dir, site_id=None, disambiguate_patids=Fal
         FROM grouped GROUP BY person_id, span_id;
     """)
     n = fetchone(con.execute("SELECT COUNT(*) FROM _enrollment_spans"))[0]
-    print(f"  -> {n} enrolment spans from {os.path.basename(path)}")
+    log.info(f"  -> {n} enrolment spans from {os.path.basename(path)}")
     return int(n)
 
 
@@ -2972,17 +3033,27 @@ def build_observation_period(con, min_date="1900-01-02", max_date="auto", use_en
                 "cap period ends at the real data cutoff.", UserWarning, stacklevel=2)
 
 
+#: A dispensing's last day of supply (0.50.0): DISPENSING_DATE + DISPENSING_SUP - 1, so the dispensing day counts and a
+#: 1-day supply ends on the day it was dispensed (OHDSI THEMIS: end = start + days_supply - 1). A missing, zero, negative or
+#: non-numeric supply gives a 1-day exposure (end = start). Before 0.50.0 every dispensing ended on its dispensing day.
+DISPENSING_END_DATE_SQL = """CASE WHEN TRY_CAST(src.DISPENSING_SUP AS INTEGER) > 0
+                     THEN CAST(parse_omop_date(src.DISPENSING_DATE) AS DATE) + (TRY_CAST(src.DISPENSING_SUP AS INTEGER) - 1)
+                     ELSE CAST(parse_omop_date(src.DISPENSING_DATE) AS DATE) END"""
+
+
 # OHDSI drug era (CDM v5.4 conventions): exposures roll up to their RxNorm / RxNorm Extension ingredient through
-# concept_ancestor; a missing end date is start + days_supply, else start + 1 day; overlapping exposures merge into
-# sub-exposures, sub-exposures less than 30 days apart into eras; gap_days = era length minus days exposed.
+# concept_ancestor. Dates are inclusive: an exposure covers its start and end day. A missing end date is
+# start + days_supply - 1, else the start date (a 1-day exposure); overlapping exposures merge into sub-exposures, and a
+# sub-exposure starting within 30 days of the previous end joins its era. gap_days = calendar days in the era that no
+# exposure covers: (end - start + 1) - sum of (sub end - sub start + 1).
 DRUG_ERA_INGREDIENT_SQL = """
     INSERT INTO drug_era (drug_era_id, person_id, drug_concept_id, drug_era_start_date, drug_era_end_date,
                           drug_exposure_count, gap_days)
     WITH src AS (
         SELECT de.person_id, ca.ancestor_concept_id AS drug_concept_id, de.drug_exposure_start_date AS s,
                COALESCE(de.drug_exposure_end_date,
-                        CASE WHEN de.days_supply > 0 THEN de.drug_exposure_start_date + CAST(de.days_supply AS INTEGER) END,
-                        de.drug_exposure_start_date + 1) AS e
+                        CASE WHEN de.days_supply > 0 THEN de.drug_exposure_start_date + (CAST(de.days_supply AS INTEGER) - 1) END,
+                        de.drug_exposure_start_date) AS e
         FROM drug_exposure de
         JOIN concept_ancestor ca ON ca.descendant_concept_id = de.drug_concept_id
         JOIN concept c ON c.concept_id = ca.ancestor_concept_id
@@ -3009,7 +3080,7 @@ DRUG_ERA_INGREDIENT_SQL = """
                                             ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS era_id FROM era_mark)
     SELECT ROW_NUMBER() OVER (ORDER BY person_id, drug_concept_id, MIN(s)) AS drug_era_id, person_id, drug_concept_id,
            MIN(s) AS drug_era_start_date, MAX(e) AS drug_era_end_date, CAST(SUM(n) AS INTEGER) AS drug_exposure_count,
-           CAST(date_diff('day', MIN(s), MAX(e)) - SUM(date_diff('day', s, e)) AS INTEGER) AS gap_days
+           CAST(date_diff('day', MIN(s), MAX(e)) + 1 - SUM(date_diff('day', s, e) + 1) AS INTEGER) AS gap_days
     FROM era_grp
     GROUP BY person_id, drug_concept_id, era_id
 """
@@ -3019,9 +3090,9 @@ def build_drug_era(con, by="ingredient"):
     """Collapses drug exposures into eras with the OHDSI 30-day persistence window.
 
     ``by="ingredient"`` (default since 0.50.0) follows the OHDSI drug-era conventions (see ``DRUG_ERA_INGREDIENT_SQL``):
-    eras per RxNorm ingredient through ``concept_ancestor``, a missing end date taken from ``days_supply`` (else start +
-    1 day), and ``gap_days`` filled. Exposures whose concept has no ingredient ancestor get no era, and the number is
-    printed. ``by="legacy"`` is the pre-0.50.0 rule: eras per ``drug_concept_id``, a missing end date = start date,
+    eras per RxNorm ingredient through ``concept_ancestor``, inclusive dates, a missing end date = start + ``days_supply``
+    - 1 (else the start date), and ``gap_days`` = the era's calendar days no exposure covers. Exposures whose concept
+    has no ingredient ancestor get no era, and the number is printed. ``by="legacy"`` is the pre-0.50.0 rule: eras per ``drug_concept_id``, a missing end date = start date,
     ``gap_days`` NULL.
     """
     if by not in ("ingredient", "legacy"):
@@ -3036,7 +3107,7 @@ def build_drug_era(con, by="ingredient"):
                 WHERE ca.descendant_concept_id = de.drug_concept_id
                   AND c.vocabulary_id IN ('RxNorm', 'RxNorm Extension') AND c.concept_class_id = 'Ingredient')"""))[0]
         if no_ing:
-            print(f"  -> DRUG_ERA: {no_ing} mapped drug exposure(s) have no RxNorm ingredient in concept_ancestor and get "
+            log.info(f"  -> DRUG_ERA: {no_ing} mapped drug exposure(s) have no RxNorm ingredient in concept_ancestor and get "
                   "no era (attach the vocabulary, or build_drug_era(con, by='legacy') for eras per drug concept)")
         return n
     run_insert(con, "DRUG_ERA (legacy, by drug concept)", """
@@ -3309,7 +3380,7 @@ def drop_orphan_person_rows(con) -> dict:
             dropped[t] = n
     total = sum(dropped.values())
     detail = ", ".join(f"{t} {n:,}" for t, n in dropped.items())
-    print(f"Rows of patients missing from DEMOGRAPHIC dropped: {total:,}" + (f" ({detail})" if detail else ""))
+    log.info(f"Rows of patients missing from DEMOGRAPHIC dropped: {total:,}" + (f" ({detail})" if detail else ""))
     return dropped
 
 
@@ -3408,7 +3479,7 @@ def etl_pcornet(
         from omop_etl.resources import configure_resources
 
         cfg = configure_resources(con, temp_directory=temp_dir, threads=threads)
-        print(f"Auto resources: memory_limit={cfg.memory_limit}, threads={cfg.threads}, temp={cfg.temp_directory}")
+        log.info(f"Auto resources: memory_limit={cfg.memory_limit}, threads={cfg.threads}, temp={cfg.temp_directory}")
     if memory_limit:
         con.execute(f"SET memory_limit = '{memory_limit}';")
     if threads:
@@ -3429,7 +3500,7 @@ def etl_pcornet(
         _APPEND["since"] = since
         if disambiguate_patids:
             _APPEND["patid_suffix"] = _site_suffix_sql(site_id)
-        print(f"Append mode: new patients/providers/encounters and events dated >= {since}.")
+        log.info(f"Append mode: new patients/providers/encounters and events dated >= {since}.")
     else:
         loaded = _etl_output_tables(con)
         if loaded and not overwrite:
@@ -3439,7 +3510,7 @@ def etl_pcornet(
                 "overwrite=True (CLI: --overwrite) to empty these tables and load again, or use mode='append' to add new rows."
             )
         if loaded:
-            print(f"overwrite=True: emptying {len(loaded)} table(s) before loading: {', '.join(loaded)}")
+            log.info(f"overwrite=True: emptying {len(loaded)} table(s) before loading: {', '.join(loaded)}")
         _reset_clinical_tables(con)
         load_care_site(con, source_dir, site_id=site_id, site_anon=site_anon, site_name=site_name)
     load_provider(con, source_dir)
@@ -3472,10 +3543,10 @@ def etl_pcornet(
             from omop_etl.encounter_fields import backfill_encounter_fields
 
             _enc = backfill_encounter_fields(con, _enc_path, provider=find_source_file(source_dir, "provider"))
-            print(f"Encounter fields: primary payer {_enc['payer_primary']:,}, DRG {_enc['drg']:,}, admitting source "
+            log.info(f"Encounter fields: primary payer {_enc['payer_primary']:,}, DRG {_enc['drg']:,}, admitting source "
                   f"{_enc['admitted_from']:,} visits")
         except Exception as exc:  # an extract without these columns, or an unusual file format: the build goes on without them
-            print(f"Skipping encounter fields (payer, DRG, admitting source): {exc}")
+            log.info(f"Skipping encounter fields (payer, DRG, admitting source): {exc}")
 
     _APPEND.clear()
     # the era and observation-period builders each clear their own table, so append mode needs no up-front delete
@@ -3492,10 +3563,10 @@ def etl_pcornet(
     with _atomic(con):
         build_observation_period(con, max_date=cutoff, use_enrollment=enrolled, enrollment_type_concept_id=enrollment_type_concept_id)
     if cutoff is not None:
-        print(f"  -> observation periods capped at the data cutoff {cutoff}"
+        log.info(f"  -> observation periods capped at the data cutoff {cutoff}"
               + (" (data_cutoff='auto': latest event before today)" if str(data_cutoff).lower() == "auto" else ""))
     else:
-        print("  -> observation periods not capped (data_cutoff=None): periods may end on the build date; "
+        log.info("  -> observation periods not capped (data_cutoff=None): periods may end on the build date; "
               "cap_observation_period(con, cutoff) caps them afterwards")
     with _atomic(con):
         build_drug_era(con)
@@ -3515,19 +3586,19 @@ def etl_pcornet(
             con.close()
             raise
         for r in report:
-            print(f"Key check {r['table']}.{r['id_column']}: {r['distinct_ids']} ids -> {r['distinct_keys']} keys "
+            log.info(f"Key check {r['table']}.{r['id_column']}: {r['distinct_ids']} ids -> {r['distinct_keys']} keys "
                   f"({'ok' if r['ok'] else str(r['lost']) + ' lost'}); {r['cdm_table']} rows = {r['cdm_rows']}")
         if key_check_callback is not None:
             key_check_callback(report)
 
     tot_fb = sum(r["dated_by_fallback"] for r in date_report)
     tot_drop = sum(r["dropped_undated"] for r in date_report)
-    print(f"Date audit summary: {tot_fb} row(s) dated by fallback, {tot_drop} undated row(s) dropped across {len(date_report)} clinical source table(s).")
+    log.info(f"Date audit summary: {tot_fb} row(s) dated by fallback, {tot_drop} undated row(s) dropped across {len(date_report)} clinical source table(s).")
     if date_audit_callback is not None:
         date_audit_callback(date_report)
 
     con.close()
-    print("PCORnet ETL complete.")
+    log.info("PCORnet ETL complete.")
     return db_path
 
 
