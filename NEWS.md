@@ -18,6 +18,7 @@
   `assume_builder = "omop-duck-db"`. A migrated 0.49.0-rule build equals a fresh 0.50.0 build of the same source (test), except
   that a lab row with both a number and a result word keeps result concept 0. Guide: `vignette("sister_site_guide")`,
   "Upgrading a database built by an earlier release".
+- **Live-testing records and follow-up owners (review items 43, 52).** `validation/live_testing/` has a blank record template for each live-testing item without a script (LT-02, LT-05, LT-07, LT-08, LT-09, LT-10) and the LT-11 defect log with its format and closing rule; owners are written as "Kyle (to confirm)" until confirmed. `validation/FOLLOW_UPS.md` gives the dsOMOP scope, the real-input OHDSI parity rerun and the downstream concept-table check an owner, a proposed date and a closure criterion. The C500 coverage wording now agrees between the live-testing list and the checklist (C500 does not cover LT-01). Docs only.
 - **OMCP access follow-ups (review items 39, 40, 49).** `auth_token=""` is refused instead of switching the token check off
   over a set `OMCP_AUTH_TOKEN` (pass `None` to use the environment). `omcp_http_app()` follows the same rules as `serve_omcp()`
   (a non-loopback `host` needs `allow_remote=True`, which needs a token), so it is not a way around them. A request with more than
