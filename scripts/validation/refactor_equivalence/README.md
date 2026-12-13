@@ -76,8 +76,9 @@ drug types added) times 30 option sets: each strategy, every window and anchor, 
 combinations split, dose-form exclusions on the standard and the source side, combination ingredients off, the three
 `on_unresolved` modes, a crosswalk with an unknown class, the audit, and invalid inputs. A snapshot records the flags,
 their attributes, warnings and errors, and the temporary tables left on the connection. The R snapshot reads the same
-fixtures from DuckDB files that `medication_fixture_files.py` writes; R's default `on_unresolved` is `"raise"` (Python's
-is `"ignore"`), so the R beta-blocker cases pass `"ignore"` unless they set it.
+fixtures from DuckDB files that `medication_fixture_files.py` writes. R's default `on_unresolved` was `"raise"` at the
+time of the split (Python's is `"ignore"`), so the R beta-blocker cases pass `"ignore"` unless they set it; the R default
+is now `"ignore"` too.
 
 ```sh
 python scripts/validation/refactor_equivalence/snapshot_extract_medication_classes.py <repo> before.pkl

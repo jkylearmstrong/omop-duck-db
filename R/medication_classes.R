@@ -526,7 +526,7 @@ audit_combination_products <- function(con, class_concept_id, cohort_table = NUL
 
 # Strategy A: classes through the source crosswalk and inline source values (source value or source concept code).
 .med_source_flags <- function(db_con, st, specs, v_schema, vocab_db, crosswalk, apply_source_filter, exclude_forms,
-                              exclude_dose_form_concept_ids, by_type, lo, hi, route_clause) {
+                              exclude_dose_form_concept_ids, by_type, lo, hi, route_clause, dt_clause = "") {
   xw <- .med_load_crosswalk(db_con, crosswalk)
   inline <- do.call(rbind, c(list(data.frame(source_value = character(0), drug_class = character(0), stringsAsFactors = FALSE)),
     lapply(names(specs), function(cls) {
@@ -560,7 +560,7 @@ audit_combination_products <- function(con, class_concept_id, cohort_table = NUL
     "SELECT DISTINCT v.row_id, x.drug_class", type_sel, " FROM _med_cohort v ",
     "JOIN drug_exposure de ON de.person_id = v.person_id ", code_join, " ",
     "JOIN _med_xw x ON x.source_value = UPPER(TRIM(de.drug_source_value)) OR x.source_value = ", code_expr, " ",
-    "WHERE TRUE ", lo, " ", hi, " ", route_clause, " ", src_exclude_clause))
+    "WHERE TRUE ", lo, " ", hi, " ", route_clause, " ", src_exclude_clause, " ", dt_clause))
   st$flags$source <- split(hits$row_id, hits$drug_class)
   if (isTRUE(by_type) && "drug_type_concept_id" %in% names(hits)) {
     tf <- .med_type_flags(hits)
@@ -632,7 +632,8 @@ audit_combination_products <- function(con, class_concept_id, cohort_table = NUL
 #'   `[stay end, stay end]` (orders written at discharge).
 #' @param end_date_col Stay end column for `"inpatient"` / `"discharge"` (default `cohort_end_date` /
 #'   `visit_end_date`).
-#' @param on_unresolved Action when concepts or ATC codes fail to resolve (`"raise"`, `"warn"`, or `"ignore"`).
+#' @param on_unresolved Action when concepts or ATC codes fail to resolve: `"ignore"` (the default, as in Python),
+#'   `"warn"`, or `"raise"`.
 #' @param exclude_forms Character vector of dosage/form patterns to exclude (e.g. `"topical"`, `"ophthalmic"`).
 #' @param exclude_dose_form_concept_ids Optional concept IDs of dose forms to exclude via 'RxNorm has dose form'.
 #' @param apply_exclude_to_source Also apply form/dose-form exclusions to strategy A source values.
@@ -663,7 +664,7 @@ extract_medication_classes <- function(db_con, cohort_table, medication_specs, s
                                        crosswalk = NULL, cohort_definition_id = NULL, person_col = NULL,
                                        index_date_col = NULL, site_col = NULL, lookback_days = NULL,
                                        lookahead_days = 0L, window = NULL, end_date_col = NULL,
-                                       on_unresolved = c("raise", "warn", "ignore"),
+                                       on_unresolved = c("ignore", "warn", "raise"),
                                        exclude_forms = NULL,
                                        exclude_dose_form_concept_ids = NULL,
                                        apply_exclude_to_source = FALSE,
@@ -715,9 +716,8 @@ extract_medication_classes <- function(db_con, cohort_table, medication_specs, s
                         filter_combo, by_type, combination_ingredients, paste0(lo, " ", hi, " ", route_clause, " ", dt_clause))
   }
   if (use_source) {
-    # the source strategy does not apply drug_type_concept_ids here (the Python version does); kept as it was (F7 is a pure refactor)
     .med_source_flags(db_con, st, specs, v_schema, vocab_db, crosswalk, apply_source_filter, exclude_forms,
-                      exclude_dose_form_concept_ids, by_type, lo, hi, route_clause)
+                      exclude_dose_form_concept_ids, by_type, lo, hi, route_clause, dt_clause)
   }
 
   result <- .med_flag_columns(cb$result, base, specs, st, use_source, use_standard, filter_combo, by_type)

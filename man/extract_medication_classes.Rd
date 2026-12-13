@@ -18,7 +18,7 @@ extract_medication_classes(
   lookahead_days = 0L,
   window = NULL,
   end_date_col = NULL,
-  on_unresolved = c("raise", "warn", "ignore"),
+  on_unresolved = c("ignore", "warn", "raise"),
   exclude_forms = NULL,
   exclude_dose_form_concept_ids = NULL,
   apply_exclude_to_source = FALSE,
@@ -67,7 +67,8 @@ columns like \code{source_value} / \code{drug_class}). Combined with inline \cod
 \item{end_date_col}{Stay end column for \code{"inpatient"} / \code{"discharge"} (default \code{cohort_end_date} /
 \code{visit_end_date}).}
 
-\item{on_unresolved}{Action when concepts or ATC codes fail to resolve (\code{"raise"}, \code{"warn"}, or \code{"ignore"}).}
+\item{on_unresolved}{Action when concepts or ATC codes fail to resolve: \code{"ignore"} (the default, as in Python),
+\code{"warn"}, or \code{"raise"}.}
 
 \item{exclude_forms}{Character vector of dosage/form patterns to exclude (e.g. \code{"topical"}, \code{"ophthalmic"}).}
 
