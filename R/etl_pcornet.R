@@ -2239,8 +2239,13 @@ build_condition_era <- function(con) {
 #' @param site_id Optional numeric site identifier
 #' @param site_anon Optional publication pseudonym (e.g. "Site A")
 #' @param site_name Optional institutional name
+#' @param cdm_etl_reference Where the ETL code is documented; defaults to this package's URL. A site whose database was
+#'   built by its own code (a fork, a private builder) should name that code or its documentation instead.
+#' @param source_documentation_reference Where the source data are documented; defaults to this package's URL.
 #' @export
-load_cdm_source <- function(con, cdm_source_name = NULL, cdm_holder = NULL, site_id = NULL, site_anon = NULL, site_name = NULL) {
+load_cdm_source <- function(con, cdm_source_name = NULL, cdm_holder = NULL, site_id = NULL, site_anon = NULL, site_name = NULL,
+                            cdm_etl_reference = "https://github.com/jkylearmstrong/omop-duck-db",
+                            source_documentation_reference = "https://github.com/jkylearmstrong/omop-duck-db") {
   DBI::dbExecute(con, "DELETE FROM cdm_source;")
   if (is.null(cdm_source_name)) {
     if (!is.null(site_anon)) {
@@ -2261,6 +2266,8 @@ load_cdm_source <- function(con, cdm_source_name = NULL, cdm_holder = NULL, site
   src_name_esc <- gsub("'", "''", as.character(cdm_source_name))
   src_abbr_esc <- gsub("'", "''", as.character(cdm_source_abbreviation))
   holder_esc <- gsub("'", "''", as.character(cdm_holder))
+  etl_ref_esc <- gsub("'", "''", as.character(cdm_etl_reference))
+  doc_ref_esc <- gsub("'", "''", as.character(source_documentation_reference))
   today_str <- .today_iso()
 
   run_insert(con, "CDM_SOURCE", sprintf("
@@ -2270,14 +2277,14 @@ load_cdm_source <- function(con, cdm_source_name = NULL, cdm_holder = NULL, site
         '%s' AS cdm_source_abbreviation,
         '%s' AS cdm_holder,
         'PCORnet extract mapped to OMOP CDM v5.4 in DuckDB' AS source_description,
-        'https://github.com/jkylearmstrong/omop-duck-db' AS source_documentation_reference,
-        'https://github.com/jkylearmstrong/omop-duck-db' AS cdm_etl_reference,
+        '%s' AS source_documentation_reference,
+        '%s' AS cdm_etl_reference,
         DATE '%s' AS source_release_date,
         DATE '%s' AS cdm_release_date,
         'v5.4' AS cdm_version,
         756265 AS cdm_version_concept_id,
         COALESCE((SELECT vocabulary_version FROM vocabulary WHERE vocabulary_id = 'None' LIMIT 1), 'Unknown') AS vocabulary_version;
-  ", src_name_esc, src_abbr_esc, holder_esc, today_str, today_str))
+  ", src_name_esc, src_abbr_esc, holder_esc, doc_ref_esc, etl_ref_esc, today_str, today_str))
 }
 
 .load_cdm_source <- load_cdm_source

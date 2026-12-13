@@ -435,3 +435,45 @@ def test_inpatient_visit_type_includes_262_and_inpatient_only_keeps_9201():
 
     assert set(_VISIT_TYPE_CONCEPTS["inpatient"]) == {262, 9201}
     assert _VISIT_TYPE_CONCEPTS["inpatient_only"] == (9201,)
+
+
+# --- F4: manuscript dependencies are an extra, and the study run stops early without them -------------------------
+
+def test_manuscript_dependencies_are_an_extra_not_core():
+    if tomllib is None:
+        pytest.skip("tomllib needs Python 3.11")
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    core = {re.split(r"[<>=!~ ;\[]", d, maxsplit=1)[0].lower() for d in pyproject["project"]["dependencies"]}
+    extra = {re.split(r"[<>=!~ ;\[]", d, maxsplit=1)[0].lower() for d in pyproject["project"]["optional-dependencies"]["manuscript"]}
+    dev = {re.split(r"[<>=!~ ;\[]", d, maxsplit=1)[0].lower() for d in pyproject["project"]["optional-dependencies"]["dev"]}
+    assert extra == {"pypdf", "grateful_py", "jinja2"}
+    assert not core & extra
+    assert extra <= dev
+    for f in ("Dockerfile", "Dockerfile.dgx"):
+        assert re.search(r"\[[^\]]*\bmanuscript\b[^\]]*\]", (ROOT / f).read_text(encoding="utf-8")), f
+
+
+def test_study_run_stops_before_work_without_the_manuscript_extra(monkeypatch, tmp_path):
+    import importlib.util
+
+    from omop_etl import study_run
+
+    real = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a, **k: None if name == "pypdf" else real(name, *a, **k))
+    with pytest.raises(ImportError, match=r"pypdf.*omop-duck-db\[manuscript\]"):
+        study_run.run_study(tmp_path / "no_dbs", tmp_path / "out", sites=["x"])
+    assert not (tmp_path / "out").exists()
+    study_run.require_manuscript_extra(pdf_scan=False)  # no PDF to scan: pypdf not needed
+
+
+def test_cdm_source_etl_reference_can_be_set():
+    from omop_etl import build_schema
+    from omop_etl.build_omop_cdm import load_cdm_source
+
+    c = duckdb.connect()
+    build_schema(c)
+    load_cdm_source(c)
+    assert c.execute("SELECT cdm_etl_reference FROM cdm_source").fetchone()[0] == "https://github.com/jkylearmstrong/omop-duck-db"
+    load_cdm_source(c, cdm_etl_reference="https://example.org/site-etl", source_documentation_reference="local docs")
+    assert c.execute("SELECT cdm_etl_reference, source_documentation_reference FROM cdm_source").fetchone() == (
+        "https://example.org/site-etl", "local docs")

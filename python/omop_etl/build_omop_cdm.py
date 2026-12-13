@@ -3182,8 +3182,16 @@ def build_condition_era(con):
     """)
 
 
-def load_cdm_source(con, cdm_source_name=None, cdm_holder=None, site_id=None, site_anon=None, site_name=None):
-    """Populates the CDM_SOURCE metadata table with OMOP CDM v5.4.0 concept ID (756265)."""
+_PACKAGE_URL = "https://github.com/jkylearmstrong/omop-duck-db"
+
+
+def load_cdm_source(con, cdm_source_name=None, cdm_holder=None, site_id=None, site_anon=None, site_name=None,
+                    cdm_etl_reference=_PACKAGE_URL, source_documentation_reference=_PACKAGE_URL):
+    """Populates the CDM_SOURCE metadata table with OMOP CDM v5.4.0 concept ID (756265).
+
+    ``cdm_etl_reference`` and ``source_documentation_reference`` default to this package's URL; a site whose database was
+    built by its own code (a fork, a private builder) should name that code or its documentation instead.
+    """
     con.execute("DELETE FROM cdm_source;")
     if cdm_source_name is None:
         if site_anon is not None:
@@ -3201,6 +3209,8 @@ def load_cdm_source(con, cdm_source_name=None, cdm_holder=None, site_id=None, si
     src_name_esc = str(cdm_source_name).replace("'", "''")
     src_abbr_esc = str(cdm_source_abbreviation).replace("'", "''")
     holder_esc = str(cdm_holder).replace("'", "''")
+    etl_ref_esc = str(cdm_etl_reference).replace("'", "''")
+    doc_ref_esc = str(source_documentation_reference).replace("'", "''")
 
     run_insert(con, "CDM_SOURCE", f"""
         INSERT INTO cdm_source
@@ -3209,8 +3219,8 @@ def load_cdm_source(con, cdm_source_name=None, cdm_holder=None, site_id=None, si
             '{src_abbr_esc}' AS cdm_source_abbreviation,
             '{holder_esc}' AS cdm_holder,
             'PCORnet extract mapped to OMOP CDM v5.4 in DuckDB' AS source_description,
-            'https://github.com/jkylearmstrong/omop-duck-db' AS source_documentation_reference,
-            'https://github.com/jkylearmstrong/omop-duck-db' AS cdm_etl_reference,
+            '{doc_ref_esc}' AS source_documentation_reference,
+            '{etl_ref_esc}' AS cdm_etl_reference,
             CURRENT_DATE AS source_release_date,
             CURRENT_DATE AS cdm_release_date,
             'v5.4' AS cdm_version,

@@ -233,3 +233,18 @@ test_that("visit_type 'inpatient' covers 262 and 9201, 'inpatient_only' keeps 92
   expect_setequal(vt$inpatient, c(262, 9201))
   expect_equal(vt$inpatient_only, 9201)
 })
+
+test_that("load_cdm_source takes the ETL and documentation references", {
+  db <- tempfile(fileext = ".duckdb")
+  on.exit(unlink(db), add = TRUE)
+  build_schema(db_path = db)
+  con <- DBI::dbConnect(duckdb::duckdb(), dbdir = db)
+  on.exit(DBI::dbDisconnect(con, shutdown = TRUE), add = TRUE)
+  utils::capture.output(load_cdm_source(con))
+  expect_equal(DBI::dbGetQuery(con, "SELECT cdm_etl_reference AS r FROM cdm_source")$r,
+               "https://github.com/jkylearmstrong/omop-duck-db")
+  utils::capture.output(load_cdm_source(con, cdm_etl_reference = "https://example.org/site-etl",
+                                        source_documentation_reference = "local docs"))
+  r <- DBI::dbGetQuery(con, "SELECT cdm_etl_reference AS e, source_documentation_reference AS d FROM cdm_source")
+  expect_equal(c(r$e, r$d), c("https://example.org/site-etl", "local docs"))
+})
