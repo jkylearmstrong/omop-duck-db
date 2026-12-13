@@ -34,24 +34,15 @@ DEFAULT_MEDICATION_CONCEPTS <- lapply(load_concept_sets("medications"), function
   s1 <- s1[!is.na(s1)]
   s0 <- s0[!is.na(s0)]
   if (length(s1) < 2 || length(s0) < 2) return(NA_real_)
-  m1 <- mean(s1)
-  m0 <- mean(s0)
-  v1 <- stats::var(s1)
-  v0 <- stats::var(s0)
-  pooled_sd <- sqrt((v1 + v0) / 2.0)
-  if (is.na(pooled_sd)) return(NA_real_)
-  # Both groups constant: equal constants are balanced; different constants are perfectly separated (Inf).
-  if (pooled_sd <= 1e-9) return(if (abs(m1 - m0) <= 1e-9) 0.0 else Inf)
-  abs(m1 - m0) / pooled_sd
+  # A pooled SD of 0 falls back to the SD of both groups together, as cobalt::col_w_smd (R/smd.R).
+  abs(.smd_continuous(mean(s1), stats::sd(s1), length(s1), mean(s0), stats::sd(s0), length(s0)))
 }
 
 #' @keywords internal
 #' @noRd
-.calc_smd_bin <- function(p1, p0) {
-  denom <- sqrt((p1 * (1.0 - p1) + p0 * (1.0 - p0)) / 2.0)
-  if (is.na(denom)) return(NA_real_)
-  if (denom <= 1e-9) return(if (abs(p1 - p0) <= 1e-9) 0.0 else Inf)
-  abs(p1 - p0) / denom
+.calc_smd_bin <- function(p1, p0, n1 = 1, n0 = 1) {
+  # Both proportions 0 or 1: sqrt(p(1 - p)) of the combined proportion, as cobalt::col_w_smd (R/smd.R).
+  abs(.smd_binary(p1, n1, p0, n0))
 }
 
 #' @keywords internal
@@ -322,7 +313,7 @@ generate_table1 <- function(data,
         if (compute_smd && length(strata_values) == 2) {
           p1 <- prop_strata[[as.character(strata_values[2])]]
           p0 <- prop_strata[[as.character(strata_values[1])]]
-          smd_cat <- .calc_smd_bin(p1, p0)
+          smd_cat <- .calc_smd_bin(p1, p0, strata_ns[[as.character(strata_values[2])]], strata_ns[[as.character(strata_values[1])]])
           cat_row$SMD <- if (!is.na(smd_cat)) sprintf("%.3f", smd_cat) else "-"
         } else if (compute_smd) {
           cat_row$SMD <- "-"

@@ -1,3 +1,30 @@
+# SMD helpers shared with reconciliation.R. A pooled within-group SD of 0 (the covariate is constant within each group) is
+# replaced by the SD of the whole sample, as cobalt::col_w_smd does (cobalt 5.1.0), so a covariate that separates the groups
+# perfectly is never reported with SMD 0. Same as omop_etl.propensity._whole_sample_sd / _smd_or_inf.
+.ps_whole_sample_sd <- function(x_a, x_b) {
+  both <- c(as.numeric(x_a), as.numeric(x_b))
+  both <- both[!is.na(both)]
+  if (length(both) > 1) stats::sd(both) else 0.0
+}
+
+.ps_smd_or_inf <- function(m_a, m_b, p_sd, tol = 1e-12) {
+  d <- abs(m_a - m_b)
+  if (is.na(d)) return(NA_real_)
+  if (d <= tol) return(0.0)
+  if (is.na(p_sd) || !is.finite(p_sd) || p_sd <= tol) return(Inf)
+  d / p_sd
+}
+
+# `trim` must be NULL or one number in [0, 0.5): at 0.5 or more the clipping interval is empty or a single point.
+.ps_check_trim <- function(trim) {
+  if (is.null(trim)) return(invisible(NULL))
+  if (!is.numeric(trim) || length(trim) != 1L || is.na(trim) || !is.finite(trim) || trim < 0 || trim >= 0.5) {
+    stop(sprintf("`trim` must be NULL or a number in [0, 0.5) (scores are bounded to [trim, 1 - trim]), not %s.",
+                 paste(format(trim), collapse = ", ")), call. = FALSE)
+  }
+  invisible(NULL)
+}
+
 #' In-Engine Propensity Score and Inverse Probability of Treatment Weighting (IPTW) Module
 #'
 #' @description
@@ -13,6 +40,7 @@
 #'   If `NULL`, auto-detects all numeric columns excluding cohort identifiers.
 #' @param treatment_col Column containing group indicators (default `"cohort_definition_id"`).
 #' @param trim Optional clipping threshold for extreme propensity scores (default `0.01`).
+#'   `NULL` or a number in `[0, 0.5)`; anything else is refused.
 #'
 #' @return An object of class `c("omop_propensity_result", "list")` containing:
 #' \describe{
@@ -29,6 +57,12 @@
 #' Missing covariate values are set to the column median, with a warning. A warning is also
 #' given when the model does not converge or a score is 0 or 1 (separation). Scores, weights and
 #' coefficients equal `WeightIt::weightit(method = "glm")` (tests/testthat/test-propensity-reference.R).
+#'
+#' Balance: SMD = |difference in means| / pooled SD of the unweighted groups, `sqrt((var_t + var_c) / 2)`.
+#' A covariate constant within each group has a pooled SD of 0; its denominator is then the SD of the
+#' whole unweighted sample, as in `cobalt::col_w_smd()`, so a perfectly separating covariate is never
+#' reported as balanced. `target_id` equal to `comparator_id`, a group with no rows, and an
+#' out-of-range `trim` are refused.
 #' @export
 generate_propensity_weights <- function(con = NULL,
                                         cohort_table = "cohort",
@@ -37,6 +71,10 @@ generate_propensity_weights <- function(con = NULL,
                                         covariate_cols = NULL,
                                         treatment_col = "cohort_definition_id",
                                         trim = 0.01) {
+  if (identical(as.character(target_id), as.character(comparator_id))) {
+    stop(sprintf("`target_id` and `comparator_id` must differ (both are %s).", target_id), call. = FALSE)
+  }
+  .ps_check_trim(trim)
   if (is.character(cohort_table)) {
     if (is.null(con)) {
       stop("Must provide active DBI connection `con` when `cohort_table` is a string table name.")
@@ -58,6 +96,12 @@ generate_propensity_weights <- function(con = NULL,
 
   df[[".treatment_z"]] <- as.integer(df[[treatment_col]] == target_id)
   z <- df[[".treatment_z"]]
+  n_target <- sum(z == 1L)
+  n_comp <- sum(z == 0L)
+  if (n_target == 0L || n_comp == 0L) {
+    stop(sprintf("The propensity model needs both groups: %d rows have %s = %s (target) and %d have %s = %s (comparator).",
+                 n_target, treatment_col, target_id, n_comp, treatment_col, comparator_id), call. = FALSE)
+  }
 
   if (is.null(covariate_cols)) {
     exclude_cols <- c(
@@ -159,11 +203,12 @@ generate_propensity_weights <- function(con = NULL,
     if (is.null(base_pooled_sd)) {
       p_var <- (v_t + v_c) / 2.0
       p_sd <- if (p_var > 0) sqrt(p_var) else 0.0
+      if (p_sd <= 1e-12) p_sd <- .ps_whole_sample_sd(x_t, x_c)
     } else {
       p_sd <- base_pooled_sd
     }
 
-    smd_val <- if (p_sd <= 1e-12) 0.0 else abs(m_t - m_c) / p_sd
+    smd_val <- .ps_smd_or_inf(m_t, m_c, p_sd)
     list(smd = smd_val, m_t = m_t, m_c = m_c, p_sd = p_sd)
   }
 
@@ -363,8 +408,14 @@ match_nearest_neighbor <- function(df,
   matched_df <- df[keep, , drop = FALSE]
   matched_df$matched <- rep(1L, length(keep))
   matched_df$match_weight <- w[keep]
-  attr(matched_df, "n_treated_unmatched") <- sum(vapply(matches, nrow, integer(1)) == 0)
+  n_unmatched <- sum(vapply(matches, nrow, integer(1)) == 0)
+  attr(matched_df, "n_treated_unmatched") <- n_unmatched
   attr(matched_df, "caliper_logit") <- cal
+  if (n_unmatched > 0) {
+    warning(sprintf(paste0("%d of %d treated subjects had no control within the caliper and were dropped: the estimand is now ",
+                           "the effect in the matched treated (ATM), not the ATT of every treated subject. Report the number ",
+                           "dropped, widen the caliper, or use weighting."), n_unmatched, length(matches)), call. = FALSE)
+  }
   pairs_df <- if (length(pair_rows) > 0) do.call(rbind, pair_rows) else data.frame()
   list(matched_data = matched_df, pairs = pairs_df)
 }
@@ -407,6 +458,7 @@ consortium_propensity_score <- function(con = NULL,
   if (!exposure_col %in% names(df)) {
     stop(sprintf("Exposure column '%s' not found in cohort.", exposure_col))
   }
+  .ps_check_trim(trim)
 
   iptw_res <- generate_propensity_weights(
     con = NULL,
@@ -461,7 +513,8 @@ consortium_propensity_score <- function(con = NULL,
     v_c <- if (length(x_c) > 1) stats::var(x_c, na.rm = TRUE) else 0.0
 
     p_sd <- sqrt((v_t + v_c) / 2.0)
-    post_smd <- if (is.na(p_sd) || p_sd <= 1e-12) 0.0 else abs(m_t - m_c) / p_sd
+    if (!is.na(p_sd) && p_sd <= 1e-12) p_sd <- .ps_whole_sample_sd(x_t, x_c)
+    post_smd <- .ps_smd_or_inf(m_t, m_c, p_sd)
 
     pre_row <- iptw_res$balance[iptw_res$balance$covariate == col, ]
     pre_smd <- if (nrow(pre_row) > 0) pre_row$pre_smd[1] else 0.0
@@ -518,7 +571,9 @@ plot_love_plot <- function(balance_df,
   height <- max(300, 40 * n + 100)
   width <- 650
 
-  max_smd <- max(0.40, max(df$pre_smd, na.rm = TRUE) * 1.1)
+  finite_smd <- suppressWarnings(as.numeric(c(df$pre_smd, df$post_smd)))
+  finite_smd <- finite_smd[is.finite(finite_smd)]
+  max_smd <- max(0.40, if (length(finite_smd)) max(finite_smd) * 1.1 else 0)
   margin_left <- 180
   margin_right <- 50
   margin_top <- 60

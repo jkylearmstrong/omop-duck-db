@@ -28,7 +28,8 @@ If \code{NULL}, auto-detects all numeric columns excluding cohort identifiers.}
 
 \item{treatment_col}{Column containing group indicators (default \code{"cohort_definition_id"}).}
 
-\item{trim}{Optional clipping threshold for extreme propensity scores (default \code{0.01}).}
+\item{trim}{Optional clipping threshold for extreme propensity scores (default \code{0.01}).
+\code{NULL} or a number in \code{[0, 0.5)}; anything else is refused.}
 }
 \value{
 An object of class \code{c("omop_propensity_result", "list")} containing:
@@ -46,6 +47,12 @@ covariate scale (the same as \code{glm} on the raw covariates).}
 Missing covariate values are set to the column median, with a warning. A warning is also
 given when the model does not converge or a score is 0 or 1 (separation). Scores, weights and
 coefficients equal \code{WeightIt::weightit(method = "glm")} (tests/testthat/test-propensity-reference.R).
+
+Balance: SMD = |difference in means| / pooled SD of the unweighted groups, \code{sqrt((var_t + var_c) / 2)}.
+A covariate constant within each group has a pooled SD of 0; its denominator is then the SD of the
+whole unweighted sample, as in \code{cobalt::col_w_smd()}, so a perfectly separating covariate is never
+reported as balanced. \code{target_id} equal to \code{comparator_id}, a group with no rows, and an
+out-of-range \code{trim} are refused.
 }
 \description{
 Computes logistic regression propensity scores, Inverse Probability of Treatment

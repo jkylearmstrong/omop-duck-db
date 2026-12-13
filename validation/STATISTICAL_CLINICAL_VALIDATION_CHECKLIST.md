@@ -71,7 +71,7 @@ Proposed formal gates, all four required before statistical or clinical approval
 | Gate | Required evidence | Status | Where |
 | --- | --- | --- | --- |
 | 1. Clinical definition approval | Phenotypes and concept mappings documented (one mapping specification per domain); units, thresholds and date conventions reviewed; cohort inclusion and exclusion criteria approved; outcome and competing-risk definitions (estimand) approved | Not met: templates and one draft phenotype specification; no mapping specification filled in; no reviewer named | Sections 2, 5, [Temporal definitions](#temporal-definitions), [Clinical data integrity](#clinical-data-integrity) |
-| 2. Data integrity verification | Source-to-target record reconciliation; duplicate and missing-record assessments; exposure and observation-period validation; cohort counts and follow-up distributions reconciled; no unexplained change in patient or event counts | Partly evidenced: ET-03/04/05, CO-03, key checks, DQD; no exposure or observation-period validation; before/after reconciliation rule new (rule 4 above) | Section 3 |
+| 2. Data integrity verification | Source-to-target record reconciliation; duplicate and missing-record assessments; exposure and observation-period validation; cohort counts and follow-up distributions reconciled; no unexplained change in patient or event counts | Partly evidenced: ET-03..14, CO-03..06, key checks, DQD; exposure dates and eras tested (ET-10), no observation-period follow-up comparison; before/after reconciliation rule new (rule 4 above) | Section 3 |
 | 3. Statistical implementation verification | Mathematical definitions documented; independent reference calculations; edge cases and invalid inputs tested; outputs independently checked; Python/R parity | Partly evidenced: reference tests for survival, competing risks, propensity, matching, metrics, calibration (section 1); not every function has a written definition and estimand | Section 1 |
 | 4. Independent review | Statistical reviewer approves estimands and calculations; clinical reviewer approves phenotype and clinical definitions; deviations and limitations documented; outstanding risks accepted or resolved | Not met: no reviewer named, no sign-off | Sections 7, 8 |
 
@@ -83,28 +83,28 @@ and Python, and tested at its boundaries. Dates are inclusive calendar days unle
 | Definition | Required convention or question | Where defined now | Status |
 | --- | --- | --- | --- |
 | Index date | Which event and which date of it (admission or discharge) | Study cohort: admission `s` of the drawn stay; Circe target cohort: discharge date ([`phenotypes/readmission_study_cohort.md`](phenotypes/readmission_study_cohort.md)) | Documented for the study cohort; not reviewed |
-| Exposure start and end | Drug exposure end = `start + days_supply - 1` (inclusive); rule when days supply is missing or zero | Main: dispensing end date = start date (days supply not used); being changed in PR 185 | Open (PR 185 blocker) |
-| Drug-era gaps and boundaries | Uncovered days between exposures counted inclusively; persistence window (30 days); tests for one-day supply, adjacent, overlapping, separated exposures and several gaps | `build_drug_era` (R and Python) | Open (PR 185 blocker) |
+| Exposure start and end | Drug exposure end = `start + days_supply - 1` (inclusive); rule when days supply is missing or zero | `build_omop_cdm` / `etl_pcornet.R`: a dispensing ends on its last day of supply; missing end = start + days_supply - 1 (PR 185) | Implemented and tested (ET-10); not reviewed |
+| Drug-era gaps and boundaries | Uncovered days between exposures counted inclusively; persistence window (30 days); tests for one-day supply, adjacent, overlapping, separated exposures and several gaps | `build_drug_era` (R and Python), per RxNorm ingredient (PR 185) | Implemented and tested (ET-10); not reviewed |
 | Washout and lookback | Length and whether the boundary day counts | Study cohort: observation period starting on or before `s - 365` (case C02 tests the boundary) | Documented and tested (CO-03); not reviewed |
 | Follow-up start and end | First and last day at risk; evidence that the patient was observed | Readmission window `(e, e + 30]`; follow-up evidence = any record on or after `e + 30` | Documented and tested (CO-03); not reviewed |
 | Outcome occurrence date | Which date of the outcome event counts | Readmission: start of the next 9201/262 visit | Documented and tested; not reviewed |
-| Death and censoring | Death date source precedence; whether death ends follow-up, censors or competes | Deaths within 30 days without other records are dropped from the readmission cohort ([`KNOWN_LIMITATIONS.md`](KNOWN_LIMITATIONS.md)) | Open: estimand not chosen (see below) |
-| Observation periods | Source precedence (enrolment, events); end-date cap; extensions | `build_observation_period`, `data_cutoff`; extensions being changed in PR 185 | Open: needs before/after follow-up comparison |
+| Death and censoring | Death date source precedence; whether death ends follow-up, censors or competes | `define_study_cohort(readmission_estimand = )`: `"survivors"` (default) or `"population"` with death as a competing event | Both estimands implemented and tested (CO-06); which one the study reports is not yet reviewed; death source precedence not documented |
+| Observation periods | Source precedence (enrolment, events); end-date cap; extensions | `build_observation_period`, `data_cutoff`; observations, devices and death now extend periods, `legacy` keeps the old five domains (PR 185) | Tested (ET-13); needs a before/after follow-up comparison on a test database |
 
 ## Clinical data integrity
 
 | Area | Required evidence | Failure condition | Repository evidence |
 | --- | --- | --- | --- |
-| Drug exposure | Drug concept, ingredient mapping, exposure dates, days supply, era construction | Exposure duration or treatment periods wrongly represented | Concept sets from vocabulary hierarchies; drug date conventions open (Temporal definitions) |
+| Drug exposure | Drug concept, ingredient mapping, exposure dates, days supply, era construction | Exposure duration or treatment periods wrongly represented | Concept sets from vocabulary hierarchies; inclusive exposure ends and eras per ingredient with uncovered-day counts (ET-10); no mapping specification |
 | Diagnoses | Valid concept sets, source-code mappings, inclusion and exclusion logic | Patients classified by inappropriate or overly broad definitions | Circe parity; Charlson vs FeatureExtraction; no mapping specification |
-| Laboratory results | Value, unit, reference interpretation, qualitative-result mapping | Different units or result categories treated as equivalent without justification | None reviewed. Required: exact UCUM matching by default (UCUM is case-sensitive; tests for `G`/`g`, `S`/`s`), reviewed source-specific unit mappings, source value and unit kept, converted values checked against ranges, thresholds applied only in their unit (HbA1c 6.5 is %, not mmol/mol) |
+| Laboratory results | Value, unit, reference interpretation, qualitative-result mapping | Different units or result categories treated as equivalent without justification | Exact UCUM code first, then only the reviewed spellings in `inst/extdata/lab_mappings/ucum_unit_variants.csv` (`G`/`g`, `S`/`s` kept apart), qualitative results through a reviewed list, unmapped values counted (ET-11); HbA1c converted to NGSP % before the 6.5 threshold (CO-05). The mapping lists still need clinical review; no mapping specification |
 | Procedures | Procedure concepts and date attribution | Procedures omitted, duplicated or wrongly assigned | Reconciliation (ET-03); no mapping specification |
-| Visits | Inpatient, outpatient, emergency and observation encounter definitions | Encounters misclassified or fragmented | Visit mapping documented in the ETL; inpatient concept change in PR 185 needs a before/after reconciliation |
+| Visits | Inpatient, outpatient, emergency and observation encounter definitions | Encounters misclassified or fragmented | `visit_type = "inpatient"` covers 9201 and 262 with `visit_type_reconciliation()` counting the change (CO-04); missing discharge dates counted (ET-12); no before/after reconciliation on a test database yet |
 | Death | Valid death date and source precedence | Death omitted, misdated or used inconsistently in follow-up | Death loader date audit; no mapping specification |
-| Observation periods | Valid start and end dates, documented source rules | Follow-up extended beyond defensible evidence of observation | `data_cutoff`, enrolment spans; no validation against follow-up distributions |
+| Observation periods | Valid start and end dates, documented source rules | Follow-up extended beyond defensible evidence of observation | `data_cutoff`, enrolment spans, extension by observations, devices and death (ET-13); no comparison of follow-up distributions |
 | Missingness | Missing labs, discharge dates and death dates kept apart from negative findings and from absence of follow-up | Missing data read as normal or as no event | Date audit and undated-row drops (ET-03); missing-lab handling documented per feature only |
-| Competing risks | The readmission estimand is stated: readmission among survivors, or cumulative incidence of readmission with death as a competing event | A different scientific question is answered than the one reported | Not stated. Competing-risk estimators exist and are reference-tested (CR-04/05) |
-| Standardized mean difference | Different behaviour for equal constant groups, different constant groups, zero pooled SD and non-finite values | SMD reported as 0 for completely separated groups | Inconsistent: Python `propensity._calculate_smd` returns 0 whenever the pooled SD is 0, also for groups with different constant values; `table1_pooled` returns NaN and R `table1` returns Inf in that case |
+| Competing risks | The readmission estimand is stated: readmission among survivors, or cumulative incidence of readmission with death as a competing event | A different scientific question is answered than the one reported | `readmission_estimand` = `"survivors"` (default) or `"population"` (CO-06); estimators reference-tested (CR-04/05). The choice for the study needs statistical review |
+| Standardized mean difference | Different behaviour for equal constant groups, different constant groups, zero pooled SD and non-finite values | SMD reported as 0 for completely separated groups | Zero pooled SD falls back to the whole-sample SD as `cobalt::col_w_smd()` does, in the balance table, Table 1, parity and reconciliation SMDs (PS-04) |
 
 ## Evidence key
 
@@ -140,15 +140,16 @@ The **Repository evidence** column names what exists today. "None" means no evid
 | CIFs non-decreasing; sum ≤ 1 | Same tests (sum equals 1 − all-cause KM) |
 | Cause-specific hazard vs Fine-Gray distinguished | `fine_gray_estimator()` fits the Fine-Gray model with censoring weights and equals `cmprsk::crr` (coefficient and sandwich SE) for one covariate (CR-04); single covariate only (KNOWN_LIMITATIONS) |
 | CIF intervals | Aalen-Johansen SE equal to `survfit` (CR-05); log-scale intervals with 95-96% simulated coverage (SIM-01) |
+| Fine-Gray group input; custom confidence level labelled | A group column must hold exactly two non-missing values (multilevel, one-level, missing and unknown columns refused; they were silently pooled before). `conf_level` carried in KM, CIF and Fine-Gray results, summary keys, print output and plots (CR-06, review 2026-12-13 F2/F3) |
 
 ### 1.3 Propensity scores and matching
 
 | Requirement | Repository evidence |
 | --- | --- |
-| PS estimation, ATE/ATT/stabilised weights, SMD, matching | Scores, weights and coefficients equal `WeightIt` / `glm` (PS-01). SMD tables are not compared with `cobalt` yet. AIPW (R `estimate_ate_aipw`, stratified) and `scripts/ohdsi_parity_cohortmethod.R` |
-| Missing covariates, separation, poor overlap, extreme weights | Missing covariates and separation warn (PS-03); overlap share and largest-weight share in `weight_diagnostics()` (PS-02) |
+| PS estimation, ATE/ATT/stabilised weights, SMD, matching | Scores, weights and coefficients equal `WeightIt` / `glm` (PS-01). Pre- and post-weighting SMD equal `cobalt::col_w_smd` (continuous columns, pooled SD) including a zero pooled SD, which now falls back to the whole-sample SD as cobalt does; a perfectly separated covariate reported SMD 0 before (PS-04, review 2026-12-13 F1). cobalt's default for binary columns (raw difference) is not used. AIPW (R `estimate_ate_aipw`, stratified) and `scripts/ohdsi_parity_cohortmethod.R` |
+| Missing covariates, separation, poor overlap, extreme weights | Missing covariates and separation warn (PS-03); one group only, equal target and comparator ids, and `trim` outside [0, 0.5) are refused (PS-05, review 2026-12-13 F6); overlap share and largest-weight share in `weight_diagnostics()` (PS-02) |
 | Weight distributions, effective sample size, trimming, estimand changes | `weight_diagnostics()` ESS equals `summary(weightit)` (PS-02); truncation counted, untruncated score kept (PS-03); estimand changes documented in KNOWN_LIMITATIONS |
-| Matching with/without replacement, caliper, ratio, row-order invariance | Equals `MatchIt` nearest for 1:1 and 1:2, with and without replacement, caliper 0.2 SD; row-order free; unmatched treated counted (MT-01, MT-02). Fixed in the M2 PR (matched in row order before) |
+| Matching with/without replacement, caliper, ratio, row-order invariance | Equals `MatchIt` nearest for 1:1 and 1:2, with and without replacement, caliper 0.2 SD; row-order free; unmatched treated counted and warned about, naming the estimand change (MT-01, MT-02, MT-03). Fixed in the M2 PR (matched in row order before) |
 
 ### 1.4 Prediction and model performance
 
@@ -158,7 +159,7 @@ The **Repository evidence** column names what exists today. "None" means no evid
 | AUPRC including ties | Same tests; `model_ablation` fixed in PR 175 (`tests/test_auprc_ties.py`) |
 | Row-order invariance | Same tests |
 | Weighted metrics | `model_ablation` weighted bootstrap equals repeated rows (PR 175); study report uses scikit-learn `sample_weight`; pooled `auprc_weighted` is an n-weighted mean, not exact (documented in `telemetry`) |
-| Bootstrap intervals and resampling unit | Documented in KNOWN_LIMITATIONS (rows or patients in `study_report`, rows in `model_ablation`; single-class resamples skipped). No coverage simulation yet |
+| Bootstrap intervals and resampling unit | Documented in KNOWN_LIMITATIONS (rows or patients in `study_report`; rows by default in `model_ablation`, patients with `cluster=`, which also keeps a patient's rows in one fold (PM-03); `compare_model_runs` requires one row per patient; single-class resamples skipped). No coverage simulation yet |
 | Calibration-in-the-large, slope, Brier | `telemetry.calibration_fit` equals R `glm` (CA-01) |
 | Decision curves / net benefit | Hand-calculated reference, row-order free; non-0/1 outcomes and bad probabilities refused (CA-02) |
 | Empty, single-class, imbalanced outcomes; non-finite predictions | Single-class tested for `transport`; others not yet |
@@ -179,7 +180,9 @@ misspecification, and bootstrap coverage.
 | Inclusion/exclusion, index date, washout, observation period | Study decisions tested (`tests/test_study_decisions.py`); `define_study_cohort` golden and oracle tests (`tests/test_define_study_cohort.py`); a reviewer-readable case table, one person per rule edge, with its test in R and Python (CO-03, `validation/fixtures/cohort_membership_cases.csv`). The Circe and SQL target cohort has its own fixture (`tests/test_target_cohort_circe.py`) |
 | Features from vocabulary hierarchies, not hand lists | Project rule; Charlson from `concept_ancestor` checked against FeatureExtraction (`scripts/ohdsi_parity_charlson.R`) |
 | Versioned phenotype specifications and concept sets | Concept sets in `inst/`; [`PHENOTYPE_SPECIFICATION_TEMPLATE.md`](PHENOTYPE_SPECIFICATION_TEMPLATE.md); a draft for the study cohort and outcome with the definition filled from the code and the clinical sections open (`phenotypes/readmission_study_cohort.md`) |
-| Outcome ascertainment (readmission, death, transfers) | Documented in the study vignettes; no reviewer-approved classification rules |
+| Diabetes phenotype HbA1c threshold and units | Values put on the NGSP % scale before `>= 6.5`: mmol/mol (LOINC 59261-8, unit 9579) converted with the IFCC-NGSP master equation, other recorded units not used, unitless values read as % only up to 20 (CO-05, review 2026-12-13 F4). Was unit-blind (40 mmol/mol counted). The Circe/SQL portable diabetes definitions are still unit-blind. Rules need clinical review |
+| Outcome ascertainment (readmission, death, transfers) | Documented in the study vignettes; no reviewer-approved classification rules. Estimand decided (Kyle, 2026-12-13): survivors by default, `readmission_estimand = "population"` keeps post-discharge deaths as competing events (CO-06) |
+| Canonical cohort vs portable versions | `define_study_cohort()` is canonical (Kyle, 2026-12-13); the SQL / Circe differences are pinned with reasons (CO-07) |
 | Clinical review of phenotypes | None. Record template: [`CLINICAL_REVIEW_RECORD_TEMPLATE.md`](CLINICAL_REVIEW_RECORD_TEMPLATE.md) |
 
 ## 3. OMOP CDM and ETL integrity
@@ -278,11 +281,9 @@ Each item is meant to be one pull request.
 
 Next, from the proposed review standard (2026-12-13), in this order:
 
-- **D1** Resolve the PR 185 blockers: drug exposure end dates, drug-era gap days, exact UCUM matching (handled in the PR 185 review).
+- ~~**D1**~~ (done in PR 185: ET-10, ET-11) Drug exposure end dates, drug-era gap days, exact UCUM matching.
 - **D2** One mapping specification per clinical domain (`validation/mappings/`), starting with drug exposure, laboratory results and visits.
-- **D3** State the readmission estimand (among survivors, or cumulative incidence with death as a competing event) in the phenotype
-  specification and the analysis code.
-- **D4** Standardized mean difference: one rule for zero pooled SD in R and Python (equal constants 0; different constants not 0),
-  with reference tests.
+- ~~**D3**~~ (implemented, CO-06; the study's choice still needs statistical review) State the readmission estimand.
+- ~~**D4**~~ (implemented, PS-04) Standardized mean difference with zero pooled SD, one rule in R and Python.
 - **D5** Exposure and observation-period validation with before/after follow-up distributions (gate 2).
 - **D6** A versioned validation report: cohort reconciliation, mapping decisions, test evidence, open limitations, reviewer approvals.

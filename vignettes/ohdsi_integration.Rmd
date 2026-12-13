@@ -58,7 +58,9 @@ standard one (`compare_feature_tables()`) before a study picks one.
 
 1. **Cohorts**: add every new inclusion/exclusion rule as Circe JSON first (done for the metformin-only exclusion and the diabetes
    phenotype, and now the index-stay cohort). `inst/cohorts/target_cohort.circe.json` is the index-stay cohort as Circe JSON and agrees with
-   CirceR + CohortGenerator; it cannot express discharge disposition or a death-in-window follow-up (documented), so its SQL stays authoritative.
+   CirceR + CohortGenerator; it cannot express discharge disposition or a death-in-window follow-up (documented), so among the portable files its SQL is the
+   reference. The canonical study cohort is `define_study_cohort()`; the portable SQL and Circe versions are approximations whose
+   differences are pinned in `tests/test_canonical_vs_portable_cohort.py`.
    Run a new definition through CirceR + CohortGenerator as well as the native compiler before relying on the native one.
 2. **Run the official tools in CI** where HADES is installed (the R tests above skip cleanly otherwise).
 3. **Charlson**: use `code_table = "hierarchy"` for the OHDSI definition (vocabulary concepts and their descendants) and the default for the Quan ICD code lists. They are different definitions and do not give the same index: name the one used, and do not mix them in one model or table. `compare_charlson_definitions()` shows where they differ in a cohort (counts below 11 are hidden).
