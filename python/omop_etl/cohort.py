@@ -590,6 +590,7 @@ class _StudySpec:
     metformin_only_pcos: str | None = None            # PCOS concept set of the metformin-only exclusion, or None
     one_per_patient: bool = True                      # False keeps every eligible stay (adds stay_rank)
     visit_table: str | None = None                    # stands in for visit_occurrence (the merged episodes of merge_episodes_days)
+    death_completes_followup: bool = False            # readmission_estimand="population": a death after discharge verifies follow-up
 
 
 # ---- identifier / literal helpers -------------------------------------------------------------------
@@ -1100,7 +1101,9 @@ def _study_followup_sql(spec: _StudySpec) -> str:
             f"EXISTS (SELECT 1 FROM {t('drug_exposure')} sd WHERE sd.person_id = e.subject_id "
             f"AND sd.drug_exposure_start_date >= ({anchor} + {h}))"
         ),
-        "death": f"(e.death_date IS NOT NULL AND e.death_date >= ({anchor} + {h}))",
+        # population estimand: any death after discharge completes follow-up (the competing event was observed)
+        "death": (f"(e.death_date IS NOT NULL AND e.death_date >= {anchor})" if spec.death_completes_followup
+                  else f"(e.death_date IS NOT NULL AND e.death_date >= ({anchor} + {h}))"),
     }
     ors = "\n                OR ".join(clauses[k] for k in _FOLLOWUP_EVIDENCE if k in spec.evidence)
     return f"""CASE WHEN (
@@ -1538,6 +1541,7 @@ def define_study_cohort(
     sample_stay_rule: str | None = None,
     random_seed: int | None = None,
     merge_episodes_days: int | None = None,
+    readmission_estimand: str = "survivors",
 ) -> pd.DataFrame:
     r"""Defines a leak-free index-stay study cohort (one stay per patient) with an optional outcome.
 
@@ -1661,6 +1665,13 @@ def define_study_cohort(
         Where a patient's death date comes from: the ``death`` table and / or the end date of any visit
         discharged to a death concept. Default: ``death_table`` only for readmission / cohort-only, both for
         mortality outcomes.
+    readmission_estimand : {"survivors", "population"}, default "survivors"
+        Readmission outcomes only. ``"survivors"`` (default, as in every earlier release): a patient who dies within the
+        window without another record has no verified follow-up and leaves the cohort, so the rate is readmission among
+        window survivors and the cohort holds no competing deaths. ``"population"``: a death after discharge completes
+        follow-up (``"death"`` is added to ``followup_evidence`` and counts from discharge, not from day F), so those
+        patients stay with ``outcome_flag = 0`` and :func:`prepare_competing_risks_data` / :func:`estimate_cif` /
+        :func:`fine_gray_estimator` see them as competing events (population-level risk).
     followup_evidence : sequence of str, optional
         Records that verify follow-up when dated on/after anchor + F: any of ``'observation_period'`` (period end),
         ``'visit'`` (another visit's start), ``'measurement'``, ``'condition'``, ``'drug'`` (record dates) and
@@ -1876,6 +1887,14 @@ def define_study_cohort(
         death_sources, _DEATH_SOURCES, "death_sources")
     evidence = conv["evidence"] if followup_evidence is None else _resolve_choices(
         followup_evidence, _FOLLOWUP_EVIDENCE, "followup_evidence")
+    if readmission_estimand not in ("survivors", "population"):
+        raise ValueError(f"readmission_estimand must be 'survivors' or 'population', not {readmission_estimand!r}.")
+    population = readmission_estimand == "population"
+    if population:
+        if outcome != "readmission":
+            raise ValueError("readmission_estimand='population' applies to readmission outcomes only "
+                             f"(target_outcome={target_outcome!r}).")
+        evidence = tuple(evidence) + (() if "death" in evidence else ("death",))
 
     oid = _whole_number(outcome_cohort_id, "outcome_cohort_id", allow_none=True)
     if oid is not None:
@@ -1912,7 +1931,7 @@ def define_study_cohort(
         verified=verified, evidence=tuple(evidence), rule=rule, seed=seed_n,
         require_diabetes=bool(require_diabetes), diabetes_drug_rule=diabetes_drug_rule,
         diabetes_drug_ancestors=drug_ancestors, concept_ancestor_ref=drug_ca, metformin_only_pcos=mf_pcos,
-        one_per_patient=one_per_patient,
+        one_per_patient=one_per_patient, death_completes_followup=population,
     )
 
     if merge_episodes_days is not None:
@@ -2003,6 +2022,7 @@ def define_study_cohort(
         "diabetes_drug_rule": diabetes_drug_rule,
         "exclude_metformin_only_prediabetes_pcos": mf_pcos,
         "followup_evidence": list(evidence),
+        "readmission_estimand": readmission_estimand,
         "one_per_patient": one_per_patient,
         "merge_episodes_days": merge_n,
         "schema": schema,

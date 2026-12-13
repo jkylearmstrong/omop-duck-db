@@ -44,7 +44,8 @@ define_study_cohort(
   max_admit_date = NULL,
   sample_stay_rule = NULL,
   random_seed = NULL,
-  merge_episodes_days = NULL
+  merge_episodes_days = NULL,
+  readmission_estimand = "survivors"
 )
 }
 \arguments{
@@ -117,6 +118,12 @@ excluded (0.34.2). Default none. Adds the attrition step "Discharged (not still 
 \item{death_sources}{Where a patient's death date comes from: \code{"death_table"} and/or
 \code{"discharge_disposition"} (the end date of any visit discharged to a death concept). Default \code{"death_table"}
 for readmission / cohort-only, both for mortality outcomes.}
+
+\item{readmission_estimand}{Readmission outcomes only. \code{"survivors"} (default, as in every earlier
+release): a patient who dies within the window without another record has no verified follow-up and
+leaves the cohort, so the rate is readmission among window survivors. \code{"population"}: a death after
+discharge completes follow-up (\code{"death"} is added to \code{followup_evidence} and counts from discharge), so
+those patients stay with \code{outcome_flag = 0} and the competing-risk functions see them as competing events.}
 
 \item{followup_evidence}{Records that verify follow-up when dated on/after anchor + \code{F}: any of
 \code{"observation_period"} (period end), \code{"visit"} (another visit's start), \code{"measurement"}, \code{"condition"},

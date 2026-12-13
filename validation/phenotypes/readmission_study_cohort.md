@@ -35,10 +35,21 @@ With `s` the admission date and `e` the discharge date of a stay:
 - **Excluded patients:** metformin as the only antidiabetic drug with prediabetes or polycystic ovary syndrome and no diabetes
   diagnosis (ICD-10 rule, `exclude_metformin_only_prediabetes_pcos = TRUE`).
 - **Follow-up:** kept only with a readmission in the window or a visit, measurement, condition or drug record dated on or after
-  `e + 30`. A death is not follow-up evidence for this outcome.
+  `e + 30`. A death is not follow-up evidence for this outcome (default `readmission_estimand = "survivors"`; with `"population"`
+  a death after discharge completes follow-up).
 - **One stay per patient:** a seeded random draw among the patient's eligible stays (MD5-based `stable_random`, the same on every
   engine); a previous draw can be pinned.
 - **Outcome:** another 9201 or 262 visit starting in `(e, e + 30]`: not on the discharge day, up to and including day 30.
+
+**Canonical definition (Kyle, 2026-12-13):** `define_study_cohort()` as above. The portable SQL / Circe files are approximations for
+other OHDSI tools and are not expected to give the same population; `tests/test_canonical_vs_portable_cohort.py` pins every
+difference on the reviewer case file: the portable versions also include C07 (age), C09 (length of stay), C11 (wash-in), C14
+(follow-up by observation period), C16 (death in the window), C22 (transfer), C23 (SH), Circe also C13 (discharged dead without a
+death record); C19 gets an earlier index stay; every index date is the discharge date. The portable diabetes definition
+(`diabetes_phenotype.circe.json`) compares the raw HbA1c value with 6.5 (no unit conversion).
+
+**Estimand (Kyle, 2026-12-13):** readmission among 30-day survivors by default (`readmission_estimand = "survivors"`); the opt-in
+`readmission_estimand = "population"` keeps patients who die after discharge as competing events.
 
 Differences of the portable SQL / Circe target cohort: index date is the discharge date, the earliest eligible stay is used, age is
 the year difference at discharge, follow-up is verified by the observation period (or a death in the window), and there is no

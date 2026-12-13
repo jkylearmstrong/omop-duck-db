@@ -35,10 +35,13 @@ removes a limitation.
 
 ## Cohorts and phenotypes
 
-- **Deaths after discharge leave the readmission cohort.** With the readmission defaults, a death is not follow-up evidence, so a
-  patient who dies within 30 days of discharge without a readmission or another record is dropped as not followed up (case C16
-  in `validation/fixtures/cohort_membership_cases.csv`). Readmission is then estimated among survivors; a composite outcome
-  (`readmission_or_death`) or `followup_evidence` including `death` changes this.
+- **Deaths after discharge leave the readmission cohort by default.** With the readmission defaults
+  (`readmission_estimand = "survivors"`, Kyle's decision 2026-12-13), a death is not follow-up evidence, so a patient who dies
+  within 30 days of discharge without a readmission or another record is dropped as not followed up (case C16 in
+  `validation/fixtures/cohort_membership_cases.csv`). The estimand is readmission among 30-day survivors, and the cohort holds no
+  competing deaths: CIF and Fine-Gray on it describe survivors only. `readmission_estimand = "population"` keeps those patients
+  (a death after discharge completes follow-up) for population-level risk with death as a competing event. Adding `"death"` to
+  `followup_evidence` alone does not do this: it only counts deaths on or after day 30.
 - **A stay starting on the discharge day is not a readmission** (transfers and overlapping records, case C05);
   `merge_episodes_days` is the sensitivity analysis.
 
