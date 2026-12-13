@@ -542,7 +542,7 @@ get_cohort_summary <- function(con, cohort_id = NULL) {
                             pinned_keys = FALSE, require_diabetes = FALSE, transfer_ids = integer(0),
                             still_in_hospital = character(0), diabetes_drug_rule = "names", diabetes_drug_ancestors = integer(0),
                             concept_ancestor_ref = NULL, metformin_only_pcos = NULL,
-                            one_per_patient = TRUE) {
+                            one_per_patient = TRUE, death_completes_followup = FALSE) {
   list(cohort_id = cohort_id, outcome = outcome, label = label, schema = schema, visit_ids = visit_ids,
        outcome_visit_ids = outcome_visit_ids, study_start = study_start, study_end = study_end,
        min_age = min_age, age_method = age_method, min_los_days = min_los_days, washin_days = washin_days,
@@ -551,7 +551,8 @@ get_cohort_summary <- function(con, cohort_id = NULL) {
        rule = rule, seed = seed, pinned_keys = pinned_keys, require_diabetes = require_diabetes,
        transfer_ids = transfer_ids, still_in_hospital = still_in_hospital, diabetes_drug_rule = diabetes_drug_rule,
        diabetes_drug_ancestors = diabetes_drug_ancestors, concept_ancestor_ref = concept_ancestor_ref,
-       metformin_only_pcos = metformin_only_pcos, one_per_patient = one_per_patient)
+       metformin_only_pcos = metformin_only_pcos, one_per_patient = one_per_patient,
+       death_completes_followup = death_completes_followup)
 }
 
 # ---- identifier / literal helpers --------------------------------------------------------------------
@@ -784,15 +785,42 @@ get_cohort_summary <- function(con, cohort_id = NULL) {
                 SELECT 1 FROM %s m
                 WHERE m.person_id = v.person_id
                   AND m.measurement_date <= v.visit_start_date
-                  AND m.value_as_number >= 6.5
+                  AND (%s) >= 6.5
                   AND (
                       m.measurement_concept_id IN (3004410, 3005673, 40762352, 3007263, 3034639, 40758583, 40765129, 42869630, 3003309)
                       OR regexp_matches(COALESCE(m.measurement_source_value, ''), '(4548-4|41995-2|55454-3|71875-9|4549-2|17856-6|59261-8|62388-4|17855-8|A1C|HBA1C|HbA1c)')
                   )
             )
-        )", co, de, drug_arm, meas))
+        )", co, de, drug_arm, meas, .hba1c_percent_sql("m")))
   }
   conds
+}
+
+# HbA1c value on the NGSP % scale, or NULL when the unit cannot be trusted (review 2026-12-13, F4). Same rules as
+# omop_etl.cohort._hba1c_percent_sql: % as recorded; mmol/mol (9579 or that text) -> 0.09148 * x + 2.152 (IFCC-NGSP
+# master equation); any other recorded unit -> NULL; no unit: LOINC 59261-8 read as mmol/mol, other codes as % up to 20.
+# These rules need clinical review before the phenotype is approved.
+.HBA1C_IFCC_CONCEPT_IDS <- 40762352L
+.HBA1C_IFCC_LOINC <- "59261-8"
+.HBA1C_UNITLESS_MAX_PERCENT <- 20
+
+#' @keywords internal
+#' @noRd
+.hba1c_percent_sql <- function(a = "m") {
+  unit_txt <- sprintf("lower(regexp_replace(COALESCE(%s.unit_source_value, ''), '\\s', '', 'g'))", a)
+  ucid <- sprintf("COALESCE(%s.unit_concept_id, 0)", a)
+  ifcc_code <- sprintf("(%s.measurement_concept_id IN (%s) OR regexp_matches(COALESCE(%s.measurement_source_value, ''), '(%s)'))",
+                       a, paste(.HBA1C_IFCC_CONCEPT_IDS, collapse = ", "), a, paste(.HBA1C_IFCC_LOINC, collapse = "|"))
+  to_pct <- sprintf("(0.09148 * %s.value_as_number + 2.152)", a)
+  paste0(
+    sprintf("CASE WHEN %s.value_as_number IS NULL THEN NULL ", a),
+    sprintf("WHEN %s = 8554 OR left(%s, 1) = '%%' OR left(%s, 7) = 'percent' THEN %s.value_as_number ", ucid, unit_txt, unit_txt, a),
+    sprintf("WHEN %s = 9579 OR %s = 'mmol/mol' THEN %s ", ucid, unit_txt, to_pct),
+    sprintf("WHEN %s <> 0 OR %s <> '' THEN NULL ", ucid, unit_txt),
+    sprintf("WHEN %s THEN %s ", ifcc_code, to_pct),
+    sprintf("WHEN %s.value_as_number <= %s THEN %s.value_as_number ", a, format(.HBA1C_UNITLESS_MAX_PERCENT, nsmall = 1), a),
+    "ELSE NULL END"
+  )
 }
 
 #' @keywords internal
@@ -922,7 +950,9 @@ get_cohort_summary <- function(con, cohort_id = NULL) {
     drug = sprintf(
       "EXISTS (SELECT 1 FROM %s sd WHERE sd.person_id = e.subject_id AND sd.drug_exposure_start_date >= (%s + %s))",
       t("drug_exposure"), anchor, h),
-    death = sprintf("(e.death_date IS NOT NULL AND e.death_date >= (%s + %s))", anchor, h)
+    # population estimand: any death after discharge completes follow-up (the competing event was observed)
+    death = if (isTRUE(spec$death_completes_followup)) sprintf("(e.death_date IS NOT NULL AND e.death_date >= %s)", anchor) else
+      sprintf("(e.death_date IS NOT NULL AND e.death_date >= (%s + %s))", anchor, h)
   )
   keep <- .STUDY_FOLLOWUP_EVIDENCE[.STUDY_FOLLOWUP_EVIDENCE %in% spec$evidence]
   sprintf("CASE WHEN (
@@ -1593,7 +1623,7 @@ remap_discharge_status <- function(con, schema = NULL, concept_id = 8717L, dry_r
 
 # The resolved settings stored in attr(, "definition").
 .study_definition <- function(spec, visit_ids, outcome_ids, death_ids, transfer_ids, sources, evidence, diabetes_drug_rule,
-                              mf_pcos, one_per_patient, merge_n, schema) {
+                              mf_pcos, one_per_patient, merge_n, schema, readmission_estimand = "survivors") {
   list(
     visit_concept_ids = visit_ids,
     study_window = c(spec$study_start, spec$study_end),
@@ -1616,6 +1646,7 @@ remap_discharge_status <- function(con, schema = NULL, concept_id = 8717L, dry_r
     exclude_metformin_only_prediabetes_pcos = mf_pcos,
     death_sources = sources,
     followup_evidence = evidence,
+    readmission_estimand = readmission_estimand,
     one_per_patient = one_per_patient,
     merge_episodes_days = merge_n,
     schema = schema
@@ -1738,6 +1769,11 @@ remap_discharge_status <- function(con, schema = NULL, concept_id = 8717L, dry_r
 #' @param death_sources Where a patient's death date comes from: `"death_table"` and/or
 #'   `"discharge_disposition"` (the end date of any visit discharged to a death concept). Default `"death_table"`
 #'   for readmission / cohort-only, both for mortality outcomes.
+#' @param readmission_estimand Readmission outcomes only. `"survivors"` (default, as in every earlier
+#'   release): a patient who dies within the window without another record has no verified follow-up and
+#'   leaves the cohort, so the rate is readmission among window survivors. `"population"`: a death after
+#'   discharge completes follow-up (`"death"` is added to `followup_evidence` and counts from discharge), so
+#'   those patients stay with `outcome_flag = 0` and the competing-risk functions see them as competing events.
 #' @param followup_evidence Records that verify follow-up when dated on/after anchor + `F`: any of
 #'   `"observation_period"` (period end), `"visit"` (another visit's start), `"measurement"`, `"condition"`,
 #'   `"drug"` (record dates) and `"death"`. Default: the four record types for readmission / cohort-only, all
@@ -1848,7 +1884,8 @@ define_study_cohort <- function(con,
                                 max_admit_date = NULL,
                                 sample_stay_rule = NULL,
                                 random_seed = NULL,
-                                merge_episodes_days = NULL) {
+                                merge_episodes_days = NULL,
+                                readmission_estimand = "survivors") {
   al <- .study_protocol_aliases(sample_stay_rule, random_seed, min_admit_date, max_admit_date, sampling_rule,
                                 one_per_patient, random_state, study_window)
   sampling_rule <- al$sampling_rule
@@ -1893,6 +1930,19 @@ define_study_cohort <- function(con,
   sih <- .study_still_in_hospital(con, schema, still_in_hospital_status)
   evidence <- if (is.null(followup_evidence)) conv$evidence else
     .resolve_choices(followup_evidence, .STUDY_FOLLOWUP_EVIDENCE, "followup_evidence")
+  if (!is.character(readmission_estimand) || length(readmission_estimand) != 1L ||
+      !readmission_estimand %in% c("survivors", "population")) {
+    stop("readmission_estimand must be 'survivors' or 'population'.", call. = FALSE)
+  }
+  population <- identical(readmission_estimand, "population")
+  if (population) {
+    if (outcome != "readmission") {
+      stop(sprintf("readmission_estimand = 'population' applies to readmission outcomes only (target_outcome = '%s').",
+                   target_outcome), call. = FALSE)
+    }
+    evidence <- unique(c(evidence, "death"))
+  }
+
   oid <- .study_outcome_cohort_id(outcome_cohort_id, outcome, cohort_id)
   mf_pcos <- .study_metformin_pcos(exclude_metformin_only_prediabetes_pcos)
   drug <- .resolve_diabetes_drug_rule(con, diabetes_drug_rule, diabetes_rxnorm_cuis, schema)
@@ -1905,7 +1955,7 @@ define_study_cohort <- function(con,
     evidence = evidence, rule = sa$rule, seed = seed_n, require_diabetes = isTRUE(require_diabetes),
     transfer_ids = transfer_ids, still_in_hospital = sih, diabetes_drug_rule = diabetes_drug_rule,
     diabetes_drug_ancestors = drug$ancestors, concept_ancestor_ref = drug$ca, metformin_only_pcos = mf_pcos,
-    one_per_patient = one_per_patient
+    one_per_patient = one_per_patient, death_completes_followup = population
   )
   merged <- .study_episode_merge(con, spec, merge_episodes_days, visit_ids, outcome_ids)
   spec <- merged$spec
@@ -1945,7 +1995,8 @@ define_study_cohort <- function(con,
     attr(df, "summary") <- get_cohort_summary(con, cohort_id)
   }
   attr(df, "definition") <- .study_definition(spec, visit_ids, outcome_ids, death_ids, transfer_ids, sources, evidence,
-                                              diabetes_drug_rule, mf_pcos, one_per_patient, merged$merge_n, schema)
+                                              diabetes_drug_rule, mf_pcos, one_per_patient, merged$merge_n, schema,
+                                              readmission_estimand = readmission_estimand)
   df
 }
 

@@ -21,6 +21,16 @@ from omop_etl.sqlsafe import check_ident
 from omop_etl._log import get_logger as _debug_log
 
 
+
+def _smd_two_samples(v_l: np.ndarray, v_r: np.ndarray, mean_l: float, mean_r: float, pooled_sd: float) -> float:
+    """SMD with the zero-SD convention of ``cobalt::col_w_smd``: a pooled SD of 0 is replaced by the SD of both samples together,
+    so two different constants are a large difference, not 0."""
+    from .propensity import _smd_or_inf, _whole_sample_sd
+
+    if pooled_sd <= 1e-12:
+        pooled_sd = _whole_sample_sd(v_l, v_r)
+    return _smd_or_inf(mean_l, mean_r, pooled_sd)
+
 def cohort_from_index_stays(
     con: duckdb.DuckDBPyConnection,
     stays: pd.DataFrame | str | Path,
@@ -485,7 +495,7 @@ def compare_feature_tables(
 
             # SMD calculation
             pooled_sd = math.sqrt((sd_l**2 + sd_r**2) / 2.0) if (sd_l > 0 or sd_r > 0) else 0.0
-            smd = float(abs(mean_l - mean_r) / pooled_sd) if pooled_sd > 0 else 0.0
+            smd = _smd_two_samples(v1_num, v2_num, mean_l, mean_r, pooled_sd)
 
             # Correlation or agreement
             if sd_l > 0 and sd_r > 0:

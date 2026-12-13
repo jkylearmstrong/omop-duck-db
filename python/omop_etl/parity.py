@@ -162,8 +162,10 @@ def audit_matrix_parity(
                 rec.update(left_mean=float(np.nanmean(a)) if (~ma).any() else np.nan, right_mean=float(np.nanmean(b)) if (~mb).any() else np.nan,
                            left_sd=float(np.nanstd(a, ddof=1)) if (~ma).sum() > 1 else np.nan,
                            right_sd=float(np.nanstd(b, ddof=1)) if (~mb).sum() > 1 else np.nan)
-                pooled = np.sqrt((np.nan_to_num(rec["left_sd"]) ** 2 + np.nan_to_num(rec["right_sd"]) ** 2) / 2)
-                rec["smd"] = (rec["left_mean"] - rec["right_mean"]) / pooled if pooled > 0 else (0.0 if rec["left_mean"] == rec["right_mean"] else np.nan)
+                from ._smd import smd_continuous
+
+                rec["smd"] = (smd_continuous(rec["left_mean"], rec["left_sd"], int((~ma).sum()), rec["right_mean"], rec["right_sd"], int((~mb).sum()))
+                              if not (np.isnan(rec["left_mean"]) or np.isnan(rec["right_mean"])) else np.nan)
                 rec["correlation"] = float(np.corrcoef(x, y)[0, 1]) if len(x) > 2 and x.std() > 0 and y.std() > 0 else np.nan
                 rec["ccc"] = _ccc(x, y)
                 rec["mean_abs_diff"] = float(np.mean(np.abs(x - y))) if len(x) else np.nan

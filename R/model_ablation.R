@@ -75,6 +75,26 @@ ridge_logistic_fit_predict <- function(x_train, y_train, x_test, l2 = 1, max_ite
   fold
 }
 
+# folds by cluster (all rows of a patient in one fold), stratified on whether the cluster has any event
+.ablate_cluster_folds <- function(y, codes, k) {
+  n_cl <- max(codes)
+  has_event <- as.integer(tapply(y, factor(codes, levels = seq_len(n_cl)), max))
+  cl_fold <- integer(n_cl)
+  for (cls in 0:1) {
+    idx <- which(has_event == cls)
+    idx <- idx[sample.int(length(idx))]
+    cl_fold[idx] <- (seq_along(idx) - 1L) %% k
+  }
+  cl_fold[codes]
+}
+
+.ablate_cluster_codes <- function(cluster, n) {
+  if (is.null(cluster)) return(NULL)
+  if (length(cluster) != n) stop("cluster must have one id per row of features", call. = FALSE)
+  if (anyNA(cluster)) stop("cluster has missing ids", call. = FALSE)
+  match(cluster, sort(unique(cluster)))
+}
+
 .ablate_oof <- function(x, y, fold, fit_predict) {
   out <- numeric(length(y))
   for (f in unique(fold)) {
@@ -110,13 +130,16 @@ ridge_logistic_fit_predict <- function(x_train, y_train, x_test, l2 = 1, max_ite
   list(auroc = auroc, auprc = auprc, brier = sum(w * prep$sq) / sum(w))
 }
 
-# differences b - a of each metric over n_boot resamples of the patients (the same resample for both)
-.paired_bootstrap <- function(y, p_a, p_b, metrics, n_boot) {
+# differences b - a of each metric over n_boot resamples (the same resample for both): rows, or whole clusters when `codes`
+# (1..k per row, e.g. one code per patient) is given, so repeated stays of a patient move together
+.paired_bootstrap <- function(y, p_a, p_b, metrics, n_boot, codes = NULL) {
   out <- stats::setNames(lapply(metrics, function(m) numeric(0)), metrics)
   n <- length(y)
   a <- .weighted_prepare(y, p_a); b <- .weighted_prepare(y, p_b)
+  n_cl <- if (is.null(codes)) 0L else max(codes)
   for (i in seq_len(n_boot)) {
-    counts <- tabulate(sample.int(n, n, replace = TRUE), nbins = n)
+    counts <- if (is.null(codes)) tabulate(sample.int(n, n, replace = TRUE), nbins = n) else
+      tabulate(sample.int(n_cl, n_cl, replace = TRUE), nbins = n_cl)[codes]
     ma <- .weighted_metrics(a, counts)
     if (is.null(ma)) next
     mb <- .weighted_metrics(b, counts)
@@ -160,11 +183,15 @@ ridge_logistic_fit_predict <- function(x_train, y_train, x_test, l2 = 1, max_ite
 #' @param n_boot Bootstrap resamples.
 #' @param ci_level Interval level.
 #' @param seed Random seed (the caller's RNG state is restored).
+#' @param cluster Optional patient id per row. The default resamples rows and assigns folds by row, which treats
+#'   rows as independent: right with one row per patient (the study cohort keeps one index stay per patient), too
+#'   narrow when a patient has several stays. With `cluster`, each patient's rows share one fold and whole patients
+#'   are resampled (a cluster bootstrap). Without it results are unchanged from earlier releases.
 #' @return A data frame with one row per `(mode, group)` plus the full model (`mode = "full"`): `n_features`, `n`, `events`, and for
 #'   `auroc`, `auprc`, `brier` the columns `*_full`, `*_variant`, `*_delta`, `*_delta_lo`, `*_delta_hi`, `*_p_boot`.
 #' @export
 ablate_feature_groups <- function(features, outcome, groups, fit_predict = NULL, mode = "drop", folds = 5L, n_boot = 200L,
-                                  ci_level = 0.95, seed = 0) {
+                                  ci_level = 0.95, seed = 0, cluster = NULL) {
   if (!(mode %in% c("drop", "only", "both"))) stop("mode must be 'drop', 'only' or 'both'", call. = FALSE)
   y <- as.numeric(outcome)
   if (length(y) != nrow(features)) stop("outcome and features must have the same number of rows", call. = FALSE)
@@ -177,8 +204,9 @@ ablate_feature_groups <- function(features, outcome, groups, fit_predict = NULL,
     if (!length(groups[[nm]])) stop(sprintf("group '%s' is empty", nm), call. = FALSE)
   }
   fit <- fit_predict %||% ridge_logistic_fit_predict
+  codes <- .ablate_cluster_codes(cluster, length(y))
   .with_seed(seed, function() {
-    fold <- .ablate_folds(y, folds)
+    fold <- if (is.null(codes)) .ablate_folds(y, folds) else .ablate_cluster_folds(y, codes, folds)
     base <- setdiff(cols, unlist(groups))
     run <- function(use) {
       if (!length(use)) return(rep(mean(y), length(y)))
@@ -195,7 +223,7 @@ ablate_feature_groups <- function(features, outcome, groups, fit_predict = NULL,
     rows <- list(full_row)
     for (v in variants) {
       pred <- run(v[[3]])
-      draws <- .paired_bootstrap(y, full_pred, pred, .ABLATION_METRICS, n_boot)
+      draws <- .paired_bootstrap(y, full_pred, pred, .ABLATION_METRICS, n_boot, codes)
       row <- data.frame(mode = v[[1]], group = v[[2]], n_features = length(v[[3]]), n = length(y), events = sum(y), stringsAsFactors = FALSE)
       for (m in .ABLATION_METRICS) {
         iv <- .boot_interval(draws[[m]], ci_level)
