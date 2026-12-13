@@ -782,15 +782,42 @@ get_cohort_summary <- function(con, cohort_id = NULL) {
                 SELECT 1 FROM %s m
                 WHERE m.person_id = v.person_id
                   AND m.measurement_date <= v.visit_start_date
-                  AND m.value_as_number >= 6.5
+                  AND (%s) >= 6.5
                   AND (
                       m.measurement_concept_id IN (3004410, 3005673, 40762352, 3007263, 3034639, 40758583, 40765129, 42869630, 3003309)
                       OR regexp_matches(COALESCE(m.measurement_source_value, ''), '(4548-4|41995-2|55454-3|71875-9|4549-2|17856-6|59261-8|62388-4|17855-8|A1C|HBA1C|HbA1c)')
                   )
             )
-        )", co, de, drug_arm, meas))
+        )", co, de, drug_arm, meas, .hba1c_percent_sql("m")))
   }
   conds
+}
+
+# HbA1c value on the NGSP % scale, or NULL when the unit cannot be trusted (review 2026-12-13, F4). Same rules as
+# omop_etl.cohort._hba1c_percent_sql: % as recorded; mmol/mol (9579 or that text) -> 0.09148 * x + 2.152 (IFCC-NGSP
+# master equation); any other recorded unit -> NULL; no unit: LOINC 59261-8 read as mmol/mol, other codes as % up to 20.
+# These rules need clinical review before the phenotype is approved.
+.HBA1C_IFCC_CONCEPT_IDS <- 40762352L
+.HBA1C_IFCC_LOINC <- "59261-8"
+.HBA1C_UNITLESS_MAX_PERCENT <- 20
+
+#' @keywords internal
+#' @noRd
+.hba1c_percent_sql <- function(a = "m") {
+  unit_txt <- sprintf("lower(regexp_replace(COALESCE(%s.unit_source_value, ''), '\\s', '', 'g'))", a)
+  ucid <- sprintf("COALESCE(%s.unit_concept_id, 0)", a)
+  ifcc_code <- sprintf("(%s.measurement_concept_id IN (%s) OR regexp_matches(COALESCE(%s.measurement_source_value, ''), '(%s)'))",
+                       a, paste(.HBA1C_IFCC_CONCEPT_IDS, collapse = ", "), a, paste(.HBA1C_IFCC_LOINC, collapse = "|"))
+  to_pct <- sprintf("(0.09148 * %s.value_as_number + 2.152)", a)
+  paste0(
+    sprintf("CASE WHEN %s.value_as_number IS NULL THEN NULL ", a),
+    sprintf("WHEN %s = 8554 OR left(%s, 1) = '%%' OR left(%s, 7) = 'percent' THEN %s.value_as_number ", ucid, unit_txt, unit_txt, a),
+    sprintf("WHEN %s = 9579 OR %s = 'mmol/mol' THEN %s ", ucid, unit_txt, to_pct),
+    sprintf("WHEN %s <> 0 OR %s <> '' THEN NULL ", ucid, unit_txt),
+    sprintf("WHEN %s THEN %s ", ifcc_code, to_pct),
+    sprintf("WHEN %s.value_as_number <= %s THEN %s.value_as_number ", a, format(.HBA1C_UNITLESS_MAX_PERCENT, nsmall = 1), a),
+    "ELSE NULL END"
+  )
 }
 
 #' @keywords internal
