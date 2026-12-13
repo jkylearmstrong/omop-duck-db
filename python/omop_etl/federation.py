@@ -330,7 +330,7 @@ def with_differential_privacy(
     import warnings
 
     warnings.warn("with_differential_privacy() is deprecated: it is Laplace noise, not a differential-privacy guarantee, and "
-                  "delta was never used. Call with_laplace_noise() and read its docstring.", FutureWarning, stacklevel=2)
+                  "delta was never used. It will be removed in 1.0.0. Call with_laplace_noise() and read its docstring.", FutureWarning, stacklevel=2)
     if count_columns is None:
         cols = [c[0] for c in con.execute(f"DESCRIBE SELECT * FROM {view_name} LIMIT 0").fetchall()]
         count_columns = [c for c in cols if any(k in c.lower() for k in ("count", "n_patients", "n_subjects", "_n", "subjects"))]

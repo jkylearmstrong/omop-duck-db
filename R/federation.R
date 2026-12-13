@@ -266,7 +266,7 @@ with_differential_privacy <- function(con,
                                       count_columns = NULL) {
   .Deprecated("with_laplace_noise", msg = paste(
     "with_differential_privacy() is deprecated: it is Laplace noise, not a differential-privacy guarantee, and delta was",
-    "never used. Call with_laplace_noise() and read its documentation."))
+    "never used. It will be removed in 1.0.0. Call with_laplace_noise() and read its documentation."))
   if (is.null(count_columns)) {
     cols <- DBI::dbGetQuery(con, sprintf("DESCRIBE SELECT * FROM %s LIMIT 0;", view_name))$column_name
     count_columns <- cols[grepl("(?i)count|n_patients|n_subjects|_n|subjects", cols, perl = TRUE)]

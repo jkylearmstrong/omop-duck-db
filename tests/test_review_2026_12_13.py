@@ -792,3 +792,18 @@ def test_enrollment_rows_left_out_are_counted(tmp_path, capsys):
     load_macros(c)
     assert load_enrollment_spans(c, str(src), max_date="2024-01-01") == 1
     assert "rows left out: unknown_patient=1, no_start_date=1, empty_after_clipping=1" in capsys.readouterr().out
+
+
+def test_deprecated_dp_alias_is_removed_by_1_0_0():
+    """Item 27: with_differential_privacy() is a deprecated alias, tracked here: this fails once the version reaches 1.0.0
+    while the alias is still exported."""
+    import omop_etl
+
+    major = int(omop_etl.__version__.split(".")[0])
+    if major >= 1:
+        assert "with_differential_privacy" not in omop_etl.__all__
+    else:
+        with pytest.warns(FutureWarning, match="removed in 1.0.0"):
+            con = duckdb.connect()
+            con.execute("CREATE TABLE agg AS SELECT 1 AS cell, 50 AS n_patients")
+            omop_etl.with_differential_privacy(con, "agg", epsilon=1.0)

@@ -32,7 +32,7 @@ def main(argv=None) -> int:
     p.add_argument("--allow-unbacked-findings", action="store_true", help="render even if a finding quotes a number the facts file does not hold")
     a = p.parse_args(argv)
 
-    from omop_etl.model_comparison_report import collect_results, load_ledger_csv, render_model_comparison_report
+    from omop_etl.model_comparison_report import collect_results, load_ledger_csv, merge_ledgers, render_model_comparison_report
     from omop_etl.study_run import RunPrivacyError
 
     parts = []
@@ -42,8 +42,7 @@ def main(argv=None) -> int:
         parts.append(load_ledger_csv(a.ledger_csv))
     if not parts:
         p.error("give --reports and/or --ledger-csv")
-    ledger = parts[0] if len(parts) == 1 else pd.concat(parts, ignore_index=True)
-    ledger.attrs = parts[0].attrs
+    ledger = merge_ledgers(parts)
     if ledger["model_id"].duplicated().any():
         p.error(f"duplicate model ids: {sorted(ledger.loc[ledger['model_id'].duplicated(), 'model_id'])}; name the runs (RUN=folder)")
     try:
