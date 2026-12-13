@@ -1427,6 +1427,201 @@ remap_discharge_status <- function(con, schema = NULL, concept_id = 8717L, dry_r
   paste0("Study cohort: ", paste(bits, collapse = "; "))
 }
 
+# ---- define_study_cohort(), step by step (review F7: the function was one 270-line block). Each helper keeps the exact
+# checks, messages and order of the code it replaced, mirroring the Python helpers of the same names.
+
+# The protocol-level names (sample_stay_rule, random_seed, min/max_admit_date) folded into the engine's arguments.
+.study_protocol_aliases <- function(sample_stay_rule, random_seed, min_admit_date, max_admit_date, sampling_rule,
+                                    one_per_patient, random_state, study_window) {
+  if (!is.null(sample_stay_rule)) {
+    stay_rule <- tolower(trimws(as.character(sample_stay_rule)))
+    if (length(stay_rule) != 1L || !stay_rule %in% names(.STUDY_SAMPLE_STAY_RULES)) {
+      stop(sprintf("Unsupported sample_stay_rule '%s'. Use 'random', 'earliest', 'latest' or 'all'.",
+                   paste(sample_stay_rule, collapse = " ")), call. = FALSE)
+    }
+    sampling_rule <- unname(.STUDY_SAMPLE_STAY_RULES[[stay_rule]])
+    one_per_patient <- !identical(stay_rule, "all")
+  }
+  if (!is.null(random_seed)) random_state <- random_seed
+  if (!is.null(min_admit_date) || !is.null(max_admit_date)) {
+    cur <- .resolve_study_window(study_window)
+    new_lo <- if (is.null(min_admit_date)) NULL else .iso_date(min_admit_date, "min_admit_date")
+    new_hi <- if (is.null(max_admit_date)) NULL else .iso_date(max_admit_date, "max_admit_date")
+    if (!is.null(cur$start) && !is.null(new_lo) && !identical(cur$start, new_lo)) {
+      stop(sprintf("min_admit_date (%s) disagrees with study_window start (%s).", new_lo, cur$start), call. = FALSE)
+    }
+    if (!is.null(cur$end) && !is.null(new_hi) && !identical(cur$end, new_hi)) {
+      stop(sprintf("max_admit_date (%s) disagrees with study_window end (%s).", new_hi, cur$end), call. = FALSE)
+    }
+    study_window <- list(cur$start %||% new_lo, cur$end %||% new_hi)
+  }
+  list(sampling_rule = sampling_rule, one_per_patient = one_per_patient, random_state = random_state,
+       study_window = study_window)
+}
+
+# Validated sampling rule and age method; warns for the deprecated year_difference method.
+.study_sampling_and_age <- function(sampling_rule, age_method) {
+  rule <- tolower(trimws(as.character(sampling_rule)))
+  if (length(rule) != 1L || !rule %in% .STUDY_SAMPLING_RULES) {
+    stop(sprintf("Unsupported sampling_rule '%s'. Use 'first', 'last', 'random' or 'stable_random'.",
+                 paste(sampling_rule, collapse = " ")), call. = FALSE)
+  }
+  method <- tolower(trimws(as.character(age_method)))
+  if (length(method) != 1L || !method %in% .STUDY_AGE_METHODS) {
+    stop(sprintf("Unsupported age_method '%s'. Use one of (%s).", paste(age_method, collapse = " "),
+                 paste(.STUDY_AGE_METHODS, collapse = ", ")), call. = FALSE)
+  }
+  if (identical(method, "year_difference")) {
+    warning("age_method = \"year_difference\" is deprecated: it counts calendar-year boundaries, so it overstates age ",
+            "by one year before the birthday and admits people younger than min_age. Use the default ",
+            "\"completed_years\".", call. = FALSE)
+  }
+  list(rule = rule, method = method)
+}
+
+# Length-of-stay floor, in-hospital-death exclusion and outcome window for the outcome, with their consistency checks.
+.study_stay_rules <- function(outcome, label, min_los_days, exclude_in_hospital_death, followup_n, gap_n, verified) {
+  min_los <- if (identical(min_los_days, "auto")) {
+    .STUDY_AUTO_MIN_LOS[[outcome]]
+  } else {
+    .whole_number(min_los_days, "min_los_days", minimum = 0, allow_null = TRUE)
+  }
+  exclude <- if (identical(exclude_in_hospital_death, "auto")) {
+    .STUDY_AUTO_EXCLUDE[[outcome]]
+  } else {
+    .flag(exclude_in_hospital_death, "exclude_in_hospital_death")
+  }
+  if (outcome == "in_hospital" && exclude) {
+    stop("exclude_in_hospital_death = TRUE cannot be combined with in-hospital mortality: it would remove every event.",
+         call. = FALSE)
+  }
+  if (outcome %in% c("post_discharge", "composite") && !exclude) {
+    stop("Post-discharge mortality and readmission_or_death need exclude_in_hospital_death = TRUE: ",
+         "stays that ended in death would otherwise be labelled as survivors.", call. = FALSE)
+  }
+
+  needs_window <- outcome %in% c("readmission", "post_discharge", "fixed_window", "composite")
+  if (needs_window) {
+    if (is.null(followup_n)) stop(sprintf("followup_days is required for target_outcome '%s'.", label), call. = FALSE)
+    if (gap_n >= followup_n) {
+      stop(sprintf("Inconsistent windows: gap_days (%s) must be smaller than followup_days (%s); the outcome window would be empty.",
+                   .sql_int(gap_n), .sql_int(followup_n)), call. = FALSE)
+    }
+  } else {
+    if (gap_n != 0) {
+      stop(sprintf("gap_days has no effect for target_outcome '%s'; leave it at 0.", label), call. = FALSE)
+    }
+    if (outcome == "none" && verified && is.null(followup_n)) {
+      stop("require_verified_followup = TRUE needs followup_days when target_outcome = 'none'; ",
+           "set require_verified_followup = FALSE or provide followup_days.", call. = FALSE)
+    }
+  }
+  # list(window = NULL) would drop the element, so build the list without it and set it afterwards
+  out <- list(min_los = min_los, exclude = exclude)
+  out["window"] <- list(if (outcome != "in_hospital") followup_n else NULL)
+  out
+}
+
+# Upper-cased still-in-hospital discharge codes; empty (with a warning) when visit_occurrence lacks the column.
+.study_still_in_hospital <- function(con, schema, still_in_hospital_status) {
+  sih <- toupper(trimws(as.character(still_in_hospital_status %||% character(0))))
+  sih <- sih[nzchar(sih)]
+  if (length(sih)) {
+    vtab <- if (is.null(schema)) "visit_occurrence" else paste0(schema, ".visit_occurrence")
+    vcols <- tolower(DBI::dbGetQuery(con, paste("DESCRIBE", vtab))$column_name)
+    if (!"discharged_to_source_value" %in% vcols) {
+      warning("still_in_hospital_status is set but visit_occurrence has no discharged_to_source_value; the step is skipped.", call. = FALSE)
+      sih <- character(0)
+    }
+  }
+  sih
+}
+
+.study_outcome_cohort_id <- function(outcome_cohort_id, outcome, cohort_id) {
+  oid <- .whole_number(outcome_cohort_id, "outcome_cohort_id", allow_null = TRUE)
+  if (!is.null(oid)) {
+    if (outcome == "none") {
+      stop("outcome_cohort_id cannot be used with target_outcome = 'none' (there are no outcome events).", call. = FALSE)
+    }
+    if (oid == cohort_id) stop("outcome_cohort_id must differ from cohort_definition_id.", call. = FALSE)
+  }
+  oid
+}
+
+.study_metformin_pcos <- function(mf) {
+  if (isTRUE(mf)) "icd10" else if (is.null(mf) || isFALSE(mf) || identical(mf, "")) NULL else if (is.character(mf) && length(mf) == 1L && mf %in% .PCOS_SETS) mf else {
+    stop("exclude_metformin_only_prediabetes_pcos must be FALSE, TRUE, 'icd10', 'snomed' or 'both'; got ", deparse(mf), ".", call. = FALSE)
+  }
+}
+
+# With merge_episodes_days, points the spec at a temporary episode view; returns list(spec, merge_n).
+.study_episode_merge <- function(con, spec, merge_episodes_days, visit_ids, outcome_ids) {
+  if (is.null(merge_episodes_days)) return(list(spec = spec, merge_n = NULL))
+  merge_n <- .whole_number(merge_episodes_days, "merge_episodes_days", minimum = 0)
+  types <- sort(unique(c(visit_ids, outcome_ids)))
+  DBI::dbExecute(con, paste0("CREATE OR REPLACE TEMP VIEW ", .STUDY_EPISODES_VIEW, " AS ",
+                             .study_episode_view_sql(con, .study_tbl(spec, "visit_occurrence"), types, merge_n)))
+  spec$visit_table <- .STUDY_EPISODES_VIEW
+  list(spec = spec, merge_n = merge_n)
+}
+
+# Loads an existing persist_keys file into the pinned-keys temp table. Returns TRUE when it did; the caller drops the
+# table on exit (an on.exit() here would drop it before the engine runs).
+.study_pin_persisted_keys <- function(con, persist_keys) {
+  if (is.null(persist_keys) || !file.exists(persist_keys)) return(FALSE)
+  pinned <- utils::read.csv(persist_keys, stringsAsFactors = FALSE)
+  if (!"visit_occurrence_id" %in% names(pinned)) {
+    stop("persist_keys file '", persist_keys, "' needs a visit_occurrence_id column.", call. = FALSE)
+  }
+  DBI::dbExecute(con, sprintf("CREATE OR REPLACE TEMP TABLE %s (visit_occurrence_id BIGINT)", .STUDY_PINNED_TABLE))
+  ids <- stats::na.omit(as.numeric(pinned$visit_occurrence_id))
+  if (length(ids)) DBI::dbExecute(con, sprintf("INSERT INTO %s VALUES %s", .STUDY_PINNED_TABLE,
+                                               paste0("(", sprintf("%.0f", ids), ")", collapse = ", ")))
+  TRUE
+}
+
+# materialise = "auto": write unless the connection is read-only (then warn and do not write).
+.study_auto_materialise <- function(con, schema, materialise) {
+  if (!identical(materialise, "auto")) return(materialise)
+  if (.study_db_read_only(con, schema)) {
+    warning("The connection is read-only, so the cohort was returned but not written to the cohort / ",
+            "cohort_definition tables. Pass materialise = FALSE to silence this warning.", call. = FALSE)
+    return(FALSE)
+  }
+  TRUE
+}
+
+# The resolved settings stored in attr(, "definition").
+.study_definition <- function(spec, visit_ids, outcome_ids, death_ids, transfer_ids, sources, evidence, diabetes_drug_rule,
+                              mf_pcos, one_per_patient, merge_n, schema) {
+  list(
+    visit_concept_ids = visit_ids,
+    study_window = c(spec$study_start, spec$study_end),
+    min_age = spec$min_age,
+    age_method = spec$age_method,
+    min_los_days = spec$min_los_days,
+    washin_days = spec$washin_days,
+    followup_days = spec$window_days,
+    gap_days = spec$gap_days,
+    exclude_in_hospital_death = spec$exclude_death,
+    target_outcome = spec$label,
+    outcome_visit_concept_ids = outcome_ids,
+    sampling_rule = spec$rule,
+    random_state = spec$seed,
+    require_verified_followup = spec$verified && .study_followup_applicable(spec),
+    death_discharge_concept_ids = death_ids,
+    transfer_discharge_concept_ids = transfer_ids,
+    still_in_hospital_status = spec$still_in_hospital,
+    diabetes_drug_rule = diabetes_drug_rule,
+    exclude_metformin_only_prediabetes_pcos = mf_pcos,
+    death_sources = sources,
+    followup_evidence = evidence,
+    one_per_patient = one_per_patient,
+    merge_episodes_days = merge_n,
+    schema = schema
+  )
+}
+
 #' Define an Index-Stay Study Cohort
 #'
 #' Defines a leak-free index-stay study cohort (one stay per patient) from OMOP visits, with an optional outcome.
@@ -1654,28 +1849,12 @@ define_study_cohort <- function(con,
                                 sample_stay_rule = NULL,
                                 random_seed = NULL,
                                 merge_episodes_days = NULL) {
-  if (!is.null(sample_stay_rule)) {
-    stay_rule <- tolower(trimws(as.character(sample_stay_rule)))
-    if (length(stay_rule) != 1L || !stay_rule %in% names(.STUDY_SAMPLE_STAY_RULES)) {
-      stop(sprintf("Unsupported sample_stay_rule '%s'. Use 'random', 'earliest', 'latest' or 'all'.",
-                   paste(sample_stay_rule, collapse = " ")), call. = FALSE)
-    }
-    sampling_rule <- unname(.STUDY_SAMPLE_STAY_RULES[[stay_rule]])
-    one_per_patient <- !identical(stay_rule, "all")
-  }
-  if (!is.null(random_seed)) random_state <- random_seed
-  if (!is.null(min_admit_date) || !is.null(max_admit_date)) {
-    cur <- .resolve_study_window(study_window)
-    new_lo <- if (is.null(min_admit_date)) NULL else .iso_date(min_admit_date, "min_admit_date")
-    new_hi <- if (is.null(max_admit_date)) NULL else .iso_date(max_admit_date, "max_admit_date")
-    if (!is.null(cur$start) && !is.null(new_lo) && !identical(cur$start, new_lo)) {
-      stop(sprintf("min_admit_date (%s) disagrees with study_window start (%s).", new_lo, cur$start), call. = FALSE)
-    }
-    if (!is.null(cur$end) && !is.null(new_hi) && !identical(cur$end, new_hi)) {
-      stop(sprintf("max_admit_date (%s) disagrees with study_window end (%s).", new_hi, cur$end), call. = FALSE)
-    }
-    study_window <- list(cur$start %||% new_lo, cur$end %||% new_hi)
-  }
+  al <- .study_protocol_aliases(sample_stay_rule, random_seed, min_admit_date, max_admit_date, sampling_rule,
+                                one_per_patient, random_state, study_window)
+  sampling_rule <- al$sampling_rule
+  one_per_patient <- al$one_per_patient
+  random_state <- al$random_state
+  study_window <- al$study_window
   if (!(isTRUE(one_per_patient) || isFALSE(one_per_patient))) {
     stop("one_per_patient must be TRUE or FALSE.", call. = FALSE)
   }
@@ -1693,66 +1872,14 @@ define_study_cohort <- function(con,
   verified <- .flag(require_verified_followup, "require_verified_followup")
   materialise <- .materialise_mode(materialise)
   attrition <- .flag(attrition, "attrition")
-
-  rule <- tolower(trimws(as.character(sampling_rule)))
-  if (length(rule) != 1L || !rule %in% .STUDY_SAMPLING_RULES) {
-    stop(sprintf("Unsupported sampling_rule '%s'. Use 'first', 'last', 'random' or 'stable_random'.",
-                 paste(sampling_rule, collapse = " ")), call. = FALSE)
-  }
-  method <- tolower(trimws(as.character(age_method)))
-  if (length(method) != 1L || !method %in% .STUDY_AGE_METHODS) {
-    stop(sprintf("Unsupported age_method '%s'. Use one of (%s).", paste(age_method, collapse = " "),
-                 paste(.STUDY_AGE_METHODS, collapse = ", ")), call. = FALSE)
-  }
-  if (identical(method, "year_difference")) {
-    warning("age_method = \"year_difference\" is deprecated: it counts calendar-year boundaries, so it overstates age ",
-            "by one year before the birthday and admits people younger than min_age. Use the default ",
-            "\"completed_years\".", call. = FALSE)
-  }
+  sa <- .study_sampling_and_age(sampling_rule, age_method)
   if (!is.null(schema)) .quote_ident_path(schema, "schema", 2L)
   if (!is.null(table_name)) .quote_ident_path(table_name, "table_name", 3L)
 
   res <- .resolve_outcome(target_outcome, mortality_type, followup_n)
   outcome <- res$outcome
   label <- res$label
-
-  min_los <- if (identical(min_los_days, "auto")) {
-    .STUDY_AUTO_MIN_LOS[[outcome]]
-  } else {
-    .whole_number(min_los_days, "min_los_days", minimum = 0, allow_null = TRUE)
-  }
-  exclude <- if (identical(exclude_in_hospital_death, "auto")) {
-    .STUDY_AUTO_EXCLUDE[[outcome]]
-  } else {
-    .flag(exclude_in_hospital_death, "exclude_in_hospital_death")
-  }
-  if (outcome == "in_hospital" && exclude) {
-    stop("exclude_in_hospital_death = TRUE cannot be combined with in-hospital mortality: it would remove every event.",
-         call. = FALSE)
-  }
-  if (outcome %in% c("post_discharge", "composite") && !exclude) {
-    stop("Post-discharge mortality and readmission_or_death need exclude_in_hospital_death = TRUE: ",
-         "stays that ended in death would otherwise be labelled as survivors.", call. = FALSE)
-  }
-
-  needs_window <- outcome %in% c("readmission", "post_discharge", "fixed_window", "composite")
-  if (needs_window) {
-    if (is.null(followup_n)) stop(sprintf("followup_days is required for target_outcome '%s'.", label), call. = FALSE)
-    if (gap_n >= followup_n) {
-      stop(sprintf("Inconsistent windows: gap_days (%s) must be smaller than followup_days (%s); the outcome window would be empty.",
-                   .sql_int(gap_n), .sql_int(followup_n)), call. = FALSE)
-    }
-  } else {
-    if (gap_n != 0) {
-      stop(sprintf("gap_days has no effect for target_outcome '%s'; leave it at 0.", label), call. = FALSE)
-    }
-    if (outcome == "none" && verified && is.null(followup_n)) {
-      stop("require_verified_followup = TRUE needs followup_days when target_outcome = 'none'; ",
-           "set require_verified_followup = FALSE or provide followup_days.", call. = FALSE)
-    }
-  }
-  window <- if (outcome != "in_hospital") followup_n else NULL
-
+  stay <- .study_stay_rules(outcome, label, min_los_days, exclude_in_hospital_death, followup_n, gap_n, verified)
   outcome_ids <- .resolve_visit_types(outcome_visit_type %||% "inpatient", "outcome_visit_type", allow_null = FALSE)
 
   conv <- if (outcome %in% .STUDY_MORTALITY_FAMILIES) .STUDY_END_OF_LIFE_CONVENTIONS else .STUDY_READMISSION_CONVENTIONS
@@ -1763,81 +1890,37 @@ define_study_cohort <- function(con,
       .resolve_death_ids(transfer_discharge_concept_ids, "transfer_discharge_concept_ids")
   sources <- if (is.null(death_sources)) conv$death_sources else
     .resolve_choices(death_sources, .STUDY_DEATH_SOURCES, "death_sources")
-  sih <- toupper(trimws(as.character(still_in_hospital_status %||% character(0))))
-  sih <- sih[nzchar(sih)]
-  if (length(sih)) {
-    vtab <- if (is.null(schema)) "visit_occurrence" else paste0(schema, ".visit_occurrence")
-    vcols <- tolower(DBI::dbGetQuery(con, paste("DESCRIBE", vtab))$column_name)
-    if (!"discharged_to_source_value" %in% vcols) {
-      warning("still_in_hospital_status is set but visit_occurrence has no discharged_to_source_value; the step is skipped.", call. = FALSE)
-      sih <- character(0)
-    }
-  }
+  sih <- .study_still_in_hospital(con, schema, still_in_hospital_status)
   evidence <- if (is.null(followup_evidence)) conv$evidence else
     .resolve_choices(followup_evidence, .STUDY_FOLLOWUP_EVIDENCE, "followup_evidence")
-
-  oid <- .whole_number(outcome_cohort_id, "outcome_cohort_id", allow_null = TRUE)
-  if (!is.null(oid)) {
-    if (outcome == "none") {
-      stop("outcome_cohort_id cannot be used with target_outcome = 'none' (there are no outcome events).", call. = FALSE)
-    }
-    if (oid == cohort_id) stop("outcome_cohort_id must differ from cohort_definition_id.", call. = FALSE)
-  }
-
-  mf <- exclude_metformin_only_prediabetes_pcos
-  mf_pcos <- if (isTRUE(mf)) "icd10" else if (is.null(mf) || isFALSE(mf) || identical(mf, "")) NULL else if (is.character(mf) && length(mf) == 1L && mf %in% .PCOS_SETS) mf else {
-    stop("exclude_metformin_only_prediabetes_pcos must be FALSE, TRUE, 'icd10', 'snomed' or 'both'; got ", deparse(mf), ".", call. = FALSE)
-  }
+  oid <- .study_outcome_cohort_id(outcome_cohort_id, outcome, cohort_id)
+  mf_pcos <- .study_metformin_pcos(exclude_metformin_only_prediabetes_pcos)
   drug <- .resolve_diabetes_drug_rule(con, diabetes_drug_rule, diabetes_rxnorm_cuis, schema)
 
   spec <- .new_study_spec(
     cohort_id = cohort_id, outcome = outcome, label = label, schema = schema, visit_ids = visit_ids,
     outcome_visit_ids = outcome_ids, study_start = win$start, study_end = win$end, min_age = min_age_n,
-    age_method = method, min_los_days = min_los, washin_days = washin_n, exclude_death = exclude,
-    death_ids = death_ids, death_sources = sources, window_days = window, gap_days = gap_n, verified = verified,
-    evidence = evidence, rule = rule, seed = seed_n, require_diabetes = isTRUE(require_diabetes),
+    age_method = sa$method, min_los_days = stay$min_los, washin_days = washin_n, exclude_death = stay$exclude,
+    death_ids = death_ids, death_sources = sources, window_days = stay$window, gap_days = gap_n, verified = verified,
+    evidence = evidence, rule = sa$rule, seed = seed_n, require_diabetes = isTRUE(require_diabetes),
     transfer_ids = transfer_ids, still_in_hospital = sih, diabetes_drug_rule = diabetes_drug_rule,
     diabetes_drug_ancestors = drug$ancestors, concept_ancestor_ref = drug$ca, metformin_only_pcos = mf_pcos,
     one_per_patient = one_per_patient
   )
-  merge_n <- NULL
-  if (!is.null(merge_episodes_days)) {
-    merge_n <- .whole_number(merge_episodes_days, "merge_episodes_days", minimum = 0)
-    types <- sort(unique(c(visit_ids, outcome_ids)))
-    DBI::dbExecute(con, paste0("CREATE OR REPLACE TEMP VIEW ", .STUDY_EPISODES_VIEW, " AS ",
-                               .study_episode_view_sql(con, .study_tbl(spec, "visit_occurrence"), types, merge_n)))
-    spec$visit_table <- .STUDY_EPISODES_VIEW
-  }
+  merged <- .study_episode_merge(con, spec, merge_episodes_days, visit_ids, outcome_ids)
+  spec <- merged$spec
   .warn_unmapped_transfer_discharge(con, spec)
   check_observation_period_ends(con)
 
-  if (!is.null(persist_keys) && file.exists(persist_keys)) {
-    pinned <- utils::read.csv(persist_keys, stringsAsFactors = FALSE)
-    if (!"visit_occurrence_id" %in% names(pinned)) {
-      stop("persist_keys file '", persist_keys, "' needs a visit_occurrence_id column.", call. = FALSE)
-    }
-    DBI::dbExecute(con, sprintf("CREATE OR REPLACE TEMP TABLE %s (visit_occurrence_id BIGINT)", .STUDY_PINNED_TABLE))
-    ids <- stats::na.omit(as.numeric(pinned$visit_occurrence_id))
-    if (length(ids)) DBI::dbExecute(con, sprintf("INSERT INTO %s VALUES %s", .STUDY_PINNED_TABLE,
-                                                 paste0("(", sprintf("%.0f", ids), ")", collapse = ", ")))
+  if (.study_pin_persisted_keys(con, persist_keys)) {
     spec$pinned_keys <- TRUE
     on.exit(DBI::dbExecute(con, sprintf("DROP TABLE IF EXISTS %s", .STUDY_PINNED_TABLE)), add = TRUE)
   }
-
   if (!is.null(spec$metformin_only_pcos)) {
     .create_metformin_only_table(con, spec)
     on.exit(DBI::dbExecute(con, sprintf("DROP TABLE IF EXISTS %s", .STUDY_METFORMIN_TABLE)), add = TRUE)
   }
-
-  if (identical(materialise, "auto")) {
-    if (.study_db_read_only(con, schema)) {
-      warning("The connection is read-only, so the cohort was returned but not written to the cohort / ",
-              "cohort_definition tables. Pass materialise = FALSE to silence this warning.", call. = FALSE)
-      materialise <- FALSE
-    } else {
-      materialise <- TRUE
-    }
-  }
+  materialise <- .study_auto_materialise(con, schema, materialise)
 
   name <- cohort_name %||% "Study Cohort"
   df <- .run_study_engine(
@@ -1861,32 +1944,8 @@ define_study_cohort <- function(con,
   if (materialise && is.null(schema)) {
     attr(df, "summary") <- get_cohort_summary(con, cohort_id)
   }
-  attr(df, "definition") <- list(
-    visit_concept_ids = visit_ids,
-    study_window = c(win$start, win$end),
-    min_age = min_age_n,
-    age_method = method,
-    min_los_days = min_los,
-    washin_days = washin_n,
-    followup_days = window,
-    gap_days = gap_n,
-    exclude_in_hospital_death = exclude,
-    target_outcome = label,
-    outcome_visit_concept_ids = outcome_ids,
-    sampling_rule = rule,
-    random_state = seed_n,
-    require_verified_followup = verified && .study_followup_applicable(spec),
-    death_discharge_concept_ids = death_ids,
-    transfer_discharge_concept_ids = transfer_ids,
-    still_in_hospital_status = sih,
-    diabetes_drug_rule = diabetes_drug_rule,
-    exclude_metformin_only_prediabetes_pcos = mf_pcos,
-    death_sources = sources,
-    followup_evidence = evidence,
-    one_per_patient = one_per_patient,
-    merge_episodes_days = merge_n,
-    schema = schema
-  )
+  attr(df, "definition") <- .study_definition(spec, visit_ids, outcome_ids, death_ids, transfer_ids, sources, evidence,
+                                              diabetes_drug_rule, mf_pcos, one_per_patient, merged$merge_n, schema)
   df
 }
 
