@@ -343,3 +343,29 @@ test_that("an unknown DX_TYPE uses the ICD revision of the diagnosis date, and a
   got <- DBI::dbGetQuery(con, "SELECT condition_source_concept_id AS s FROM condition_occurrence ORDER BY condition_occurrence_id")
   expect_equal(got$s, c(45576876, 44834000, 35206882, 320128))
 })
+
+test_that("etl_pcornet drops and reports rows of patients missing from DEMOGRAPHIC", {
+  db_path <- tempfile(fileext = ".duckdb")
+  on.exit(unlink(db_path))
+  source_dir <- tempfile()
+  dir.create(source_dir)
+  fixture_dir <- normalizePath(file.path(testthat::test_path(), "..", "fixtures", "pcornet_sample"))
+  file.copy(list.files(fixture_dir, pattern = "\\.csv$", full.names = TRUE), source_dir)
+  cat("FAKE-DX090,FAKE-P999,,I12,10,2024-01-05,2024-01-05,S,\n", file = file.path(source_dir, "diagnosis.csv"), append = TRUE)
+
+  build_schema(db_path = db_path)
+  got <- NULL
+  out <- capture.output(res <- etl_pcornet(source_dir = source_dir, db_path = db_path, key_check = "ignore",
+                                           data_cutoff = "2025-01-01", orphan_callback = function(x) got <<- x))
+  expect_equal(got, c(condition_occurrence = 1L))
+  expect_equal(attr(res, "orphans_dropped"), got)
+  expect_true(any(grepl("Rows of patients missing from DEMOGRAPHIC dropped: 1 (condition_occurrence 1)", out, fixed = TRUE)))
+
+  con <- DBI::dbConnect(duckdb::duckdb(), dbdir = db_path, read_only = TRUE)
+  on.exit(DBI::dbDisconnect(con, shutdown = TRUE), add = TRUE)
+  expect_equal(DBI::dbGetQuery(con, "SELECT COUNT(*) AS n FROM condition_occurrence")$n, 4)
+  for (t in c("visit_occurrence", "condition_occurrence", "measurement", "drug_exposure")) {
+    expect_equal(DBI::dbGetQuery(con, sprintf(
+      "SELECT COUNT(*) AS n FROM %s x WHERE NOT EXISTS (SELECT 1 FROM person p WHERE p.person_id = x.person_id)", t))$n, 0)
+  }
+})

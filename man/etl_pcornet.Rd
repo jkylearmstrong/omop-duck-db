@@ -21,6 +21,7 @@ etl_pcornet(
   key_check = c("warn", "raise", "ignore"),
   key_check_callback = NULL,
   date_audit_callback = NULL,
+  orphan_callback = NULL,
   use_enrollment = "auto",
   enrollment_type_concept_id = 0L,
   data_cutoff = "auto",
@@ -74,6 +75,9 @@ with distinct surrogate keys via \code{\link[=check_etl_keys]{check_etl_keys()}}
 
 \item{date_audit_callback}{Optional function called with the list of per-source-table date-fallback and undated-drop counts.}
 
+\item{orphan_callback}{Optional function called with a named integer vector: rows dropped per table because their
+patient is missing from DEMOGRAPHIC (no \code{person} row). Such rows are always dropped after the clinical tables load.}
+
 \item{use_enrollment}{\code{"auto"} (default), \code{TRUE} or \code{FALSE}. Build \code{observation_period} from the PCORnet ENROLLMENT
 file when the source has one (\code{\link[=load_enrollment_spans]{load_enrollment_spans()}}); people without an enrolment record keep the
 event-span period. \code{TRUE} fails if no usable ENROLLMENT file exists.}
@@ -96,7 +100,8 @@ person, location, provider, care_site, device_exposure, payer_plan_period, cost,
 loads afresh. Ignored with \code{mode = "append"}.}
 }
 \value{
-Invisibly, \code{db_path}.
+Invisibly, \code{db_path}, with attributes \code{date_audit} and \code{orphans_dropped} (rows dropped per table because
+their patient is missing from DEMOGRAPHIC).
 }
 \description{
 Mirrors \code{python/omop_etl/build_omop_cdm.py} table-for-table. Both read the

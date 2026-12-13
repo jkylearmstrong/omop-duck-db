@@ -12,6 +12,9 @@ anonymous and does not check that they are aggregates:
 - Refuses ``SELECT *`` at any depth, whole-row references, columns taken by position and functions that collect values into
   one cell, since each would return blocked columns without naming them.
 - Caps every result at ``MAX_ROWS`` (1000) rows and says so when rows were left out.
+- Shows only the kind of a run-time error (conversion, overflow, invalid input), not its message, which can quote a value from
+  the data or a count that suppression would hide. Errors found before any row is read (syntax, unknown table or column) are
+  shown in full. Either way ``OmcpQueryError`` is raised.
 - Suppresses counts below ``min_cell_count`` (default 5; 1 turns this off), whatever the column is called, when a count is
   returned as a number of any type (integer, decimal, float), aliased, cast to a numeric type, wrapped in ``COALESCE``, summed,
   or passed up from a CTE or subquery. A count of 0 is shown as 0: it says nobody matched, which identifies no one.
@@ -91,6 +94,29 @@ _COUNTERS = {"count", "count_star", "count_if", "countif", "approx_count_distinc
 
 class OmcpSecurityError(ValueError):
     """Raised when a query violates OMCP read-only or privacy guardrails."""
+
+
+class OmcpQueryError(duckdb.Error):
+    """A query failed. A run-time error names only its kind, not the values that caused it. A ``duckdb.Error``, so code that
+    caught DuckDB errors still does."""
+
+
+# Errors raised before any row is read (the query does not parse, names a table, column or function that does not exist, or
+# reaches for a file or the network). Their messages hold only the query text and the schema, so they are passed on as they are.
+_COMPILE_ERRORS = tuple(getattr(duckdb, n) for n in ("ParserException", "SyntaxException", "BinderException", "CatalogException",
+                                                                "PermissionException")
+                        if hasattr(duckdb, n))
+
+
+def _run_error(exc: Exception) -> Exception:
+    """The error to show for a failed query. A run-time error (a conversion, overflow or invalid input) can quote a value
+    from the data, a count that suppression would hide, or a blocked column's contents (``CAST(COUNT(*)::VARCHAR || 'x' AS
+    INTEGER)`` in ``HAVING`` shows the count), so only its kind is shown."""
+    if isinstance(exc, _COMPILE_ERRORS):
+        return OmcpQueryError(str(exc))
+    kind = type(exc).__name__.replace("Exception", " error").strip()
+    return OmcpQueryError(f"{kind} while running the query. The message is not shown because it can quote values from the data; "
+                          f"check casts, divisions and arithmetic on the columns used.")
 
 
 def _parse(sql: str) -> dict[str, Any]:
@@ -391,7 +417,14 @@ class OmcpToolkit:
         # both added as hidden columns, checks them, and drops them.
         with_parts, hidden = _with_rate_parts(node)
         with self._connect() as con:
-            df = con.execute(f"SELECT * FROM ({with_parts or validated}) AS _omcp LIMIT {limit + 1}").df()
+            try:
+                df = con.execute(f"SELECT * FROM ({with_parts or validated}) AS _omcp LIMIT {limit + 1}").df()
+            except duckdb.Error as exc:
+                err = _run_error(exc)
+            else:
+                err = None
+        if err is not None:
+            raise err  # outside the handler, so the original message is not attached as its context
         if len(df) > limit:
             df = df.head(limit)
             warnings.warn(f"only the first {limit} rows are returned: the query has more (the cap is {MAX_ROWS})", stacklevel=2)
