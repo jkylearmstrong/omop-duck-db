@@ -7,7 +7,7 @@ the clinical owner and are left open. This is not a clinical approval.
 
 | Field | Value |
 | --- | --- |
-| Name and version | All-cause 30-day readmission after an adult inpatient stay, patients with diabetes; package development version after 0.49.0 |
+| Name and version | All-cause 30-day readmission after an adult inpatient stay, patients with diabetes; package version 0.50.0 |
 | Kind | Cohort entry (index stay) and outcome (readmission) |
 | Clinical owner | to be named |
 | Implementation | `define_study_cohort()` (R and Python) with `omop_etl.study_run.PROTOCOL_COHORT_PARAMS`; portable versions `inst/cohorts/target_cohort.sql` / `.circe.json` and `outcome_cohort.sql`, which differ in documented ways (section 3) |

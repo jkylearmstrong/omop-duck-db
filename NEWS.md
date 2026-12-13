@@ -1,4 +1,7 @@
-# omopduckdb (development version)
+# omopduckdb 0.50.0
+
+Released 2026-12-13. Collects the 2026-12-13 external and statistical reviews (PRs 180, 185, 186, 188), validation Milestones 2-5 (PRs 179, 181), the independent review R-001/R-002 fixes (PR 175), the deep-model report generator (PR 176) and the F7 refactors. **Some package outputs change**, each with the old rule kept behind an option so a 0.37.2 (C372) reproduction can be rebuilt: `visit_type = "inpatient"` adds visit concept 262 (old: `"inpatient_only"`); observation periods also use observations, devices and death (old: `event_domains = "legacy"`); drug eras per RxNorm ingredient with OHDSI dates and `gap_days` (old: `by = "legacy"`); a PCORnet dispensing ends on the last day of its supply; lab units and qualitative results get concepts; the diabetes phenotype puts HbA1c on the NGSP % scale; R `extract_medication_classes()` matches Python. The readmission estimand default (`"survivors"`) is unchanged. Site databases built outside the package do not change; the effect on the shallow-models paper path is measured by the C500 rerun against C372 before any manuscript number is replaced.
+
 
 - **Fixes from the second statistical review of 2026-12-13 (R and Python).**
   - **SMD of a perfectly separating covariate is no longer 0.** A covariate constant within each group (all treated 1, all comparators 0) has a pooled SD of 0, and the balance table reported SMD 0, "balanced". The denominator now falls back to the SD of the whole sample, as `cobalt::col_w_smd()` does; the table now equals cobalt's (continuous columns, pooled SD) and a live test compares them. Same fix in the reconciliation SMD. Love plots cap infinite values.
