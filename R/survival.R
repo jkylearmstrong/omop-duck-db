@@ -1,3 +1,9 @@
+# The confidence level as text for labels: 0.95 -> "95", 0.975 -> "97.5". Same as survival._level_text.
+.surv_level_text <- function(conf_level) {
+  if (is.null(conf_level)) conf_level <- 0.95
+  format(round(100 * conf_level, 6), trim = TRUE, drop0trailing = TRUE)
+}
+
 # Two-sided standard-normal critical value for a (1 - alpha) confidence interval.
 .surv_z_critical <- function(alpha) {
   if (!is.numeric(alpha) || length(alpha) != 1L || is.na(alpha) || alpha <= 0 || alpha >= 1) {
@@ -371,7 +377,8 @@ estimate_km_survival <- function(df_or_list,
     n_censored = sum(censored_vec),
     median_survival_time = median_time,
     has_competing_risks = has_competing,
-    final_survival = utils::tail(surv_vec, 1)
+    final_survival = utils::tail(surv_vec, 1),
+    conf_level = 1 - alpha
   )
 
   if (has_competing) {
@@ -415,7 +422,7 @@ plot.omop_survival_result <- function(x, ...) {
     )
     graphics::lines(tl$time, tl$ci_lower, type = "s", col = "blue", lty = 2)
     graphics::lines(tl$time, tl$ci_upper, type = "s", col = "blue", lty = 2)
-    graphics::legend("bottomleft", legend = c("S(t)", "95% CI"),
+    graphics::legend("bottomleft", legend = c("S(t)", sprintf("%s%% CI", .surv_level_text(x$summary$conf_level))),
                      col = "blue", lty = c(1, 2), lwd = c(2, 1), bty = "n")
   }
 }
@@ -525,8 +532,9 @@ summary.cif_result <- function(object, ...) {
 print.cif_result <- function(x, ...) {
   s <- x$summary
   cat(sprintf("=== Competing Risks Cumulative Incidence Function (CIF) ===\n"))
-  cat(sprintf("30-Day Readmission CIF: %.2f%% (95%% CI: [%.2f%%, %.2f%%])\n",
-              s$cif_primary_30d * 100, s$cif_primary_30d_ci_lower * 100, s$cif_primary_30d_ci_upper * 100))
+  cat(sprintf("30-Day Readmission CIF: %.2f%% (%s%% CI: [%.2f%%, %.2f%%])\n",
+              s$cif_primary_30d * 100, .surv_level_text(s$conf_level), s$cif_primary_30d_ci_lower * 100,
+              s$cif_primary_30d_ci_upper * 100))
   cat(sprintf("30-Day Competing Mortality CIF: %.2f%%\n", s$cif_competing_30d * 100))
   cat(sprintf("Naive 1-KM Rate: %.2f%% (Overestimation Bias: +%.2f%%)\n",
               s$naive_km_30d * 100, s$km_overestimation_bias_30d * 100))
@@ -576,7 +584,9 @@ plot.cif_result <- function(x, ...) {
 #' under competing risks.
 #'
 #' @param df_or_list A `data.frame` or output list from `prepare_competing_risks_data()`.
-#' @param group_col Character column name for group comparison (e.g. `"high_risk"`).
+#' @param group_col Character column name for group comparison (e.g. `"high_risk"`). It must hold
+#'   exactly two values and no missing values; the second sorted value is the exposed group.
+#'   Anything else is refused rather than pooled.
 #' @param time_col Character column name for event times.
 #' @param status_col Character column name for 3-state status.
 #' @param event_code Primary event code (default `1L`).
@@ -629,16 +639,26 @@ fine_gray_estimator <- function(df_or_list,
   n_events <- sum(statuses == event_code)
   n_competing <- sum(statuses == competing_code)
 
-  if (!is.null(group_col) && group_col %in% names(df)) {
-    g_raw <- df[[group_col]]
-    u_vals <- sort(unique(g_raw))
-    if (length(u_vals) >= 2) {
-      z_cov <- as.numeric(g_raw == u_vals[2])
-      group_name <- sprintf("%s (%s vs %s)", group_col, u_vals[2], u_vals[1])
-    } else {
-      z_cov <- rep(0, n_samples)
-      group_name <- as.character(group_col)
+  if (!is.null(group_col)) {
+    if (!group_col %in% names(df)) {
+      stop(sprintf("`group_col` '%s' not found. Available columns: %s", group_col, paste(names(df), collapse = ", ")),
+           call. = FALSE)
     }
+    g_raw <- df[[group_col]]
+    n_missing <- sum(is.na(g_raw))
+    if (n_missing > 0) {
+      stop(sprintf("`group_col` '%s' has %d missing value(s); drop or recode them first.", group_col, n_missing),
+           call. = FALSE)
+    }
+    u_vals <- sort(unique(as.vector(g_raw)))
+    if (length(u_vals) != 2L) {
+      stop(sprintf(paste0("`group_col` '%s' must hold exactly two values (reference and exposed); it has %d. ",
+                          "Make a binary column for the contrast you want (or filter to two groups) rather than pooling levels."),
+                   group_col, length(u_vals)), call. = FALSE)
+    }
+    # The second sorted value is the exposed group, the first the reference.
+    z_cov <- as.numeric(as.vector(g_raw) == u_vals[2])
+    group_name <- sprintf("%s (%s vs %s)", group_col, u_vals[2], u_vals[1])
   } else {
     z_cov <- rep(1, n_samples)
     group_name <- "Overall"
@@ -685,6 +705,7 @@ as.data.frame.fine_gray_result <- function(x, ...) {
     se = x$std_err,
     ci_lower = x$ci_lower,
     ci_upper = x$ci_upper,
+    conf_level = if (is.null(x$conf_level)) 0.95 else x$conf_level,
     z = x$z_statistic,
     p_value = x$p_value,
     stringsAsFactors = FALSE
@@ -700,9 +721,8 @@ summary.fine_gray_result <- function(object, ...) {
 print.fine_gray_result <- function(x, ...) {
   cat(sprintf("=== Fine-Gray Subdistribution Hazard Model ===\n"))
   cat(sprintf("Exposure: %s\n", x$group_name))
-  lvl <- if (is.null(x$conf_level)) 0.95 else x$conf_level
-  cat(sprintf("Subdistribution Hazard Ratio (sHR): %.3f (%g%% CI: [%.3f, %.3f])\n",
-              x$subdistribution_hazard_ratio, 100 * lvl, x$ci_lower, x$ci_upper))
+  cat(sprintf("Subdistribution Hazard Ratio (sHR): %.3f (%s%% CI: [%.3f, %.3f])\n",
+              x$subdistribution_hazard_ratio, .surv_level_text(x$conf_level), x$ci_lower, x$ci_upper))
   cat(sprintf("Test of Effect: Z = %.2f, p = %.4e\n", x$z_statistic, x$p_value))
   cat(sprintf("Primary Events: %d | Competing Risks: %d | Total N: %d\n",
               x$n_events, x$n_competing, x$n_samples))
