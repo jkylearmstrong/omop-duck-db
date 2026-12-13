@@ -5,6 +5,12 @@ must exist before an independent statistical or clinical reviewer is asked to si
 
 A passing test suite alone is not statistical or clinical approval.
 
+The question every item serves: **could a clinically meaningful data-definition or transformation error change the study
+population, exposure classification, outcome, follow-up, or the interpretation of an estimate?** A technically correct
+implementation can still encode a wrong clinical definition, and a clinically appropriate definition can still be implemented
+wrongly; the package passes only when both are shown independently. Parity between R and Python does not prove correctness: both
+can reproduce the same error, so critical transformations also need an independent reference calculation.
+
 These files live in `validation/` rather than `docs/validation/`: `docs/` is where pkgdown builds the website, and it is git-ignored and cleaned on every build.
 
 ## Three levels of claim
@@ -27,6 +33,24 @@ This is an ongoing programme, not a one-off review.
 2. **Before each release** the maintainer reviews the milestone table below, updates *Last reviewed*, and records open critical or
    high findings with their disposition in the release notes. A release does not claim any level of validation that the table does not support.
 3. **Sign-offs** are recorded only by the person who gives them, with date, release and source revision. None are recorded yet.
+4. **Every pull request that changes a cohort or ETL definition** (inclusion or exclusion rules, visit or concept definitions, date
+   conventions, units, observation periods, drops) includes a before/after reconciliation on a named test database, in the PR
+   description and, for a release, in `validation/results/`:
+
+   | Measure | Before change | After change | Difference |
+   | --- | --- | --- | --- |
+   | Source records | | | |
+   | Eligible patients | | | |
+   | Included patients | | | |
+   | Excluded patients (by rule) | | | |
+   | Outcome events | | | |
+   | Person-time (days of follow-up) | | | |
+
+   A change to observation periods or follow-up also compares the follow-up distributions (median and quartiles). Counts from site
+   data are kept at the site; only synthetic or suppressed aggregate numbers go into the public repository. An unexplained difference
+   blocks the PR until it is explained.
+5. **Every clinical domain** has a mapping specification ([`MAPPING_SPECIFICATION_TEMPLATE.md`](MAPPING_SPECIFICATION_TEMPLATE.md))
+   that the code is checked against; a PR that changes a domain's mapping updates its specification.
 
 ### Milestone status
 
@@ -39,6 +63,48 @@ This is an ongoing programme, not a one-off review.
 | 5. Release governance | Enforced CI and coverage thresholds, mutation testing, validation dossier, statistical and clinical approval | Package maintainer | Partly evidenced | CI, overall coverage floors (Python 88%, R 82%), Python floors for 9 critical modules, mutation testing of survival, metrics, OMCP and propensity (`validation/results/mutation_testing.md`), API freeze, environment pins (section 6). No validation dossier or approvals | 2026-12-13 |
 
 Status values: Not started, Partly evidenced, In review, Evidence complete (awaiting sign-off), Signed off.
+
+## Acceptance gates
+
+Proposed formal gates, all four required before statistical or clinical approval (section 8). None is met for the package as a whole.
+
+| Gate | Required evidence | Status | Where |
+| --- | --- | --- | --- |
+| 1. Clinical definition approval | Phenotypes and concept mappings documented (one mapping specification per domain); units, thresholds and date conventions reviewed; cohort inclusion and exclusion criteria approved; outcome and competing-risk definitions (estimand) approved | Not met: templates and one draft phenotype specification; no mapping specification filled in; no reviewer named | Sections 2, 5, [Temporal definitions](#temporal-definitions), [Clinical data integrity](#clinical-data-integrity) |
+| 2. Data integrity verification | Source-to-target record reconciliation; duplicate and missing-record assessments; exposure and observation-period validation; cohort counts and follow-up distributions reconciled; no unexplained change in patient or event counts | Partly evidenced: ET-03..14, CO-03..06, key checks, DQD; exposure dates and eras tested (ET-10), no observation-period follow-up comparison; before/after reconciliation rule new (rule 4 above) | Section 3 |
+| 3. Statistical implementation verification | Mathematical definitions documented; independent reference calculations; edge cases and invalid inputs tested; outputs independently checked; Python/R parity | Partly evidenced: reference tests for survival, competing risks, propensity, matching, metrics, calibration (section 1); not every function has a written definition and estimand | Section 1 |
+| 4. Independent review | Statistical reviewer approves estimands and calculations; clinical reviewer approves phenotype and clinical definitions; deviations and limitations documented; outstanding risks accepted or resolved | Not met: no reviewer named, no sign-off | Sections 7, 8 |
+
+## Temporal definitions
+
+Dates decide who is eligible, exposed, at risk and observed. Each definition below must be written down once, used the same way in R
+and Python, and tested at its boundaries. Dates are inclusive calendar days unless stated: an interval `[a, b]` holds `b - a + 1` days.
+
+| Definition | Required convention or question | Where defined now | Status |
+| --- | --- | --- | --- |
+| Index date | Which event and which date of it (admission or discharge) | Study cohort: admission `s` of the drawn stay; Circe target cohort: discharge date ([`phenotypes/readmission_study_cohort.md`](phenotypes/readmission_study_cohort.md)) | Documented for the study cohort; not reviewed |
+| Exposure start and end | Drug exposure end = `start + days_supply - 1` (inclusive); rule when days supply is missing or zero | `build_omop_cdm` / `etl_pcornet.R`: a dispensing ends on its last day of supply; missing end = start + days_supply - 1 (PR 185) | Implemented and tested (ET-10); not reviewed |
+| Drug-era gaps and boundaries | Uncovered days between exposures counted inclusively; persistence window (30 days); tests for one-day supply, adjacent, overlapping, separated exposures and several gaps | `build_drug_era` (R and Python), per RxNorm ingredient (PR 185) | Implemented and tested (ET-10); not reviewed |
+| Washout and lookback | Length and whether the boundary day counts | Study cohort: observation period starting on or before `s - 365` (case C02 tests the boundary) | Documented and tested (CO-03); not reviewed |
+| Follow-up start and end | First and last day at risk; evidence that the patient was observed | Readmission window `(e, e + 30]`; follow-up evidence = any record on or after `e + 30` | Documented and tested (CO-03); not reviewed |
+| Outcome occurrence date | Which date of the outcome event counts | Readmission: start of the next 9201/262 visit | Documented and tested; not reviewed |
+| Death and censoring | Death date source precedence; whether death ends follow-up, censors or competes | `define_study_cohort(readmission_estimand = )`: `"survivors"` (default) or `"population"` with death as a competing event | Both estimands implemented and tested (CO-06); which one the study reports is not yet reviewed; death source precedence not documented |
+| Observation periods | Source precedence (enrolment, events); end-date cap; extensions | `build_observation_period`, `data_cutoff`; observations, devices and death now extend periods, `legacy` keeps the old five domains (PR 185) | Tested (ET-13); needs a before/after follow-up comparison on a test database |
+
+## Clinical data integrity
+
+| Area | Required evidence | Failure condition | Repository evidence |
+| --- | --- | --- | --- |
+| Drug exposure | Drug concept, ingredient mapping, exposure dates, days supply, era construction | Exposure duration or treatment periods wrongly represented | Concept sets from vocabulary hierarchies; inclusive exposure ends and eras per ingredient with uncovered-day counts (ET-10); no mapping specification |
+| Diagnoses | Valid concept sets, source-code mappings, inclusion and exclusion logic | Patients classified by inappropriate or overly broad definitions | Circe parity; Charlson vs FeatureExtraction; no mapping specification |
+| Laboratory results | Value, unit, reference interpretation, qualitative-result mapping | Different units or result categories treated as equivalent without justification | Exact UCUM code first, then only the reviewed spellings in `inst/extdata/lab_mappings/ucum_unit_variants.csv` (`G`/`g`, `S`/`s` kept apart), qualitative results through a reviewed list, unmapped values counted (ET-11); HbA1c converted to NGSP % before the 6.5 threshold (CO-05). The mapping lists still need clinical review; no mapping specification |
+| Procedures | Procedure concepts and date attribution | Procedures omitted, duplicated or wrongly assigned | Reconciliation (ET-03); no mapping specification |
+| Visits | Inpatient, outpatient, emergency and observation encounter definitions | Encounters misclassified or fragmented | `visit_type = "inpatient"` covers 9201 and 262 with `visit_type_reconciliation()` counting the change (CO-04); missing discharge dates counted (ET-12); no before/after reconciliation on a test database yet |
+| Death | Valid death date and source precedence | Death omitted, misdated or used inconsistently in follow-up | Death loader date audit; no mapping specification |
+| Observation periods | Valid start and end dates, documented source rules | Follow-up extended beyond defensible evidence of observation | `data_cutoff`, enrolment spans, extension by observations, devices and death (ET-13); no comparison of follow-up distributions |
+| Missingness | Missing labs, discharge dates and death dates kept apart from negative findings and from absence of follow-up | Missing data read as normal or as no event | Date audit and undated-row drops (ET-03); missing-lab handling documented per feature only |
+| Competing risks | The readmission estimand is stated: readmission among survivors, or cumulative incidence of readmission with death as a competing event | A different scientific question is answered than the one reported | `readmission_estimand` = `"survivors"` (default) or `"population"` (CO-06); estimators reference-tested (CR-04/05). The choice for the study needs statistical review |
+| Standardized mean difference | Different behaviour for equal constant groups, different constant groups, zero pooled SD and non-finite values | SMD reported as 0 for completely separated groups | Zero pooled SD falls back to the whole-sample SD as `cobalt::col_w_smd()` does, in the balance table, Table 1, parity and reconciliation SMDs (PS-04) |
 
 ## Evidence key
 
@@ -178,11 +244,12 @@ summaries in the repository, patient-level adjudication at the site).
 Present: this checklist, [`TEST_REGISTER.md`](TEST_REGISTER.md), [`KNOWN_LIMITATIONS.md`](KNOWN_LIMITATIONS.md), the survival
 simulation script and its results.
 
-Also present: the phenotype specification and clinical review record templates, a draft specification of the study cohort, and
-the vocabulary mapping review template.
+Also present: the phenotype specification and clinical review record templates, a draft specification of the study cohort,
+the vocabulary mapping review template, and the per-domain mapping specification template.
 
 Still to write: `VALIDATION_PLAN.md`, `STATISTICAL_VALIDATION_REPORT.md`, `CLINICAL_VALIDATION_REPORT.md`,
-specifications of the other shipped phenotypes, propensity simulations, ETL reconciliation reports, and
+specifications of the other shipped phenotypes, one mapping specification per clinical domain (`validation/mappings/`),
+propensity simulations, ETL reconciliation reports, before/after cohort reconciliations, and
 clinical review and adjudication records (kept where governance requires).
 
 ## 8. Approval criteria
@@ -211,3 +278,12 @@ Each item is meant to be one pull request.
 - ~~**M4**~~ (templates and one draft specification; the review itself needs a named clinical reviewer) Phenotype specification template and clinical review record template (needs a named clinical reviewer; no records invented).
 - ~~**M5a**~~ (implemented for Python; R per-file floors and required checks still open) Critical-module coverage targets and required checks (overall floors are in place); ~~**M5b**~~ (implemented: script and first results) mutation testing on survival, metrics and OMCP.
 - ~~**Security**~~ (implemented, PR-03) `validation/OMCP_THREAT_MODEL.md` and a test that error messages carry no protected values.
+
+Next, from the proposed review standard (2026-12-13), in this order:
+
+- ~~**D1**~~ (done in PR 185: ET-10, ET-11) Drug exposure end dates, drug-era gap days, exact UCUM matching.
+- **D2** One mapping specification per clinical domain (`validation/mappings/`), starting with drug exposure, laboratory results and visits.
+- ~~**D3**~~ (implemented, CO-06; the study's choice still needs statistical review) State the readmission estimand.
+- ~~**D4**~~ (implemented, PS-04) Standardized mean difference with zero pooled SD, one rule in R and Python.
+- **D5** Exposure and observation-period validation with before/after follow-up distributions (gate 2).
+- **D6** A versioned validation report: cohort reconciliation, mapping decisions, test evidence, open limitations, reviewer approvals.
