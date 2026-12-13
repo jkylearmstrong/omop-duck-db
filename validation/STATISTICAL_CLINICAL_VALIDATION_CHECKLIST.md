@@ -132,12 +132,12 @@ misspecification, and bootstrap coverage.
 
 | Requirement | Repository evidence |
 | --- | --- |
-| OMCP threat model | Module notes in `omcp_server.py` and the disclosure vignette; no separate threat-model document yet |
+| OMCP threat model | [`OMCP_THREAT_MODEL.md`](OMCP_THREAT_MODEL.md): assets, actors, controls with their tests, residual risks. No independent security review |
 | Minimum-cell policy | OMCP 5 for exploration; exported tables 11 |
 | Direct and aliased counts, casts, text, arithmetic, CTEs, subqueries | `tests/test_omcp_cast_suppression.py` (PR 175) |
 | Scalar subqueries and other aggregates as denominators; shares | `tests/test_omcp_rate_classification.py` (Milestone 1 PR) |
 | HAVING probes, differencing across queries | Not prevented; documented as residual risk |
-| Errors do not show protected values | Not tested yet |
+| Errors do not show protected values | Run-time errors show only their kind (PR-03); before this, `HAVING CAST(CAST(COUNT(*) AS VARCHAR) \|\| 'x' AS INTEGER) > 0` showed a suppressed count in the error |
 | Pooling refuses incompatible site bundles | `check_pooling_compatibility()` and run provenance (`tests/test_run_provenance_0490.py`) |
 | DataSHIELD path | dsOMOP local pilot (`scripts/dsomop/`) compares released numbers with plain SQL |
 
@@ -179,7 +179,7 @@ Also present: the phenotype specification and clinical review record templates, 
 the vocabulary mapping review template.
 
 Still to write: `VALIDATION_PLAN.md`, `STATISTICAL_VALIDATION_REPORT.md`, `CLINICAL_VALIDATION_REPORT.md`,
-`validation/OMCP_THREAT_MODEL.md`, specifications of the other shipped phenotypes, propensity simulations, ETL reconciliation reports, and
+specifications of the other shipped phenotypes, propensity simulations, ETL reconciliation reports, and
 clinical review and adjudication records (kept where governance requires).
 
 ## 8. Approval criteria
@@ -207,4 +207,4 @@ Each item is meant to be one pull request.
 - ~~**M3b**~~ (implemented, ET-03/04; mapping review is a template) ETL reconciliation report (source-to-target counts, idempotence) and a vocabulary-mapping review template.
 - ~~**M4**~~ (templates and one draft specification; the review itself needs a named clinical reviewer) Phenotype specification template and clinical review record template (needs a named clinical reviewer; no records invented).
 - **M5a** Critical-module coverage targets and required checks (overall floors are in place); **M5b** mutation testing on survival, metrics and OMCP.
-- **Security** `validation/OMCP_THREAT_MODEL.md` and a test that error messages carry no protected values.
+- ~~**Security**~~ (implemented, PR-03) `validation/OMCP_THREAT_MODEL.md` and a test that error messages carry no protected values.

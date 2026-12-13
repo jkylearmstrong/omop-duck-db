@@ -57,6 +57,8 @@ removes a limitation.
 - A mean of a 0/1 indicator (`AVG(CASE WHEN ... THEN 1 ELSE 0 END)`) is not recognised as a share and is returned as it is.
 - A share is allowed only in the outermost `SELECT`; queries that compute one in a CTE or subquery are refused rather than checked.
 - Results may be individual-level; governance is the site's job (see the disclosure vignette).
+- Free-text columns other than notes and `value_as_string` (for example `drug_exposure.sig`, `stop_reason`) are not blocked
+  (`validation/OMCP_THREAT_MODEL.md`, R5).
 
 ## Software
 
