@@ -241,12 +241,14 @@ test_that("Cell suppression and cross-database discrepancy check work", {
   expect_equal(res$n_patients[1], "<10")
 
   DBI::dbExecute(con_fed, "CREATE TABLE agg_counts_dp AS SELECT 316139 AS concept_id, 100 AS n_patients;")
-  dp_view <- with_differential_privacy(con_fed, "agg_counts_dp", epsilon = 0.2)
+  expect_warning(dp_view <- with_differential_privacy(con_fed, "agg_counts_dp", epsilon = 0.2),
+                 "not a differential-privacy guarantee")
   dp_samples <- replicate(20, {
     as.numeric(DBI::dbGetQuery(con_fed, sprintf("SELECT n_patients FROM %s", dp_view))$n_patients[1])
   })
   expect_true(all(dp_samples >= 0))
-  expect_true(any(dp_samples != 100) || length(unique(dp_samples)) > 1)
+  # the noise is drawn once when the table is written: reading again cannot average it away (2026-12-13 review, F2)
+  expect_length(unique(dp_samples), 1L)
 })
 
 test_that("Native CIRCE compiler compiles and executes cohort JSON", {

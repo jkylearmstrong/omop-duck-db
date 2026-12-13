@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from omop_etl.jsonio import strict_dumps
 from omop_etl.paths import sql_path_literal
+from omop_etl.sqlsafe import check_ident
 import argparse
 import json
 import sys
@@ -582,6 +583,7 @@ def handle_cohort(args: argparse.Namespace) -> int:
     """Executes cohort definition subcommands."""
     from omop_etl.run_manifest import RunManifest
 
+    check_ident(args.out, "--out")
     _verify_first(args)
     # the database is written by this command, so it is not hashed; its source row counts are recorded instead
     manifest = RunManifest("cohort define", seeds={"random_state": args.seed},
@@ -626,6 +628,7 @@ def handle_cohort(args: argparse.Namespace) -> int:
 
 def handle_table1(args: argparse.Namespace) -> int:
     """Executes Table 1 export subcommands."""
+    check_ident(args.cohort, "--cohort")
     con = duckdb.connect(args.db, read_only=True)
     try:
         t1_df = generate_table1(con, cohort_table=args.cohort)
@@ -646,8 +649,10 @@ def handle_export(args: argparse.Namespace) -> int:
     try:
         dest_dir = Path(args.out)
         dest_dir.mkdir(parents=True, exist_ok=True)
-        part_clause = f", PARTITION_BY ({args.partition_by})" if args.partition_by else ""
-        sql = f"COPY {args.table} TO {sql_path_literal(dest_dir)} (FORMAT PARQUET{part_clause});"
+        table = check_ident(args.table, "--table")
+        parts = [check_ident(c.strip(), "--partition-by column", 1) for c in args.partition_by.split(",")] if args.partition_by else []
+        part_clause = f", PARTITION_BY ({', '.join(parts)})" if parts else ""
+        sql = f"COPY {table} TO {sql_path_literal(dest_dir)} (FORMAT PARQUET{part_clause});"
         con.execute(sql)
         print(f"Table '{args.table}' exported to {args.out}")
         return 0

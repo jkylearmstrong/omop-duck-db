@@ -33,6 +33,10 @@
 #'   continue from the current maximum, care sites / locations are left alone, and `observation_period` and the eras are rebuilt.
 #'   Encounters are selected by admit date. Mirror of Python `etl_pcornet(mode = "append")`.
 #' @param since With `mode = "append"`: ISO date; only events on/after it are loaded.
+#' @param overwrite Logical, default `FALSE`. A full run stops with an error when the database already holds ETL output
+#'   (rows in any table it fills), naming those tables. `TRUE` empties them (clinical events, eras, observation periods,
+#'   person, location, provider, care_site, device_exposure, payer_plan_period, cost, cdm_source; never the vocabulary) and
+#'   loads afresh. Ignored with `mode = "append"`.
 #' @param key_check `"warn"` (default), `"raise"` or `"ignore"`: at the end of the build, compare distinct source ids
 #'   with distinct surrogate keys via [check_etl_keys()] and report any encounters/patients that would be merged.
 #' @param key_check_callback Optional function called with the list returned by [check_etl_keys()].
@@ -70,7 +74,8 @@ etl_pcornet <- function(
     enrollment_type_concept_id = 0L,
     data_cutoff = "auto",
     mode = c("full", "append"),
-    since = NULL
+    since = NULL,
+    overwrite = FALSE
 ) {
   key_check <- match.arg(key_check)
   mode <- match.arg(mode)
@@ -90,6 +95,7 @@ etl_pcornet <- function(
   if (isTRUE(disambiguate_patids) && is.null(site_id)) {
     stop("disambiguate_patids requires site_id to be specified.")
   }
+  if (!is.null(site_id)) .site_suffix_sql(site_id)  # refuses a site_id that is not a whole number before anything is written
 
   con <- DBI::dbConnect(duckdb::duckdb(), dbdir = db_path)
   on.exit({
@@ -120,9 +126,16 @@ etl_pcornet <- function(
   if (append) {
     .append_state$active <- TRUE
     .append_state$since <- since
-    if (isTRUE(disambiguate_patids)) .append_state$patid_suffix <- paste0("-", site_id)
+    if (isTRUE(disambiguate_patids)) .append_state$patid_suffix <- .site_suffix_sql(site_id)
     cat(sprintf("Append mode: new patients/providers/encounters and events dated >= %s.\n", since))
   } else {
+    loaded <- .etl_output_tables(con)
+    if (length(loaded) && !isTRUE(overwrite)) {
+      stop(sprintf(paste0("%s already holds ETL output (rows in: %s). A full run would replace it: pass overwrite = TRUE ",
+                          "(CLI: --overwrite) to empty these tables and load again, or use mode = \"append\" to add new rows."),
+                   db_path, paste(loaded, collapse = ", ")), call. = FALSE)
+    }
+    if (length(loaded)) cat(sprintf("overwrite = TRUE: emptying %d table(s) before loading: %s\n", length(loaded), paste(loaded, collapse = ", ")))
     .reset_clinical_tables(con)
     load_care_site(con, source_dir, site_id = site_id, site_anon = site_anon, site_name = site_name)
   }
@@ -191,6 +204,34 @@ etl_pcornet <- function(
   invisible(out_res)
 }
 
+# Tables a full-mode ETL fills (mirror of Python _FULL_RELOAD_TABLES): device_exposure gets drug records routed to the
+# Device domain, payer_plan_period and cost the encounter fields.
+.full_reload_tables <- c("drug_era", "condition_era", "observation_period", "death", "drug_exposure", "device_exposure",
+                         "observation", "measurement", "procedure_occurrence", "condition_occurrence", "payer_plan_period",
+                         "cost", "visit_occurrence", "person_address_history", "person", "location", "provider",
+                         "care_site", "cdm_source")
+
+# The tables a full-mode ETL fills that already hold rows (empty for a fresh database).
+.etl_output_tables <- function(con) {
+  have <- tolower(DBI::dbListTables(con))
+  t <- intersect(.full_reload_tables, have)
+  t[vapply(t, function(x) nrow(DBI::dbGetQuery(con, paste("SELECT 1 FROM", x, "LIMIT 1"))) > 0, logical(1))]
+}
+
+# The '-<site_id>' text appended to PATID when disambiguate_patids is on. site_id is the numeric site identifier
+# (care_site_id of the root record), so anything that is not a whole number is refused before it reaches SQL text.
+.site_suffix_sql <- function(site_id) {
+  txt <- if (length(site_id) == 1L && !is.logical(site_id) && !is.na(site_id)) trimws(format(site_id, scientific = FALSE)) else ""
+  if (!grepl("^-?[0-9]{1,18}$", txt)) {
+    stop(sprintf("site_id must be a whole number (the site's numeric identifier), got %s.", deparse(site_id)), call. = FALSE)
+  }
+  paste0("-", txt)
+}
+
+.patid_with_site <- function(site_id, disambiguate_patids) {
+  if (isTRUE(disambiguate_patids) && !is.null(site_id)) sprintf("src.PATID || '%s'", .site_suffix_sql(site_id)) else "src.PATID"
+}
+
 # Delete clinical rows whose person_id has no person row (patients missing from DEMOGRAPHIC, or no PATID) and
 # return the count per table (0.50.0). Mirror of Python drop_orphan_person_rows(): every base table of the current
 # schema with a person_id column except person itself.
@@ -217,9 +258,7 @@ etl_pcornet <- function(
 
 # Empty the tables a full-mode ETL populates so a re-run replaces rather than doubles them (C-02).
 .reset_clinical_tables <- function(con) {
-  tables <- c("drug_era", "condition_era", "observation_period", "death", "drug_exposure", "observation", "measurement",
-              "procedure_occurrence", "condition_occurrence", "visit_occurrence", "person_address_history", "person",
-              "location", "provider", "care_site", "cdm_source")
+  tables <- .full_reload_tables
   have <- tolower(DBI::dbListTables(con))
   DBI::dbWithTransaction(con, {
     for (t in intersect(tables, have)) DBI::dbExecute(con, paste("DELETE FROM", t))
@@ -318,7 +357,7 @@ load_care_site <- function(con, source_dir, site_id = NULL, site_anon = NULL, si
           src.FACILITY_TYPE AS place_of_service_source_value
       FROM _temp_facility src
       WHERE src.FACILITYID IS NOT NULL
-      QUALIFY ROW_NUMBER() OVER (PARTITION BY src.FACILITYID) = 1;
+      QUALIFY ROW_NUMBER() OVER (PARTITION BY src.FACILITYID ORDER BY CAST(src AS VARCHAR)) = 1;
     ")
     DBI::dbExecute(con, "DROP VIEW IF EXISTS _temp_facility;")
     loaded_facility <- TRUE
@@ -410,7 +449,7 @@ load_care_site <- function(con, source_dir, site_id = NULL, site_anon = NULL, si
     ) stcm
       ON stcm.source_code = src.PROVIDER_SPECIALTY_PRIMARY
     WHERE src.PROVIDERID IS NOT NULL
-    QUALIFY ROW_NUMBER() OVER (PARTITION BY src.PROVIDERID) = 1;
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY src.PROVIDERID ORDER BY CAST(src AS VARCHAR)) = 1;
   ", .today_iso()))
   DBI::dbExecute(con, "DROP VIEW IF EXISTS _temp_provider;")
 }
@@ -457,8 +496,8 @@ load_care_site <- function(con, source_dir, site_id = NULL, site_anon = NULL, si
     if (is.null(site_id)) {
       stop("disambiguate_patids requires site_id to be specified.")
     }
-    person_id_expr <- sprintf("pcornet_id(src.PATID || '-%s')", site_id)
-    person_src_expr <- sprintf("src.PATID || '-%s'", site_id)
+    person_src_expr <- .patid_with_site(site_id, TRUE)
+    person_id_expr <- sprintf("pcornet_id(%s)", person_src_expr)
   } else {
     person_id_expr <- "ROW_NUMBER() OVER (ORDER BY src.PATID) + (SELECT COALESCE(MAX(person_id), 0) FROM person)"
     person_src_expr <- "src.PATID"
@@ -560,7 +599,7 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
       "ADDRESS_PERIOD_START", "ADDRESS_PERIOD_END")
   )
 
-  patid_expr <- if (isTRUE(disambiguate_patids) && !is.null(site_id)) sprintf("src.PATID || '-%s'", site_id) else "src.PATID"
+  patid_expr <- .patid_with_site(site_id, disambiguate_patids)
 
   run_insert(con, "LOCATION (from LDS_ADDRESS_HISTORY)", "
     INSERT INTO location (
@@ -651,7 +690,7 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
 
 .audit_source_dates <- function(con, source_name, cdm_table, view_name, id_col, primary_expr,
                                 fallbacks = list(), join_visit = FALSE, vo_sdt = "CAST(NULL AS DATE)") {
-  dedup <- sprintf("(SELECT * FROM %s WHERE %s IS NOT NULL QUALIFY ROW_NUMBER() OVER (PARTITION BY %s) = 1) src",
+  dedup <- sprintf("(SELECT d.* FROM %s d WHERE %s IS NOT NULL QUALIFY ROW_NUMBER() OVER (PARTITION BY %s ORDER BY CAST(d AS VARCHAR)) = 1) src",
                    view_name, id_col, id_col)
   rel <- if (isTRUE(join_visit) && !identical(vo_sdt, "CAST(NULL AS DATE)")) {
     sprintf("%s LEFT JOIN (SELECT visit_source_value, MIN(visit_start_date) AS visit_start_date FROM visit_occurrence GROUP BY 1) vo ON vo.visit_source_value = src.ENCOUNTERID", dedup)
@@ -711,7 +750,7 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
     c("ENCOUNTERID", "PATID", "ENC_TYPE", "ADMIT_DATE", "ADMIT_TIME",
       "DISCHARGE_DATE", "DISCHARGE_TIME", "PROVIDERID", "FACILITYID", "DISCHARGE_STATUS")
   )
-  patid_expr <- if (isTRUE(disambiguate_patids) && !is.null(site_id)) sprintf("src.PATID || '-%s'", site_id) else "src.PATID"
+  patid_expr <- .patid_with_site(site_id, disambiguate_patids)
   care_site_id_expr <- if (!is.null(site_id)) as.character(as.integer(site_id)) else "NULL"
 
   run_insert(con, "VISIT_OCCURRENCE (from ENCOUNTER)", sprintf("
@@ -765,7 +804,7 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
       ON cs.care_site_source_value = src.FACILITYID
     WHERE src.ENCOUNTERID IS NOT NULL
       AND parse_omop_date(src.ADMIT_DATE) IS NOT NULL
-    QUALIFY ROW_NUMBER() OVER (PARTITION BY src.ENCOUNTERID) = 1;
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY src.ENCOUNTERID ORDER BY CAST(src AS VARCHAR)) = 1;
   ", patid_expr, .TYPE_CONCEPT_EHR_ENCOUNTER, care_site_id_expr, patid_expr))
   audit <- .audit_source_dates(con, "ENCOUNTER", "visit_occurrence", "_temp_encounter", "ENCOUNTERID", "parse_omop_date(src.ADMIT_DATE)")
   DBI::dbExecute(con, "DROP VIEW IF EXISTS _temp_encounter;")
@@ -801,7 +840,7 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
     con, "_temp_diagnosis", path,
     c("DIAGNOSISID", "PATID", "DX_TYPE", "DX", "DX_DATE", "ADMIT_DATE", "PDX", "PROVIDERID", "ENCOUNTERID")
   )
-  patid_expr <- if (isTRUE(disambiguate_patids) && !is.null(site_id)) sprintf("src.PATID || '-%s'", site_id) else "src.PATID"
+  patid_expr <- .patid_with_site(site_id, disambiguate_patids)
   vo_sdt <- if ("visit_start_date" %in% tolower(DBI::dbGetQuery(con, "DESCRIBE visit_occurrence")$column_name)) "vo.visit_start_date" else "CAST(NULL AS DATE)"
 
   DBI::dbExecute(con, "CREATE OR REPLACE TEMP TABLE _dx_codes AS
@@ -877,7 +916,7 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
      AND stcm.source_code = src.DX
     WHERE src.DIAGNOSISID IS NOT NULL
       AND COALESCE(parse_omop_date(COALESCE(src.DX_DATE, src.ADMIT_DATE)), __VOSDT__) IS NOT NULL
-    QUALIFY ROW_NUMBER() OVER (PARTITION BY src.DIAGNOSISID) = 1;
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY src.DIAGNOSISID ORDER BY CAST(src AS VARCHAR)) = 1;
   ", patid_expr, .TYPE_CONCEPT_PRIMARY_DX, patid_expr, .today_iso()) -> dx_sql
   run_insert(con, "CONDITION_OCCURRENCE (from DIAGNOSIS)", gsub("__VOSDT__", vo_sdt, dx_sql, fixed = TRUE))
   audit <- .audit_source_dates(
@@ -901,7 +940,7 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
     con, "_temp_procedures", path,
     c("PROCEDURESID", "PATID", "PX_TYPE", "PX", "PX_DATE", "ADMIT_DATE", "PROVIDERID", "ENCOUNTERID")
   )
-  patid_expr <- if (isTRUE(disambiguate_patids) && !is.null(site_id)) sprintf("src.PATID || '-%s'", site_id) else "src.PATID"
+  patid_expr <- .patid_with_site(site_id, disambiguate_patids)
   vo_sdt <- if ("visit_start_date" %in% tolower(DBI::dbGetQuery(con, "DESCRIBE visit_occurrence")$column_name)) "vo.visit_start_date" else "CAST(NULL AS DATE)"
 
   px_sql <- sprintf("
@@ -966,7 +1005,7 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
      AND stcm.source_code = src.PX
     WHERE src.PROCEDURESID IS NOT NULL
       AND COALESCE(parse_omop_date(COALESCE(src.PX_DATE, src.ADMIT_DATE)), __VOSDT__) IS NOT NULL
-    QUALIFY ROW_NUMBER() OVER (PARTITION BY src.PROCEDURESID) = 1;
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY src.PROCEDURESID ORDER BY CAST(src AS VARCHAR)) = 1;
   ", patid_expr, .TYPE_CONCEPT_EHR_PROCEDURE, patid_expr, .today_iso())
   run_insert(con, "PROCEDURE_OCCURRENCE (from PROCEDURES)", gsub("__VOSDT__", vo_sdt, px_sql, fixed = TRUE))
   audit <- .audit_source_dates(
@@ -991,7 +1030,7 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
       "RESULT_NUM", "RESULT_UNIT", "PROVIDERID", "ENCOUNTERID", "RAW_LAB_NAME", "RAW_LAB_CODE",
       "SPECIMEN_DATE", "SPECIMEN_TIME", "LAB_ORDER_DATE", "RAW_RESULT")
   )
-  patid_expr <- if (isTRUE(disambiguate_patids) && !is.null(site_id)) sprintf("src.PATID || '-%s'", site_id) else "src.PATID"
+  patid_expr <- .patid_with_site(site_id, disambiguate_patids)
 
   run_insert(con, "MEASUREMENT (from LAB_RESULT_CM)", sprintf("
     INSERT INTO measurement
@@ -1061,7 +1100,7 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
     WHERE src.LAB_RESULT_CM_ID IS NOT NULL
       AND COALESCE(parse_omop_date(src.RESULT_DATE), parse_omop_date(src.SPECIMEN_DATE),
                    parse_omop_date(src.LAB_ORDER_DATE)) IS NOT NULL
-    QUALIFY ROW_NUMBER() OVER (PARTITION BY src.LAB_RESULT_CM_ID) = 1;
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY src.LAB_RESULT_CM_ID ORDER BY CAST(src AS VARCHAR)) = 1;
   ", patid_expr, .TYPE_CONCEPT_EHR_MEASUREMENT, patid_expr, .today_iso()))
   audit <- .audit_source_dates(
     con, "LAB_RESULT_CM", "measurement", "_temp_lab_result", "LAB_RESULT_CM_ID",
@@ -1103,7 +1142,7 @@ load_vital <- function(con, source_dir, site_id = NULL, disambiguate_patids = FA
     c("VITALID", "PATID", "ENCOUNTERID", "MEASURE_DATE", "MEASURE_TIME",
       "VITAL_SOURCE", "HT", "WT", "ORIGINAL_BMI", "BMI", "SYSTOLIC", "DIASTOLIC", "SMOKING", "TOBACCO")
   )
-  patid_expr <- if (isTRUE(disambiguate_patids) && !is.null(site_id)) sprintf("src.PATID || '-%s'", site_id) else "src.PATID"
+  patid_expr <- .patid_with_site(site_id, disambiguate_patids)
 
   # Staged, single-analyte inserts (FR-C5) avoid DuckDB memory access violations
   # analyte -> LOINC, fallback standard concept, UCUM unit, unit concept (same table as Python VITAL_ANALYTES)
@@ -1197,7 +1236,7 @@ load_vital <- function(con, source_dir, site_id = NULL, disambiguate_patids = FA
         ON stcm.source_code = '%s'
       WHERE %s
         AND parse_omop_date(src.MEASURE_DATE) IS NOT NULL
-      QUALIFY ROW_NUMBER() OVER (PARTITION BY src.VITALID, '%s') = 1;
+      QUALIFY ROW_NUMBER() OVER (PARTITION BY src.VITALID, '%s' ORDER BY CAST(src AS VARCHAR)) = 1;
     ", patid_expr, m[[2]], .TYPE_CONCEPT_EHR_MEASUREMENT, a$val, m[[4]], m[[1]], m[[3]], m[[4]], a$val,
        patid_expr, m[[1]], today, m[[1]], cond, a$tag))
     after <- DBI::dbGetQuery(con, "SELECT COUNT(*) AS n FROM measurement")$n
@@ -1238,7 +1277,7 @@ load_vital <- function(con, source_dir, site_id = NULL, disambiguate_patids = FA
       ON vo.visit_source_value = src.ENCOUNTERID
     WHERE src.VITALID IS NOT NULL
       AND parse_omop_date(src.MEASURE_DATE) IS NOT NULL
-    QUALIFY ROW_NUMBER() OVER (PARTITION BY src.VITALID) = 1;
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY src.VITALID ORDER BY CAST(src AS VARCHAR)) = 1;
   "))
   v_audit <- .audit_source_dates(con, "VITAL", "measurement", "_temp_vital", "VITALID", "parse_omop_date(src.MEASURE_DATE)")
   summary$dropped_undated <- v_audit$dropped_undated
@@ -1248,7 +1287,7 @@ load_vital <- function(con, source_dir, site_id = NULL, disambiguate_patids = FA
 }
 
 .load_drug_exposure <- function(con, source_dir, site_id = NULL, disambiguate_patids = FALSE) {
-  patid_expr <- if (isTRUE(disambiguate_patids) && !is.null(site_id)) sprintf("src.PATID || '-%s'", site_id) else "src.PATID"
+  patid_expr <- .patid_with_site(site_id, disambiguate_patids)
   tables_lower <- tolower(DBI::dbGetQuery(con, "SELECT table_name FROM duckdb_tables()")$table_name)
   vo_sdt <- if ("visit_occurrence" %in% tables_lower && "visit_start_date" %in% tolower(DBI::dbGetQuery(con, "DESCRIBE visit_occurrence")$column_name)) "vo.visit_start_date" else "CAST(NULL AS DATE)"
   loaded_any <- FALSE
@@ -1322,7 +1361,7 @@ load_vital <- function(con, source_dir, site_id = NULL, disambiguate_patids = FA
         ON stcm.source_code = src.RXNORM_CUI
       WHERE src.PRESCRIBINGID IS NOT NULL
         AND COALESCE(parse_omop_date(src.RX_START_DATE), parse_omop_date(src.RX_ORDER_DATE), __VOSDT__) IS NOT NULL
-      QUALIFY ROW_NUMBER() OVER (PARTITION BY src.PRESCRIBINGID) = 1;
+      QUALIFY ROW_NUMBER() OVER (PARTITION BY src.PRESCRIBINGID ORDER BY CAST(src AS VARCHAR)) = 1;
     ", patid_expr, .TYPE_CONCEPT_EHR_DRUG, patid_expr, .today_iso())
     run_insert(con, "DRUG_EXPOSURE (from PRESCRIBING)", gsub("__VOSDT__", vo_sdt, rx_sql, fixed = TRUE))
     audits[[length(audits) + 1L]] <- .audit_source_dates(
@@ -1415,7 +1454,7 @@ load_vital <- function(con, source_dir, site_id = NULL, disambiguate_patids = FA
            END
       WHERE src.MEDADMINID IS NOT NULL
         AND COALESCE(parse_omop_date(src.MEDADMIN_START_DATE), __VOSDT__) IS NOT NULL
-      QUALIFY ROW_NUMBER() OVER (PARTITION BY src.MEDADMINID) = 1;
+      QUALIFY ROW_NUMBER() OVER (PARTITION BY src.MEDADMINID ORDER BY CAST(src AS VARCHAR)) = 1;
     ", patid_expr, .TYPE_CONCEPT_MED_ADMIN, patid_expr, .today_iso())
     run_insert(con, "DRUG_EXPOSURE (from MED_ADMIN)", gsub("__VOSDT__", vo_sdt, ma_sql, fixed = TRUE))
     audits[[length(audits) + 1L]] <- .audit_source_dates(
@@ -1501,7 +1540,7 @@ load_vital <- function(con, source_dir, site_id = NULL, disambiguate_patids = FA
            END
       WHERE src.DISPENSINGID IS NOT NULL
         AND parse_omop_date(src.DISPENSING_DATE) IS NOT NULL
-      QUALIFY ROW_NUMBER() OVER (PARTITION BY src.DISPENSINGID) = 1;
+      QUALIFY ROW_NUMBER() OVER (PARTITION BY src.DISPENSINGID ORDER BY CAST(src AS VARCHAR)) = 1;
     ", patid_expr, .TYPE_CONCEPT_DISPENSING, patid_expr, .today_iso()))
     audits[[length(audits) + 1L]] <- .audit_source_dates(
       con, "DISPENSING", "drug_exposure", "_temp_dispensing", "DISPENSINGID",
@@ -1680,7 +1719,7 @@ load_drug_exposure <- function(con, source_dir, site_id = NULL, disambiguate_pat
     con, "_temp_death", path,
     c("PATID", "DEATH_DATE", "DEATH_DATE_IMPUTE", "DEATH_SOURCE", "DEATH_MATCH_CONFIDENCE")
   )
-  patid_expr <- if (isTRUE(disambiguate_patids) && !is.null(site_id)) sprintf("src.PATID || '-%s'", site_id) else "src.PATID"
+  patid_expr <- .patid_with_site(site_id, disambiguate_patids)
 
   run_insert(con, "DEATH", sprintf("
     INSERT INTO death (
@@ -1901,7 +1940,7 @@ load_enrollment_spans <- function(con, source_dir, site_id = NULL, disambiguate_
   hi <- if (is.null(max_date)) .today_sql() else sprintf("DATE '%s'", as_iso(max_date, "max_date"))
   open_hi <- if (is.null(open_end)) hi else sprintf("DATE '%s'", as_iso(open_end, "open_end"))
   prepare_source_view(con, "_temp_enrollment", path, c("PATID", "ENR_START_DATE", "ENR_END_DATE"))
-  patid_expr <- if (isTRUE(disambiguate_patids) && !is.null(site_id)) sprintf("src.PATID || '-%s'", site_id) else "src.PATID"
+  patid_expr <- .patid_with_site(site_id, disambiguate_patids)
   DBI::dbExecute(con, "DROP TABLE IF EXISTS _enrollment_spans;")
   DBI::dbExecute(con, sprintf("
     CREATE TEMPORARY TABLE _enrollment_spans AS

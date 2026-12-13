@@ -462,6 +462,7 @@ vocabulary_preflight
 weight_diagnostics
 with_cell_suppression
 with_differential_privacy
+with_laplace_noise
 write_consort_csv
 write_custom_covariates
 write_custom_features

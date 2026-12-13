@@ -2,7 +2,7 @@
 % Please edit documentation in R/federation.R
 \name{with_differential_privacy}
 \alias{with_differential_privacy}
-\title{Create Privacy-Preserving View with Differential Privacy Laplace Noise}
+\title{Deprecated: Laplace Noise Under an Old Name}
 \usage{
 with_differential_privacy(
   con,
@@ -18,17 +18,21 @@ with_differential_privacy(
 
 \item{view_name}{Source view or table name.}
 
-\item{output_view}{Target view name (default: \code{"dp_" || view_name}).}
+\item{output_view}{Target table name (default: \code{"dp_" || view_name}).}
 
-\item{epsilon}{Differential privacy budget parameter (default 1.0).}
+\item{epsilon}{Privacy-loss parameter of each cell's draw (default 1.0).}
 
-\item{delta}{Privacy failure bound (default 1e-5).}
+\item{delta}{Ignored (never used).}
 
-\item{count_columns}{Optional character vector of count columns to privatize.}
+\item{count_columns}{Optional character vector of count columns.}
 }
 \value{
-Name of created privacy view.
+Name of the table written.
 }
 \description{
-Create Privacy-Preserving View with Differential Privacy Laplace Noise
+Deprecated name of \code{\link[=with_laplace_noise]{with_laplace_noise()}}; it never gave an (epsilon, delta) differential-privacy guarantee. Kept so
+existing scripts run: it warns, ignores \code{delta}, picks count columns by name when \code{count_columns} is \code{NULL}
+(\code{count}, \code{n_patients}, \code{n_subjects}, \verb{_n}, \code{subjects}), and writes the table \code{output_view} (default
+\code{"dp_" || view_name}) with the noise drawn once. Before 0.50 it built a view whose noise was redrawn on every read
+from two independent uniforms (not a Laplace draw).
 }

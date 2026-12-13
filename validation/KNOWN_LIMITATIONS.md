@@ -54,6 +54,8 @@ removes a limitation.
 ## Privacy (OMCP)
 
 - Small-cell suppression is not differential privacy.
+- `with_laplace_noise()` (formerly `with_differential_privacy()`) is the Laplace mechanism only. It keeps no privacy budget
+  and does not bound each person's contribution; the caller must do both before calling a release differentially private.
 - It does not stop differencing (two allowed queries subtracted) or probing with `HAVING COUNT(*) = k`.
 - A mean of a 0/1 indicator (`AVG(CASE WHEN ... THEN 1 ELSE 0 END)`) is not recognised as a share and is returned as it is.
 - A share is allowed only in the outermost `SELECT`; queries that compute one in a CTE or subquery are refused rather than checked.
@@ -66,4 +68,4 @@ removes a limitation.
 - Coverage floors: overall Python 88% and R 82%, and per-module floors for 9 critical Python modules; R has no per-file floors.
 - Mutation testing is run by hand, not in CI; its surviving mutants are listed in `validation/results/mutation_testing.md`, and
   survival (71%) and propensity (64%) still have open gaps beyond the equivalent mutants.
-- CI runs on Linux; Windows and macOS are checked by hand only.
+- CI runs R and Python suites on Linux and Windows; macOS is checked by hand only.

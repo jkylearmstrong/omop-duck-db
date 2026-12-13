@@ -31,7 +31,8 @@ see \code{\link[=build_schema]{build_schema()}}).}
 }
 \value{
 \code{TRUE} if every matched table loaded successfully, \code{FALSE} if any
-table failed and was rolled back.
+table failed and was rolled back; then a warning names the failed tables, so a caller that ignores the
+return value still hears about a partial vocabulary.
 }
 \description{
 Each table is truncated and reloaded inside its own transaction, with a

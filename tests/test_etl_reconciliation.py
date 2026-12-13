@@ -27,10 +27,11 @@ FAKE-DX091,FAKE-P002,,I13,10,,,S,
 """
 
 
-def _build(src: Path, db: Path) -> list[dict]:
+def _build(src: Path, db: Path, *, overwrite: bool = False) -> list[dict]:
     audit: list[dict] = []
     with contextlib.redirect_stdout(io.StringIO()):
-        etl_pcornet(str(src), db_path=str(db), build_schema_flag=True, date_audit_callback=audit.extend, data_cutoff="2025-01-01")
+        etl_pcornet(str(src), db_path=str(db), build_schema_flag=True, date_audit_callback=audit.extend, data_cutoff="2025-01-01",
+                    overwrite=overwrite)
     return audit
 
 
@@ -85,7 +86,7 @@ def test_two_builds_from_the_same_source_hold_the_same_rows(adversarial, tmp_pat
     db2 = tmp_path / "b.duckdb"
     _build(src, db2)
     # rebuilding into the first file again must not add or change rows either
-    _build(src, db)
+    _build(src, db, overwrite=True)
     excl = {"cdm_source": ["cdm_release_date"]}
     with duckdb.connect(str(db), read_only=True) as a, duckdb.connect(str(db2), read_only=True) as b:
         cmp = compare_table_hashes(table_hashes(a, TABLES, exclude_columns=excl), table_hashes(b, TABLES, exclude_columns=excl))

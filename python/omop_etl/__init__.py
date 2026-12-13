@@ -166,13 +166,6 @@ from omop_etl.quality import (
     plausibility_report,
     suggest_source_mappings,
 )
-from omop_etl.rollups import (
-    ConceptPattern,
-    HierarchicalRollup,
-    RollupEngine,
-    audit_concept_drift,
-    materialize_crosswalk,
-)
 from omop_etl.reconciliation import (
     cohort_from_index_stays,
     compare_feature_tables,
@@ -240,6 +233,7 @@ from omop_etl.federation import (
     federated_meta_analysis,
     with_cell_suppression,
     with_differential_privacy,
+    with_laplace_noise,
     PrivacyAuditResult,
     audit_cell_suppression,
     consortium_privacy_audit,
@@ -475,6 +469,7 @@ __all__ = [
     "FederatedConsortium",
     "with_cell_suppression",
     "with_differential_privacy",
+    "with_laplace_noise",
     "PrivacyAuditResult",
     "audit_cell_suppression",
     "consortium_privacy_audit",

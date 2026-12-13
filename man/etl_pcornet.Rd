@@ -26,7 +26,8 @@ etl_pcornet(
   enrollment_type_concept_id = 0L,
   data_cutoff = "auto",
   mode = c("full", "append"),
-  since = NULL
+  since = NULL,
+  overwrite = FALSE
 )
 }
 \arguments{
@@ -92,6 +93,11 @@ continue from the current maximum, care sites / locations are left alone, and \c
 Encounters are selected by admit date. Mirror of Python \code{etl_pcornet(mode = "append")}.}
 
 \item{since}{With \code{mode = "append"}: ISO date; only events on/after it are loaded.}
+
+\item{overwrite}{Logical, default \code{FALSE}. A full run stops with an error when the database already holds ETL output
+(rows in any table it fills), naming those tables. \code{TRUE} empties them (clinical events, eras, observation periods,
+person, location, provider, care_site, device_exposure, payer_plan_period, cost, cdm_source; never the vocabulary) and
+loads afresh. Ignored with \code{mode = "append"}.}
 }
 \value{
 Invisibly, \code{db_path}, with attributes \code{date_audit} and \code{orphans_dropped} (rows dropped per table because

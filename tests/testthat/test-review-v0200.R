@@ -35,7 +35,7 @@ test_that("a full-mode etl_pcornet re-run does not double the tables", {
   writeLines("PATID,SEX,BIRTH_DATE,RACE,HISPANIC,PROVIDERID\nP1,M,1990-01-01,05,N,PR1\n", file.path(src, "demographic.csv"))
   build_schema(db_path = db)
   etl_pcornet(source_dir = src, db_path = db, key_check = "ignore")
-  etl_pcornet(source_dir = src, db_path = db, key_check = "ignore")
+  etl_pcornet(source_dir = src, db_path = db, key_check = "ignore", overwrite = TRUE)
   con <- DBI::dbConnect(duckdb::duckdb(), dbdir = db, read_only = TRUE)
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE), add = TRUE)
   expect_equal(DBI::dbGetQuery(con, "SELECT count(*) AS n FROM person")$n, 1)

@@ -55,8 +55,9 @@ WORKDIR /workspace/ederri
 #                        docker run --user omop ... (the user is created below)
 # The constraint file keeps pip from replacing the NGC build with a CPU wheel, and pins NumPy to the base image's version: the NGC torch is
 # built against NumPy 1.x, and an extra that pulls NumPy 2 makes torch.from_numpy fail with 'Numpy is not available' (seen on a DGX Spark).
+# PyArrow >= 26.0 dropped NumPy 1.x support and raises ImportError at runtime when NumPy < 2 is pinned, so cap pyarrow<26.0 on NumPy 1.x.
 RUN python -c "import torch; print('NGC torch', torch.__version__)" \
-    && python -c "import numpy, torch; open('/tmp/torch-constraint.txt','w').write('torch==' + torch.__version__.split('+')[0] + '\nnumpy==' + numpy.__version__ + '\n')"
+    && python -c "import numpy, torch; extra = 'pyarrow<26.0\n' if int(numpy.__version__.split('.')[0]) < 2 else ''; open('/tmp/torch-constraint.txt','w').write('torch==' + torch.__version__.split('+')[0] + '\nnumpy==' + numpy.__version__ + '\n' + extra)"
 
 COPY pyproject.toml README.md /workspace/ederri/omop-duck-db/
 COPY config /workspace/ederri/omop-duck-db/config
@@ -129,7 +130,7 @@ ENV PYTHONPATH=/workspace/ederri:/workspace/ederri/omop-learn-repo/src:/workspac
 
 # Build-time smoke test: imports only (no GPU is visible during `docker build`).
 RUN python - <<'EOF'
-import torch, duckdb, oracledb, sqlalchemy, shap, matplotlib, openpyxl, xgboost, lightgbm, catboost, deltalake, pypdf, pg0, psycopg2, grateful_py
+import torch, duckdb, pyarrow, oracledb, sqlalchemy, shap, matplotlib, openpyxl, xgboost, lightgbm, catboost, deltalake, pypdf, pg0, psycopg2, grateful_py
 import omop_etl
 from omop_etl import extract_sard_visit_tensors, extract_benchmark_features
 from omop_etl.deep_dataset import extract_multimodal_deep_dataset

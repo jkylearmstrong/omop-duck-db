@@ -80,10 +80,12 @@ cohort = define_study_cohort(con, visit_type="inpatient", min_age=18, table_name
 
 Command-line equivalents:
 `Rscript inst/scripts/etl_pcornet.R --source-dir ...` and
-`python -m omop_etl.build_omop_cdm --source-dir ...`. `etl_pcornet()`
-refuses to load into a database that already holds ETL output (it would
-duplicate every row); pass `overwrite = TRUE` to empty the CDM tables
-first.
+`python -m omop_etl.build_omop_cdm --source-dir ...`. A full
+`etl_pcornet()` run stops with an error when the database already holds
+ETL output, naming the tables that have rows. Pass `overwrite = TRUE`
+(Python `overwrite=True`, CLI `--overwrite`) to empty those CDM tables
+(including `device_exposure`, `payer_plan_period` and `cost`; never the
+vocabulary) and load again, or `mode = "append"` to add new rows only.
 
 ## Docker image
 
