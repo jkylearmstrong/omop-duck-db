@@ -37,13 +37,16 @@
 #'   with distinct surrogate keys via [check_etl_keys()] and report any encounters/patients that would be merged.
 #' @param key_check_callback Optional function called with the list returned by [check_etl_keys()].
 #' @param date_audit_callback Optional function called with the list of per-source-table date-fallback and undated-drop counts.
+#' @param orphan_callback Optional function called with a named integer vector: rows dropped per table because their
+#'   patient is missing from DEMOGRAPHIC (no `person` row). Such rows are always dropped after the clinical tables load.
 #' @param use_enrollment `"auto"` (default), `TRUE` or `FALSE`. Build `observation_period` from the PCORnet ENROLLMENT
 #'   file when the source has one ([load_enrollment_spans()]); people without an enrolment record keep the
 #'   event-span period. `TRUE` fails if no usable ENROLLMENT file exists.
 #' @param enrollment_type_concept_id `period_type_concept_id` for enrolment-derived periods (default 0).
 #' @param data_cutoff `"auto"` (default), an ISO date or `NULL` (today): caps `observation_period` ends. `"auto"` uses the
 #'   latest event dated before today, so events filled with the build date do not set period ends.
-#' @return Invisibly, `db_path`.
+#' @return Invisibly, `db_path`, with attributes `date_audit` and `orphans_dropped` (rows dropped per table because
+#'   their patient is missing from DEMOGRAPHIC).
 #' @export
 etl_pcornet <- function(
     source_dir,
@@ -62,6 +65,7 @@ etl_pcornet <- function(
     key_check = c("warn", "raise", "ignore"),
     key_check_callback = NULL,
     date_audit_callback = NULL,
+    orphan_callback = NULL,
     use_enrollment = "auto",
     enrollment_type_concept_id = 0L,
     data_cutoff = "auto",
@@ -140,6 +144,8 @@ etl_pcornet <- function(
   if (length(drug_audits) > 0L) date_report <- c(date_report, drug_audits)
   dth_rec <- .load_death(con, source_dir, site_id = site_id, disambiguate_patids = disambiguate_patids)
   if (!is.null(dth_rec)) date_report[[length(date_report) + 1L]] <- dth_rec
+  orphans <- DBI::dbWithTransaction(con, .drop_orphan_person_rows(con))
+  if (!is.null(orphan_callback)) orphan_callback(orphans)
 
   rm(list = ls(.append_state), envir = .append_state)
   # the era and observation-period builders each clear their own table, so append mode needs no up-front delete
@@ -179,9 +185,34 @@ etl_pcornet <- function(
   if (!is.null(date_audit_callback)) date_audit_callback(date_report)
   out_res <- db_path
   attr(out_res, "date_audit") <- date_report
+  attr(out_res, "orphans_dropped") <- orphans
 
   cat("PCORnet ETL complete.\n")
   invisible(out_res)
+}
+
+# Delete clinical rows whose person_id has no person row (patients missing from DEMOGRAPHIC, or no PATID) and
+# return the count per table (0.50.0). Mirror of Python drop_orphan_person_rows(): every base table of the current
+# schema with a person_id column except person itself.
+.drop_orphan_person_rows <- function(con) {
+  tables <- DBI::dbGetQuery(con, paste(
+    "SELECT c.table_name FROM duckdb_columns() c JOIN duckdb_tables() t",
+    "ON t.database_name = c.database_name AND t.schema_name = c.schema_name AND t.table_name = c.table_name",
+    "WHERE c.database_name = current_database() AND c.schema_name = current_schema()",
+    "AND lower(c.column_name) = 'person_id' AND lower(c.table_name) <> 'person' ORDER BY c.table_name"))$table_name
+  dropped <- integer(0)
+  for (t in tables) {
+    n <- as.integer(DBI::dbGetQuery(con, sprintf(
+      'SELECT COUNT(*) AS n FROM "%s" x WHERE NOT EXISTS (SELECT 1 FROM person p WHERE p.person_id = x.person_id)', t))$n)
+    if (n > 0L) {
+      DBI::dbExecute(con, sprintf(
+        'DELETE FROM "%s" WHERE NOT EXISTS (SELECT 1 FROM person p WHERE p.person_id = "%s".person_id)', t, t))
+      dropped[[t]] <- n
+    }
+  }
+  detail <- if (length(dropped)) sprintf(" (%s)", paste(names(dropped), trimws(format(dropped, big.mark = ",")), collapse = ", ")) else ""
+  cat(sprintf("Rows of patients missing from DEMOGRAPHIC dropped: %s%s\n", format(sum(dropped), big.mark = ","), detail))
+  dropped
 }
 
 # Empty the tables a full-mode ETL populates so a re-run replaces rather than doubles them (C-02).

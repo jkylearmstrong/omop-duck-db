@@ -33,8 +33,23 @@ removes a limitation.
 
 ## Cohorts and phenotypes
 
+- **Deaths after discharge leave the readmission cohort.** With the readmission defaults, a death is not follow-up evidence, so a
+  patient who dies within 30 days of discharge without a readmission or another record is dropped as not followed up (case C16
+  in `validation/fixtures/cohort_membership_cases.csv`). Readmission is then estimated among survivors; a composite outcome
+  (`readmission_or_death`) or `followup_evidence` including `death` changes this.
+- **A stay starting on the discharge day is not a readmission** (transfers and overlapping records, case C05);
+  `merge_episodes_days` is the sensitivity analysis.
+
 - No phenotype has had independent clinical review or reference-standard validation. Circe parity shows the compiler matches
   CirceR; it does not show that a definition captures the intended patients.
+
+## ETL
+
+- **Rows of patients missing from DEMOGRAPHIC are dropped** by the package PCORnet ETL (0.50.0, Kyle's decision 2026-12-13):
+  they cannot enter a cohort (no birth date, sex or observation period). The build prints the count per table and the CLI
+  writes it to the run manifest (`orphan_rows_dropped`). The site databases of the study are built by a separate builder and
+  may still hold such rows; `etl_reconciliation_report` shows them there as `orphans`.
+- Interrupted or partial loads are not tested; rerun a full build (`--build-schema`).
 
 ## Privacy (OMCP)
 
@@ -43,8 +58,12 @@ removes a limitation.
 - A mean of a 0/1 indicator (`AVG(CASE WHEN ... THEN 1 ELSE 0 END)`) is not recognised as a share and is returned as it is.
 - A share is allowed only in the outermost `SELECT`; queries that compute one in a CTE or subquery are refused rather than checked.
 - Results may be individual-level; governance is the site's job (see the disclosure vignette).
+- Free-text columns other than notes and `value_as_string` (for example `drug_exposure.sig`, `stop_reason`) are not blocked
+  (`validation/OMCP_THREAT_MODEL.md`, R5).
 
 ## Software
 
-- Coverage floors are overall only (Python 88%, R 82%); critical-module targets are goals, not enforced. There is no mutation testing.
+- Coverage floors: overall Python 88% and R 82%, and per-module floors for 9 critical Python modules; R has no per-file floors.
+- Mutation testing is run by hand, not in CI; its surviving mutants are listed in `validation/results/mutation_testing.md`, and
+  survival (71%) and propensity (64%) still have open gaps beyond the equivalent mutants.
 - CI runs on Linux; Windows and macOS are checked by hand only.

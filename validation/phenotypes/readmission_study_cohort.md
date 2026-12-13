@@ -1,0 +1,72 @@
+# Phenotype specification: 30-day readmission study cohort (diabetes)
+
+Filled from `validation/PHENOTYPE_SPECIFICATION_TEMPLATE.md`. Sections 1, 3, 4 and 6 describe the code; sections 2, 5 and 7 are for
+the clinical owner and are left open. This is not a clinical approval.
+
+## 1. Identity
+
+| Field | Value |
+| --- | --- |
+| Name and version | All-cause 30-day readmission after an adult inpatient stay, patients with diabetes; package development version after 0.49.0 |
+| Kind | Cohort entry (index stay) and outcome (readmission) |
+| Clinical owner | to be named |
+| Implementation | `define_study_cohort()` (R and Python) with `omop_etl.study_run.PROTOCOL_COHORT_PARAMS`; portable versions `inst/cohorts/target_cohort.sql` / `.circe.json` and `outcome_cohort.sql`, which differ in documented ways (section 3) |
+| Status | Draft |
+
+## 2. Clinical intent
+
+To be completed by the clinical owner.
+
+## 3. Definition (from the implementation)
+
+With `s` the admission date and `e` the discharge date of a stay:
+
+- **Index stays:** visits with `visit_concept_id` 9201 (inpatient) or 262 (emergency room and inpatient), with `e - s >= 1` day.
+- **Age:** 18 or over in completed years on the admission date (missing birth month or day count as 1).
+- **Wash-in:** an observation period that starts on or before `s - 365` and covers `s`; without observation periods, another visit
+  on or before `s - 365`.
+- **Diabetes (patient-level, on or before admission):** a condition with ICD-9-CM 249/250 or ICD-10-CM E08–E13 source codes or one
+  of 11 listed standard concepts; or a drug record whose source text names one of ten antidiabetic drugs (`diabetes_drug_rule =
+  "names"`; `"atc_a10"` uses the ATC A10 hierarchy instead); or an HbA1c result of 6.5 or more (listed concepts or LOINC codes).
+- **Excluded stays:** discharged to "Patient died" (4216643) or a death record on or before `e`; discharged to another acute-care
+  hospital (8717); discharge status "SH" (still in hospital at extraction).
+- **Excluded patients:** metformin as the only antidiabetic drug with prediabetes or polycystic ovary syndrome and no diabetes
+  diagnosis (ICD-10 rule, `exclude_metformin_only_prediabetes_pcos = TRUE`).
+- **Follow-up:** kept only with a readmission in the window or a visit, measurement, condition or drug record dated on or after
+  `e + 30`. A death is not follow-up evidence for this outcome.
+- **One stay per patient:** a seeded random draw among the patient's eligible stays (MD5-based `stable_random`, the same on every
+  engine); a previous draw can be pinned.
+- **Outcome:** another 9201 or 262 visit starting in `(e, e + 30]`: not on the discharge day, up to and including day 30.
+
+Differences of the portable SQL / Circe target cohort: index date is the discharge date, the earliest eligible stay is used, age is
+the year difference at discharge, follow-up is verified by the observation period (or a death in the window), and there is no
+length-of-stay, wash-in, diabetes, transfer or "SH" rule (see the header of `inst/cohorts/target_cohort.sql`).
+
+## 4. Data dependencies
+
+`person` (birth date), `visit_occurrence` (visit concept, dates, `discharged_to_concept_id`, `discharged_to_source_value`),
+`observation_period`, `death`, `condition_occurrence` (source values), `drug_exposure` (source text), `measurement` (HbA1c).
+A site without `discharged_to_source_value` skips the "SH" rule with a warning.
+
+## 5. Known failure modes
+
+To be completed by the clinical owner. Points the implementation raises for review (questions, not findings):
+
+- The diabetes rule uses listed concept ids and drug-name text, not vocabulary hierarchies; HbA1c values are not unit-checked.
+- Patients who die within 30 days of discharge without another record leave the cohort (KNOWN_LIMITATIONS).
+- A readmission on the discharge day (transfer, overlapping record) is not counted.
+
+## 6. Tests and evidence
+
+Register rows CO-03 (expected membership, 25 cases with these settings apart from the diabetes rules and the random draw), and the
+`define_study_cohort` golden and oracle tests (`tests/test_define_study_cohort.py`). Diabetes pathways: `tests/test_circe_definitions.py`.
+
+## 7. Validation plan and acceptance criteria
+
+To be completed by the clinical owner.
+
+## 8. Change log
+
+| Date | Version | Change | By |
+| --- | --- | --- | --- |
+| 2026-12-13 | draft | Definition sections filled from the code | Package maintainer (draft) |

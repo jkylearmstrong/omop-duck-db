@@ -34,9 +34,9 @@ This is an ongoing programme, not a one-off review.
 | --- | --- | --- | --- | --- | --- |
 | 1. Immediate correctness | OMCP share classification; survival `alpha`; competing risks with one event type absent; survival inputs and event-time edge cases; AUPRC and weighted-metric reference tests | Package maintainer | In review | Survival, metric and OMCP reference tests in the Milestone 1 PR; AUPRC ties and OMCP casts in PR 175 | 2026-12-12 |
 | 2. Statistical validation | Propensity scores, weights and overlap, matching, survival and competing-risk simulations, calibration and decision curves | Package maintainer, then independent statistician | In review | Reference tests against `survfit`, `cmprsk::crr`, `WeightIt`, `MatchIt` and `glm`; survival simulation (`validation/results/survival_simulation.md`); register rows CR-04/05, SIM-01, PS-01..03, MT-01/02, CA-01/02. No independent statistician has reviewed it | 2026-12-13 |
-| 3. Cohort and ETL validation | Cohort membership fixtures, phenotype concept sets, index dates and outcome windows, OMOP integrity and reconciliation, vocabulary mapping review | Package maintainer | Partly evidenced | Circe parity, DQD, key checks, cross-language parity (see sections 2 and 3) | — |
-| 4. Clinical validation | Phenotype specifications, independent clinical review, reference-standard validation, sensitivity and PPV, subgroup and external validation | Clinical reviewer (to be named) | Not started | — | — |
-| 5. Release governance | Enforced CI and coverage thresholds, mutation testing, validation dossier, statistical and clinical approval | Package maintainer | Partly evidenced | CI, overall coverage floors (Python 88%, R 82%), API freeze, environment pins (section 6) | 2026-12-12 |
+| 3. Cohort and ETL validation | Cohort membership fixtures, phenotype concept sets, index dates and outcome windows, OMOP integrity and reconciliation, vocabulary mapping review | Package maintainer | Partly evidenced | Circe parity, DQD, key checks, cross-language parity; membership case table (CO-03); source-to-target reconciliation and rebuild check (ET-03, ET-04); rows of patients missing from DEMOGRAPHIC dropped and counted (ET-05); mapping review template (no review recorded) | 2026-12-13 |
+| 4. Clinical validation | Phenotype specifications, independent clinical review, reference-standard validation, sensitivity and PPV, subgroup and external validation | Clinical reviewer (to be named) | Not started | Templates only (specification, review record); a draft specification of the study cohort with the clinical sections open. No clinical reviewer named, no review recorded | 2026-12-13 |
+| 5. Release governance | Enforced CI and coverage thresholds, mutation testing, validation dossier, statistical and clinical approval | Package maintainer | Partly evidenced | CI, overall coverage floors (Python 88%, R 82%), Python floors for 9 critical modules, mutation testing of survival, metrics, OMCP and propensity (`validation/results/mutation_testing.md`), API freeze, environment pins (section 6). No validation dossier or approvals | 2026-12-13 |
 
 Status values: Not started, Partly evidenced, In review, Evidence complete (awaiting sign-off), Signed off.
 
@@ -110,11 +110,11 @@ misspecification, and bootstrap coverage.
 | Requirement | Repository evidence |
 | --- | --- |
 | Cohort definitions run the same as the OHDSI reference | Native Circe compiler vs CirceR: 896 accepted definitions give the same people and dates on samples of real CDMs (`scripts/ohdsi_parity_circe_on_cdm.R`, `scripts/ohdsi_parity_circe_synthetic.R`) |
-| Inclusion/exclusion, index date, washout, observation period | Study decisions tested (`tests/test_study_decisions.py`); no expected-membership fixtures per cohort yet |
+| Inclusion/exclusion, index date, washout, observation period | Study decisions tested (`tests/test_study_decisions.py`); `define_study_cohort` golden and oracle tests (`tests/test_define_study_cohort.py`); a reviewer-readable case table, one person per rule edge, with its test in R and Python (CO-03, `validation/fixtures/cohort_membership_cases.csv`). The Circe and SQL target cohort has its own fixture (`tests/test_target_cohort_circe.py`) |
 | Features from vocabulary hierarchies, not hand lists | Project rule; Charlson from `concept_ancestor` checked against FeatureExtraction (`scripts/ohdsi_parity_charlson.R`) |
-| Versioned phenotype specifications and concept sets | Concept sets in `inst/`; no clinical specification documents yet |
+| Versioned phenotype specifications and concept sets | Concept sets in `inst/`; [`PHENOTYPE_SPECIFICATION_TEMPLATE.md`](PHENOTYPE_SPECIFICATION_TEMPLATE.md); a draft for the study cohort and outcome with the definition filled from the code and the clinical sections open (`phenotypes/readmission_study_cohort.md`) |
 | Outcome ascertainment (readmission, death, transfers) | Documented in the study vignettes; no reviewer-approved classification rules |
-| Clinical review of phenotypes | None |
+| Clinical review of phenotypes | None. Record template: [`CLINICAL_REVIEW_RECORD_TEMPLATE.md`](CLINICAL_REVIEW_RECORD_TEMPLATE.md) |
 
 ## 3. OMOP CDM and ETL integrity
 
@@ -124,20 +124,20 @@ misspecification, and bootstrap coverage.
 | Keys and referential integrity | Key checks (`tests/test_schema_keys_numeric.py`, `test_v064b_integrity.py`) |
 | Data quality | DQD official workflow (`dqd-official.yml`) and concept-level checks (`tests/test_dqd_concept_level.py`) |
 | R and Python give the same results | `tests/cross_language`, `cross-language.yml`, `test_etl_parity.py`, `test_backend_parity.py` |
-| Source-to-target counts, idempotence, interrupted loads | Partly (reconciliation module); no reconciliation report yet |
-| Vocabulary mapping review, custom mappings justified | None |
+| Source-to-target counts, idempotence, interrupted loads | `omop_etl.etl_reconciliation` and `scripts/validation/etl_reconciliation.py` explain every target count by documented drops (ET-03); a rebuild gives the same rows (ET-04); rows of patients missing from DEMOGRAPHIC are dropped and counted (ET-05). Interrupted loads not tested |
+| Vocabulary mapping review, custom mappings justified | Template only: [`VOCABULARY_MAPPING_REVIEW_TEMPLATE.md`](VOCABULARY_MAPPING_REVIEW_TEMPLATE.md). No review recorded |
 | Mechanical parity kept apart from clinical mapping accuracy | Parity tests are mechanical only; no clinical mapping review |
 
 ## 4. Privacy and federated analysis
 
 | Requirement | Repository evidence |
 | --- | --- |
-| OMCP threat model | Module notes in `omcp_server.py` and the disclosure vignette; no separate threat-model document yet |
+| OMCP threat model | [`OMCP_THREAT_MODEL.md`](OMCP_THREAT_MODEL.md): assets, actors, controls with their tests, residual risks. No independent security review |
 | Minimum-cell policy | OMCP 5 for exploration; exported tables 11 |
 | Direct and aliased counts, casts, text, arithmetic, CTEs, subqueries | `tests/test_omcp_cast_suppression.py` (PR 175) |
 | Scalar subqueries and other aggregates as denominators; shares | `tests/test_omcp_rate_classification.py` (Milestone 1 PR) |
 | HAVING probes, differencing across queries | Not prevented; documented as residual risk |
-| Errors do not show protected values | Not tested yet |
+| Errors do not show protected values | Run-time errors show only their kind (PR-03); before this, `HAVING CAST(CAST(COUNT(*) AS VARCHAR) \|\| 'x' AS INTEGER) > 0` showed a suppressed count in the error |
 | Pooling refuses incompatible site bundles | `check_pooling_compatibility()` and run provenance (`tests/test_run_provenance_0490.py`) |
 | DataSHIELD path | dsOMOP local pilot (`scripts/dsomop/`) compares released numbers with plain SQL |
 
@@ -160,8 +160,8 @@ summaries in the repository, patient-level adjudication at the site).
 
 | Requirement | Repository evidence |
 | --- | --- |
-| Coverage thresholds | CI fails below 88% (Python) and 82% (R) overall, just under main (about 90% and 84% on 2026-12-12). Goal, not yet enforced: 90% on critical modules (survival, propensity, metrics, OMCP, suppression, pooling) |
-| Mutation testing | None |
+| Coverage thresholds | CI fails below 88% (Python) and 82% (R) overall, just under main (about 90% and 84% on 2026-12-12), and below a per-module floor for 9 critical Python modules (survival, propensity, metrics, telemetry, OMCP, disclosure, federated survival, cohort, ETL reconciliation; `scripts/validation/check_critical_coverage.py`, floors 80-95%). Goal 90% on each; R per-file floors not yet set |
+| Mutation testing | `scripts/validation/mutation_test.py` (seeded, run by hand before a release); results in `validation/results/mutation_testing.md`: metrics 99%, OMCP 92%, survival 71%, propensity 64% of sampled mutants killed, survivors listed with notes. Not run in CI |
 | Required CI checks | CI on every PR; branch rulesets proposed |
 | OS and architectures | CI on Linux; arm64 image build (`dgx-build.yml`); Windows by hand only |
 | Pinned dependencies, versions recorded | `constraints/`, `renv.lock`, run manifests record package, DuckDB, CDM and vocabulary versions |
@@ -175,8 +175,11 @@ summaries in the repository, patient-level adjudication at the site).
 Present: this checklist, [`TEST_REGISTER.md`](TEST_REGISTER.md), [`KNOWN_LIMITATIONS.md`](KNOWN_LIMITATIONS.md), the survival
 simulation script and its results.
 
+Also present: the phenotype specification and clinical review record templates, a draft specification of the study cohort, and
+the vocabulary mapping review template.
+
 Still to write: `VALIDATION_PLAN.md`, `STATISTICAL_VALIDATION_REPORT.md`, `CLINICAL_VALIDATION_REPORT.md`,
-`validation/OMCP_THREAT_MODEL.md`, phenotype specifications, propensity simulations, ETL reconciliation reports, and
+specifications of the other shipped phenotypes, propensity simulations, ETL reconciliation reports, and
 clinical review and adjudication records (kept where governance requires).
 
 ## 8. Approval criteria
@@ -200,8 +203,8 @@ Each item is meant to be one pull request.
 - ~~**M2c**~~ (implemented, CR-04/05, SIM-01) Survival and competing-risk simulations (coverage of KM and CIF intervals); replace the CIF variance with the
   Aalen-Johansen (delta-method) variance; compare `fine_gray_estimator()` with `cmprsk::crr` or rename it.
 - ~~**M2d**~~ (implemented, CA-01/02; bootstrap units in KNOWN_LIMITATIONS) Calibration, Brier and decision-curve reference tests; document bootstrap units.
-- **M3a** Expected-membership fixtures for each shipped cohort (index date, washout, repeated events, overlapping episodes).
-- **M3b** ETL reconciliation report (source-to-target counts, idempotence) and a vocabulary-mapping review template.
-- **M4** Phenotype specification template and clinical review record template (needs a named clinical reviewer; no records invented).
-- **M5a** Critical-module coverage targets and required checks (overall floors are in place); **M5b** mutation testing on survival, metrics and OMCP.
-- **Security** `validation/OMCP_THREAT_MODEL.md` and a test that error messages carry no protected values.
+- ~~**M3a**~~ (implemented, CO-03) Expected-membership fixtures for each shipped cohort (index date, washout, repeated events, overlapping episodes).
+- ~~**M3b**~~ (implemented, ET-03/04; mapping review is a template) ETL reconciliation report (source-to-target counts, idempotence) and a vocabulary-mapping review template.
+- ~~**M4**~~ (templates and one draft specification; the review itself needs a named clinical reviewer) Phenotype specification template and clinical review record template (needs a named clinical reviewer; no records invented).
+- ~~**M5a**~~ (implemented for Python; R per-file floors and required checks still open) Critical-module coverage targets and required checks (overall floors are in place); ~~**M5b**~~ (implemented: script and first results) mutation testing on survival, metrics and OMCP.
+- ~~**Security**~~ (implemented, PR-03) `validation/OMCP_THREAT_MODEL.md` and a test that error messages carry no protected values.

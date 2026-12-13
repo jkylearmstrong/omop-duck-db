@@ -157,3 +157,40 @@ def test_unmatched_treated_are_reported():
     n_matched_treated = int((md.loc[m.index, "tr"] == 1).sum())
     assert m.attrs["n_treated_unmatched"] == int(md["tr"].sum()) - n_matched_treated
     assert m.attrs["n_treated_unmatched"] > 0  # 28 treated, 32 controls, caliper 0.2: some treated go unmatched
+
+
+# ---- gaps found by mutation testing (validation M5b) ------------------------------------------------------------------------
+
+# MatchIt m.order = "smallest", 1:1 without replacement, same data
+MATCHIT_SMALLEST = np.array([float(v) for v in (
+    "0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1,1,0,1,0,0,0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,0,0,0,0,0,1,0,1,0,1,0,1,0,0,0,0,0,1,0,1,0,0"
+).split(",")])
+
+
+def test_matching_smallest_first_matches_matchit():
+    md = _matching_data()
+    m, _ = match_nearest_neighbor(md, "ps", "tr", caliper=0.2, ratio=1, replacement=False, order="smallest")
+    w = np.zeros(len(md))
+    w[m.index.to_numpy()] = m["match_weight"].to_numpy()
+    np.testing.assert_allclose(w, MATCHIT_SMALLEST, atol=1e-9)
+
+
+def test_matching_with_one_group_empty_returns_nothing():
+    md = _matching_data()
+    m, pairs = match_nearest_neighbor(md[md["tr"] == 1], "ps", "tr")
+    assert m.empty and pairs.empty and {"matched", "match_weight"} <= set(m.columns)
+
+
+def test_truncation_bounds_both_ends():
+    res = _fit(_weighting_data(), trim=0.25)
+    raw = res.data["propensity_score_untruncated"]
+    assert raw.max() > 0.75 and raw.min() < 0.25  # both ends are truncated
+    assert res.data["propensity_score"].max() == pytest.approx(0.75) and res.data["propensity_score"].min() == pytest.approx(0.25)
+    assert res.n_truncated == int(((raw < 0.25) | (raw > 0.75)).sum())
+
+
+def test_constant_covariate_does_not_break_the_model():
+    df = _weighting_data().assign(x4=7.0)
+    res = generate_propensity_weights(cohort_table=df, target_id=1, comparator_id=0, treatment_col="treatment",
+                                      covariate_cols=["x1", "x2", "x3", "x4"], trim=None)
+    np.testing.assert_allclose(res.data["propensity_score"].to_numpy()[ROWS], WEIGHTIT["propensity_score"], rtol=1e-8)

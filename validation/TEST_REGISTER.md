@@ -30,8 +30,15 @@ such as row-order invariance), **Adversarial** (an attempt to get around a contr
 | PM-02 | 1.4 `model_ablation` AUPRC ties, weighted bootstrap | `tests/test_auprc_ties.py` / `tests/testthat/test-auprc-ties.R` | scikit-learn, repeated rows | Independent, Regression | PR 175 |
 | PR-01 | 4 counts as text, arithmetic, casts, CTEs | `tests/test_omcp_cast_suppression.py` | — | Adversarial | PR 175 |
 | PR-02 | 4 shares, scalar-subquery and aggregate denominators | `tests/test_omcp_rate_classification.py` | — | Adversarial, Regression | Milestone 1 PR |
+| PR-03 | 4 error messages do not quote values or suppressed counts | `tests/test_omcp_error_messages.py` | — | Adversarial, Regression | M5 PR (security) |
+| MU-01 | 6 mutation testing of survival, metrics, OMCP, propensity | `scripts/validation/mutation_test.py` → `validation/results/mutation_testing.md`; gap tests `tests/test_model_ablation_reference.py`, `tests/test_omcp_set_operations.py` | Mutants | Mutation | M5 PR (M5b) |
+| CV-01 | 6 critical-module coverage floors | `scripts/validation/check_critical_coverage.py` (CI step) | Coverage data | Governance | M5 PR (M5a) |
 | CO-01 | 2 Circe compiler vs CirceR | `scripts/ohdsi_parity_circe_on_cdm.R`, `scripts/ohdsi_parity_circe_synthetic.R` | CirceR | Independent | 0.49.0 |
 | CO-02 | 2 Charlson from the vocabulary | `scripts/ohdsi_parity_charlson.R` | FeatureExtraction | Independent | 0.49.0 |
+| CO-03 | 2 expected membership: index stay, age, length of stay, wash-in, in-hospital death, follow-up, outcome window edges, repeated and overlapping stays | `tests/test_cohort_membership_cases.py` / `tests/testthat/test-cohort-membership-cases.R`, cases in `validation/fixtures/cohort_membership_cases.csv` | Documented rules | Analytical | M3 PR (M3a) |
+| ET-03 | 3 source-to-target counts explained (duplicate, missing id, unknown patient, undated) | `tests/test_etl_reconciliation.py` | Analytical | Analytical, Regression | M3 PR (M3b) |
+| ET-05 | 3 rows of patients missing from DEMOGRAPHIC are dropped and counted (R and Python) | `test_orphan_rows_are_dropped_and_reported`; `test-etl-pcornet.R` | Analytical | Regression | PR 181 |
+| ET-04 | 3 rebuild from the same source gives the same rows | `test_two_builds_from_the_same_source_hold_the_same_rows` | Previous build | Property | M3 PR (M3b) |
 | ET-01 | 3 R/Python ETL parity | `tests/test_etl_parity.py`, `tests/cross_language/` | Other language | Cross-language | — |
 | ET-02 | 3 keys and data quality | `tests/test_schema_keys_numeric.py`, `tests/test_dqd_concept_level.py` | OHDSI DQD | Independent | — |
 | FD-01 | 4 pooling refuses incompatible bundles | `tests/test_run_provenance_0490.py` | — | Regression | 0.49.0 |
