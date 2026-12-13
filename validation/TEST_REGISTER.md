@@ -36,6 +36,7 @@ such as row-order invariance), **Adversarial** (an attempt to get around a contr
 | PR-01 | 4 counts as text, arithmetic, casts, CTEs | `tests/test_omcp_cast_suppression.py` | — | Adversarial | PR 175 |
 | PR-02 | 4 shares, scalar-subquery and aggregate denominators | `tests/test_omcp_rate_classification.py` | — | Adversarial, Regression | Milestone 1 PR |
 | PR-03 | 4 error messages do not quote values or suppressed counts | `tests/test_omcp_error_messages.py` | — | Adversarial, Regression | M5 PR (security) |
+| PR-05 | 4 OMCP access: stdio by default, HTTP on loopback unless `allow_remote` with a token, bearer token compared in constant time and never shown, short tokens refused | `tests/test_omcp_access.py` | — | Adversarial, Regression | Technical acceptance 0.50.0 (C-3) |
 | MU-01 | 6 mutation testing of survival, metrics, OMCP, propensity | `scripts/validation/mutation_test.py` → `validation/results/mutation_testing.md`; gap tests `tests/test_model_ablation_reference.py`, `tests/test_omcp_set_operations.py` | Mutants | Mutation | M5 PR (M5b) |
 | CV-01 | 6 critical-module coverage floors | `scripts/validation/check_critical_coverage.py` (CI step) | Coverage data | Governance | M5 PR (M5a) |
 | CO-01 | 2 Circe compiler vs CirceR | `scripts/ohdsi_parity_circe_on_cdm.R`, `scripts/ohdsi_parity_circe_synthetic.R` | CirceR | Independent | 0.49.0 |

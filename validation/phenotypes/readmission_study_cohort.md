@@ -65,7 +65,7 @@ A site without `discharged_to_source_value` skips the "SH" rule with a warning.
 
 To be completed by the clinical owner. Points the implementation raises for review (questions, not findings):
 
-- The diabetes rule uses listed concept ids and drug-name text, not vocabulary hierarchies; HbA1c values are not unit-checked.
+- The diabetes rule uses listed concept ids and drug-name text, not vocabulary hierarchies; HbA1c is put on the NGSP % scale (section 3), but the unitless rule and the portable Circe/SQL diabetes definition (unit-blind) need review.
 - Patients who die within 30 days of discharge without another record leave the cohort (KNOWN_LIMITATIONS).
 - A readmission on the discharge day (transfer, overlapping record) is not counted.
 

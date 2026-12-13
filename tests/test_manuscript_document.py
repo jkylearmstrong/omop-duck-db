@@ -85,7 +85,7 @@ def test_quarto_path_scrubs_word_properties_and_cleans_up(tmp_path, monkeypatch)
 
     calls = _fake_quarto(tmp_path, monkeypatch, make)
     r = md.render_manuscript_document(wb, tmp_path / "doc", figures=[fig_dir / "Study_Figure_Flow.png"], author="Study team", window=("2017-01-01", "2022-09-30"),
-                                      profile="tables_only")  # the tables-only view lists every sheet, empty ones too
+                                      profile="tables_only", cite_software=False)  # software citations need the [manuscript] extra  # the tables-only view lists every sheet, empty ones too
     assert r["renderer"] == "quarto" and set(r["files"]) == {"docx", "pdf"} and r["missing"] == [] and r["note"] == ""
     assert [c[3:5] for c in calls] == [["--to", "docx"], ["--to", "typst"]]
     assert (tmp_path / "doc" / "Study_Figure_Flow.png").exists() and r["copied"]
@@ -150,7 +150,7 @@ def test_failure_note_keeps_the_start_of_the_error_and_hides_the_account(tmp_pat
         raise subprocess.CalledProcessError(1, "quarto", stderr=err)
 
     _fake_quarto(tmp_path, monkeypatch, fail)
-    r = md.render_manuscript_document(wb, tmp_path / "doc", formats=["docx"])
+    r = md.render_manuscript_document(wb, tmp_path / "doc", formats=["docx"], cite_software=False)  # no [manuscript] extra needed
     note = r["note"]
     assert note.startswith("docx: quarto failed (exit 1): ERROR: PermissionDenied: Access is denied. (os error 5)")
     assert "cri.ts" in note and "more line(s)" in note and "\x1b" not in note
@@ -184,7 +184,7 @@ def test_permission_error_is_retried_once_with_a_temporary_cache(tmp_path, monke
 
     monkeypatch.setattr(md.subprocess, "run", run)
     wb = _workbook(tmp_path / "Study_Manuscript_Tables.xlsx")
-    r = md.render_manuscript_document(wb, tmp_path / "doc")
+    r = md.render_manuscript_document(wb, tmp_path / "doc", cite_software=False)  # no [manuscript] extra needed
     assert set(r["files"]) == {"docx", "pdf"} and r["note"] == "" and r["cache"].startswith("temporary")
     assert envs[0] is None and envs[1] is not None and envs[2] is envs[1]  # one retry, then the writable cache is kept
     assert str(tmp_path / "doc") in envs[1]["LOCALAPPDATA"] and not (tmp_path / "doc" / ".quarto_cache").exists()

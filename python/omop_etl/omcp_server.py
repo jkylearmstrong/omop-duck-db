@@ -1,4 +1,4 @@
-"""Read-only OMOP Model Context Protocol (OMCP) server.
+"""Read-only OMOP Model Context Protocol (OMCP) server. **Experimental**: outside the stable API, may change in any release.
 
 Lets an LLM or agent explore an OMOP CDM v5.4 DuckDB database. It lowers the risk of a leak; it does not make results
 anonymous and does not check that they are aggregates:
@@ -39,6 +39,17 @@ without names. Governance is the site's job, not this server's:
 - Do not publish or pass on those rows. What leaves the site goes through the package's suppressed tables (minimum cell 11), not
   through this tool, whose own minimum is 5 and looks at one query at a time: two queries can be subtracted.
 - The server keeps no log. Keep the assistant's transcript if your site needs a record of what was asked.
+
+Who may connect (:func:`serve_omcp`, ``python -m omop_etl.omcp_server``):
+
+- **Local only by default.** The default transport is stdio: the assistant's client starts the server as a child process on the
+  site's own machine, under the account that may already read the database, and there is no network listener. An HTTP transport
+  binds to the loopback address (127.0.0.1) unless ``allow_remote=True``.
+- **Token check, opt in.** Set a shared secret of at least 32 characters in the environment variable ``OMCP_AUTH_TOKEN`` (or pass
+  ``auth_token``): every HTTP request must then carry ``Authorization: Bearer <token>``, compared in constant time; anything else
+  gets 401 before it reaches a tool. The token is never printed, logged or put in an error. ``allow_remote=True`` refuses to start
+  without a token. The token is a shared secret, not per-user identity: a site that needs to know who asked puts the server behind
+  its own authenticating gateway.
 """
 
 from __future__ import annotations
@@ -49,8 +60,10 @@ import decimal
 import json
 import math
 import numbers
+import os
 from pathlib import Path
 import re
+import sys
 from typing import Any, Iterator
 import warnings
 
@@ -484,14 +497,20 @@ class OmcpToolkit:
 
 
 def build_fastmcp_server(db_path: str | Path, *, min_cell_count: int = 5) -> Any:
-    """Build a FastMCP server exposing the hardened OMCP toolkit (supports mcp 1.x and 2.x)."""
+    """Build a FastMCP server exposing the hardened OMCP toolkit (supports mcp 1.x and 2.x).
+
+    The returned object has no access control of its own; start it with :func:`serve_omcp`, which keeps it local by default and
+    can require a token.
+    """
     fastmcp_cls: Any = None
-    for mod_path in ("mcp.server.fastmcp", "mcp.fastmcp", "fastmcp"):
+    # mcp 2.x renamed FastMCP to MCPServer (mcp.server.mcpserver); mcp 1.x and the standalone fastmcp package keep FastMCP
+    for mod_path, cls_name in (("mcp.server.mcpserver", "MCPServer"), ("mcp.server.fastmcp", "FastMCP"), ("mcp.fastmcp", "FastMCP"),
+                               ("fastmcp", "FastMCP")):
         try:
-            mod = __import__(mod_path, fromlist=["FastMCP"])
-            fastmcp_cls = getattr(mod, "FastMCP")
+            mod = __import__(mod_path, fromlist=[cls_name])
+            fastmcp_cls = getattr(mod, cls_name)
             break
-        except ImportError:
+        except (ImportError, AttributeError):
             continue
     if fastmcp_cls is None:
         raise ImportError("No compatible `mcp` FastMCP package found.")
@@ -511,3 +530,142 @@ def build_fastmcp_server(db_path: str | Path, *, min_cell_count: int = 5) -> Any
     mcp.tool()(read_only_query)
     mcp.tool()(toolkit.site_missingness_summary)
     return mcp
+
+
+# --- Who may connect: local by default, optional bearer token ------------------------------------------------------------
+
+AUTH_TOKEN_ENV = "OMCP_AUTH_TOKEN"
+MIN_TOKEN_LENGTH = 32
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+_TRANSPORTS = ("stdio", "streamable-http", "sse")
+
+
+class OmcpAuthError(ValueError):
+    """The server was asked to start in a way that would let unauthenticated clients in; nothing was started."""
+
+
+class BearerTokenMiddleware:
+    """ASGI middleware: every HTTP or WebSocket request must carry ``Authorization: Bearer <token>``, else 401.
+
+    The comparison is constant-time (:func:`hmac.compare_digest`) and the token is never echoed, logged or shown in ``repr``.
+    Lifespan events pass through so the wrapped app can start and stop.
+    """
+
+    def __init__(self, app: Any, token: str):
+        _check_token(token)
+        self._app = app
+        self._expected = b"Bearer " + token.encode("utf-8")
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}(app={self._app!r}, token=<hidden>)"
+
+    def _authorized(self, scope: dict) -> bool:
+        import hmac
+
+        got = b""
+        for name, value in scope.get("headers") or ():
+            if name.lower() == b"authorization":
+                got = value
+                break
+        return hmac.compare_digest(got, self._expected)
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if scope.get("type") not in ("http", "websocket") or self._authorized(scope):
+            await self._app(scope, receive, send)
+            return
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        body = b'{"error": "unauthorized"}'
+        await send({"type": "http.response.start", "status": 401,
+                    "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()),
+                                (b"www-authenticate", b'Bearer realm="omcp"')]})
+        await send({"type": "http.response.body", "body": body})
+
+
+def _check_token(token: str | None) -> None:
+    if not isinstance(token, str) or len(token.strip()) < MIN_TOKEN_LENGTH or token != token.strip():
+        raise OmcpAuthError(f"The OMCP token must be at least {MIN_TOKEN_LENGTH} characters with no surrounding spaces "
+                            "(for example: python -c \"import secrets; print(secrets.token_urlsafe(32))\").")
+
+
+def resolve_auth_token(auth_token: str | None = None) -> str | None:
+    """The token to require: ``auth_token`` if given, else ``$OMCP_AUTH_TOKEN``, else None (no token check). A token that is
+    set but too short raises :class:`OmcpAuthError` rather than running without a check."""
+    token = auth_token if auth_token is not None else os.environ.get(AUTH_TOKEN_ENV)
+    if token is None or token == "":
+        return None
+    _check_token(token)
+    return token
+
+
+def omcp_http_app(server: Any, *, transport: str = "streamable-http", auth_token: str | None = None,
+                  host: str = "127.0.0.1") -> Any:
+    """The ASGI app of ``server`` for an HTTP transport, wrapped in :class:`BearerTokenMiddleware` when a token is set."""
+    if transport not in ("streamable-http", "sse"):
+        raise ValueError(f"transport must be 'streamable-http' or 'sse' for an HTTP app; got {transport!r}.")
+    make = server.streamable_http_app if transport == "streamable-http" else server.sse_app
+    try:
+        app = make(host=host)  # mcp 2.x: the host sets its DNS-rebinding protection
+    except TypeError:  # mcp 1.x reads the host from the server's settings
+        app = make()
+    token = resolve_auth_token(auth_token)
+    return BearerTokenMiddleware(app, token) if token else app
+
+
+def serve_omcp(db_path: str | Path, *, transport: str = "stdio", host: str = "127.0.0.1", port: int = 8000,
+               allow_remote: bool = False, auth_token: str | None = None, min_cell_count: int = 5) -> None:
+    """Run the OMCP server. Local only unless asked otherwise; a token check when a token is set.
+
+    ``transport="stdio"`` (default): the assistant's client starts this process on the same machine; no network listener, so
+    access is whatever the operating-system account allows (a token is not used and a note says so).
+    ``"streamable-http"`` / ``"sse"``: listens on ``host:port``. ``host`` must be a loopback address unless
+    ``allow_remote=True``, and ``allow_remote=True`` refuses to start without a token (``auth_token`` or ``$OMCP_AUTH_TOKEN``).
+    When a token is set every request needs ``Authorization: Bearer <token>``. Raises :class:`OmcpAuthError` before anything
+    listens when these rules are not met.
+    """
+    if transport not in _TRANSPORTS:
+        raise ValueError(f"transport must be one of {_TRANSPORTS}; got {transport!r}.")
+    token = resolve_auth_token(auth_token)
+    if transport == "stdio":
+        if token:
+            warnings.warn("OMCP over stdio has no network listener; the token is not used (access is the local account's).",
+                          UserWarning, stacklevel=2)
+        build_fastmcp_server(db_path, min_cell_count=min_cell_count).run("stdio")
+        return
+    if host not in _LOOPBACK_HOSTS and not allow_remote:
+        raise OmcpAuthError(f"Refusing to listen on {host!r}: the OMCP server is local-only by default. Use host='127.0.0.1', or "
+                            f"allow_remote=True with a token in ${AUTH_TOKEN_ENV}.")
+    if allow_remote and not token:
+        raise OmcpAuthError(f"allow_remote=True needs a token: set ${AUTH_TOKEN_ENV} (at least {MIN_TOKEN_LENGTH} characters).")
+    import uvicorn
+
+    app = omcp_http_app(build_fastmcp_server(db_path, min_cell_count=min_cell_count), transport=transport, auth_token=token,
+                        host=host)
+    uvicorn.run(app, host=host, port=int(port), log_level="warning")
+
+
+def main(argv: list[str] | None = None) -> int:
+    """``python -m omop_etl.omcp_server DB [--transport ...] [--host ...] [--port ...] [--allow-remote]``. The token is read
+    from ``$OMCP_AUTH_TOKEN`` only, never from the command line, where other users of the machine could see it."""
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="python -m omop_etl.omcp_server", description="Read-only OMCP server (experimental).")
+    ap.add_argument("db_path")
+    ap.add_argument("--transport", choices=_TRANSPORTS, default="stdio")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8000)
+    ap.add_argument("--allow-remote", action="store_true", help=f"listen on a non-loopback host (needs ${AUTH_TOKEN_ENV})")
+    ap.add_argument("--min-cell-count", type=int, default=5)
+    a = ap.parse_args(argv)
+    try:
+        serve_omcp(a.db_path, transport=a.transport, host=a.host, port=a.port, allow_remote=a.allow_remote,
+                   min_cell_count=a.min_cell_count)
+    except OmcpAuthError as e:
+        print(f"omcp_server: {e}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

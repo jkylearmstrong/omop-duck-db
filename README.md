@@ -199,7 +199,9 @@ official tool for anything you publish.
 
 The stable API of 1.0.0 is every exported function except the experimental ones: the deep models, the champion and challenger
 tools, and the study-pipeline and manuscript helpers may change in any release. `tests/api/experimental.txt` lists their names, and
-the status and roadmap vignette gives the scope.
+the status and roadmap vignette gives the scope. The OMCP query server for AI assistants (`omop_etl.omcp_server`, not exported) is
+experimental too: it runs locally over stdio by default, and over HTTP it listens on 127.0.0.1 unless remote access is allowed with
+a token (`OMCP_AUTH_TOKEN`); `validation/OMCP_THREAT_MODEL.md` says what it does and does not protect.
 See `NEWS.md` for changes and [`vignette("status_and_roadmap")`](https://jkylearmstrong.github.io/omop-duck-db/articles/status_and_roadmap.html) for
 architecture notes and the R/Python parity table.
 

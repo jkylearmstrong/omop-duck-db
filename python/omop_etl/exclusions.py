@@ -10,6 +10,9 @@ A patient is *metformin-only prediabetes / PCOS* when ALL hold (checklist A2, Ru
 The legacy study excluded these patients (all their encounters) through a per-site file produced upstream; this builds
 the same set from OMOP so it can be validated against that file (report overlap / only-legacy / only-OMOP per site).
 
+This is a study-protocol exclusion, never part of the ETL. ``define_study_cohort()`` applies it only when
+``exclude_metformin_only_prediabetes_pcos`` is set (default False); the eDERRI protocol preset (``PROTOCOL_COHORT_PARAMS``) sets it.
+
 Concept sets (ids checked against an Athena vocabulary; descendants come from ``concept_ancestor``):
 
 * prediabetes: standard 37018196 and its SNOMED 15777000 (40316773) / ICD-10-CM R73.03 (37201113) source concepts,

@@ -1,3 +1,13 @@
+# omopduckdb (development version)
+
+- **OMCP query server: who may connect (Python; condition C-3 of the external technical acceptance of 0.50.0).** New
+  `omop_etl.omcp_server.serve_omcp()` and `python -m omop_etl.omcp_server DB`: stdio by default (no listener); HTTP transports bind to
+  127.0.0.1 unless `allow_remote=True`, which refuses to start without a token. With `OMCP_AUTH_TOKEN` set (at least 32
+  characters) every HTTP request needs `Authorization: Bearer <token>`, compared in constant time; the token is read only from the
+  environment and never printed. The server is marked experimental (README, threat model C9/C10, R8/R9). `build_fastmcp_server()`
+  now also finds mcp 2.x (`MCPServer`), which it missed before. No R counterpart (R has no MCP server). Nothing else changes.
+- Manuscript tests skip, not fail, without the `[manuscript]` extra (condition C-4).
+
 # omopduckdb 0.50.0
 
 Released 2026-12-13. Collects the 2026-12-13 external and statistical reviews (PRs 180, 185, 186, 188), validation Milestones 2-5 (PRs 179, 181), the independent review R-001/R-002 fixes (PR 175), the deep-model report generator (PR 176) and the F7 refactors. **Some package outputs change**, each with the old rule kept behind an option so a 0.37.2 (C372) reproduction can be rebuilt: `visit_type = "inpatient"` adds visit concept 262 (old: `"inpatient_only"`); observation periods also use observations, devices and death (old: `event_domains = "legacy"`); drug eras per RxNorm ingredient with OHDSI dates and `gap_days` (old: `by = "legacy"`); a PCORnet dispensing ends on the last day of its supply; lab units and qualitative results get concepts; the diabetes phenotype puts HbA1c on the NGSP % scale; R `extract_medication_classes()` matches Python. The readmission estimand default (`"survivors"`) is unchanged. Site databases built outside the package do not change; the effect on the shallow-models paper path is measured by the C500 rerun against C372 before any manuscript number is replaced.

@@ -218,7 +218,7 @@ def test_relabel_is_one_pass_and_whole_word():
     assert relabel_text("Site A, Site B; Site C; Site CA; site_Site A; Site AB", m) == "Site B, Site A; Site AA; Site CA; site_Site B; Site AB"
 
 
-def test_privacy_scan_reads_docx_text_split_across_runs_and_pdf(tmp_path):
+def test_privacy_scan_reads_docx_text_split_across_runs(tmp_path):
     import docx
 
     d = docx.Document()
@@ -230,6 +230,9 @@ def test_privacy_scan_reads_docx_text_split_across_runs_and_pdf(tmp_path):
     hits, _ = scan(tmp_path, ["Springfield General"])
     assert ("m.docx", 1, "document text") in hits
 
+
+def test_privacy_scan_reads_pdf_text_and_metadata(tmp_path):
+    pytest.importorskip("pypdf")  # the PDF half of the scan is in the [manuscript] extra
     import matplotlib
 
     matplotlib.use("Agg")
