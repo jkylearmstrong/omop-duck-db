@@ -3,7 +3,7 @@ import sys, pickle, warnings, tempfile, os
 from pathlib import Path
 REPO = Path(sys.argv[1]); out = sys.argv[2]
 sys.path.insert(0, str(REPO / "python")); sys.path.insert(0, str(REPO / "tests"))
-import duckdb, pandas as pd
+import duckdb
 import test_define_study_cohort as T
 from omop_etl.cohort import define_study_cohort
 

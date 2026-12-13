@@ -1,5 +1,5 @@
 """Snapshot extract_medication_classes on the test fixtures, for a before/after refactor check. Usage: snap_med.py <repo> <out.pkl>"""
-import pickle, sys, tempfile, warnings
+import pickle, sys, warnings
 from pathlib import Path
 REPO = Path(sys.argv[1]); OUT = sys.argv[2]
 sys.path.insert(0, str(REPO / "python")); sys.path.insert(0, str(REPO / "tests"))

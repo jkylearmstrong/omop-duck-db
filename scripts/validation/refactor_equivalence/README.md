@@ -8,6 +8,9 @@ warning with the file it points at (so a moved `warnings.warn` keeps its `stackl
 invalid inputs, and the tables the call writes (`cohort`, `cohort_definition`, a `table_name` table). The R snapshot also
 records the temporary tables left behind.
 
+Take both snapshots with the same script file: a warning records the file it points at, which is the snapshot script
+itself when the warning targets the caller.
+
 ## define_study_cohort
 
 Cases: the 70 scenarios of `tests/fixtures/study_cohort_define_scenarios.csv` (attrition on), plus 27 option variants
