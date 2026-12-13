@@ -1,0 +1,26 @@
+case_id,rule,what_it_checks,birth_date,obs_start,visits,death_date,evidence_date,expected_included,expected_index_start,expected_outcome,expected_outcome_date
+C01,baseline,An adult inpatient stay with a year of history and later follow-up is included with no readmission,1970-06-15,2015-01-01,9201:2020-03-01:2020-03-05,,2020-06-01,1,2020-03-01,0,
+C02,outcome window,A readmission starting exactly 30 days after discharge counts (window closed on the right),1970-06-15,2015-01-01,9201:2020-03-01:2020-03-05;9201:2020-04-04:2020-04-06,,2020-06-01,1,2020-03-01,1,2020-04-04
+C03,outcome window,A readmission starting 31 days after discharge does not count,1970-06-15,2015-01-01,9201:2020-03-01:2020-03-05;9201:2020-04-05:2020-04-07,,2020-06-01,1,2020-03-01,0,
+C04,outcome window,A stay starting 1 day after discharge counts,1970-06-15,2015-01-01,9201:2020-03-01:2020-03-05;9201:2020-03-06:2020-03-09,,2020-06-01,1,2020-03-01,1,2020-03-06
+C05,overlapping episode,A stay starting on the discharge day (transfer or overlapping record) is not a readmission (window open on the left; merge_episodes_days is the sensitivity analysis),1970-06-15,2015-01-01,9201:2020-03-01:2020-03-05;9201:2020-03-05:2020-03-09,,2020-06-01,1,2020-03-01,0,
+C06,outcome visit type,An emergency visit (9203) after discharge is not an inpatient readmission,1970-06-15,2015-01-01,9201:2020-03-01:2020-03-05;9203:2020-03-15:2020-03-15,,2020-06-01,1,2020-03-01,0,
+C07,age,Aged 17 (one day short of 18) at admission: excluded,2002-03-02,2015-01-01,9201:2020-03-01:2020-03-05,,2020-06-01,0,,,
+C08,age,18th birthday on the admission day: included (completed years at admission),2002-03-01,2015-01-01,9201:2020-03-01:2020-03-05,,2020-06-01,1,2020-03-01,0,
+C09,length of stay,A same-day inpatient stay (length 0) is excluded (min_los_days 1),1970-06-15,2015-01-01,9201:2020-03-01:2020-03-01,,2020-06-01,0,,,
+C10,wash-in,Observation starting exactly 365 days before admission is enough,1970-06-15,2019-03-02,9201:2020-03-01:2020-03-05,,2020-06-01,1,2020-03-01,0,
+C11,wash-in,Observation starting 364 days before admission is not,1970-06-15,2019-03-03,9201:2020-03-01:2020-03-05,,2020-06-01,0,,,
+C12,in-hospital death,A death during the stay excludes it,1970-06-15,2015-01-01,9201:2020-03-01:2020-03-05,2020-03-04,2020-06-01,0,,,
+C13,in-hospital death,Discharged to 'Patient died' (4216643) without a death record: excluded,1970-06-15,2015-01-01,9201:2020-03-01:2020-03-05:4216643,,2020-06-01,0,,,
+C14,verified follow-up,No record on or after discharge + 30 days and no readmission: excluded as not followed up,1970-06-15,2015-01-01,9201:2020-03-01:2020-03-05,,,0,,,
+C15,verified follow-up,A record exactly 30 days after discharge verifies follow-up,1970-06-15,2015-01-01,9201:2020-03-01:2020-03-05,,2020-04-04,1,2020-03-01,0,
+C16,verified follow-up,A death 20 days after discharge with no other record: excluded (the readmission cohort does not count death as follow-up; see KNOWN_LIMITATIONS),1970-06-15,2015-01-01,9201:2020-03-01:2020-03-05,2020-03-25,,0,,,
+C17,verified follow-up,A readmission in the window is itself follow-up evidence,1970-06-15,2015-01-01,9201:2020-03-01:2020-03-05;9201:2020-03-20:2020-03-22,,,1,2020-03-01,1,2020-03-20
+C18,repeated stays,Two eligible stays: the earliest is the index (sample_stay_rule earliest),1970-06-15,2015-01-01,9201:2020-03-01:2020-03-05;9201:2020-07-01:2020-07-04,,2020-09-01,1,2020-03-01,0,
+C19,repeated stays,The first stay fails a rule (length 0) and a later one qualifies: the later stay is the index,1970-06-15,2015-01-01,9201:2020-03-01:2020-03-01;9201:2020-07-01:2020-07-04,,2020-09-01,1,2020-07-01,0,
+C20,index visit type,An emergency-to-inpatient visit (262) is an index stay,1970-06-15,2015-01-01,262:2020-03-01:2020-03-05,,2020-06-01,1,2020-03-01,0,
+C21,repeated stays,A readmission that is itself followed by another readmission: only the index stay is a row and its first readmission is the outcome date,1970-06-15,2015-01-01,9201:2020-03-01:2020-03-05;9201:2020-03-10:2020-03-12;9201:2020-03-20:2020-03-25,,2020-06-01,1,2020-03-01,1,2020-03-10
+C22,transfer,Discharged to another acute-care hospital (8717): excluded,1970-06-15,2015-01-01,9201:2020-03-01:2020-03-05:8717,,2020-06-01,0,,,
+C23,still in hospital,Discharge status SH (still in hospital at extraction): excluded,1970-06-15,2015-01-01,9201:2020-03-01:2020-03-05:0:SH,,2020-06-01,0,,,
+C24,outcome visit type,An emergency-to-inpatient visit (262) after discharge is a readmission,1970-06-15,2015-01-01,9201:2020-03-01:2020-03-05;262:2020-03-15:2020-03-18,,2020-06-01,1,2020-03-01,1,2020-03-15
+C25,index visit type,An outpatient visit (9202) is not an index stay,1970-06-15,2015-01-01,9202:2020-03-01:2020-03-05,,2020-06-01,0,,,

@@ -34,7 +34,7 @@ This is an ongoing programme, not a one-off review.
 | --- | --- | --- | --- | --- | --- |
 | 1. Immediate correctness | OMCP share classification; survival `alpha`; competing risks with one event type absent; survival inputs and event-time edge cases; AUPRC and weighted-metric reference tests | Package maintainer | In review | Survival, metric and OMCP reference tests in the Milestone 1 PR; AUPRC ties and OMCP casts in PR 175 | 2026-12-12 |
 | 2. Statistical validation | Propensity scores, weights and overlap, matching, survival and competing-risk simulations, calibration and decision curves | Package maintainer, then independent statistician | In review | Reference tests against `survfit`, `cmprsk::crr`, `WeightIt`, `MatchIt` and `glm`; survival simulation (`validation/results/survival_simulation.md`); register rows CR-04/05, SIM-01, PS-01..03, MT-01/02, CA-01/02. No independent statistician has reviewed it | 2026-12-13 |
-| 3. Cohort and ETL validation | Cohort membership fixtures, phenotype concept sets, index dates and outcome windows, OMOP integrity and reconciliation, vocabulary mapping review | Package maintainer | Partly evidenced | Circe parity, DQD, key checks, cross-language parity (see sections 2 and 3) | — |
+| 3. Cohort and ETL validation | Cohort membership fixtures, phenotype concept sets, index dates and outcome windows, OMOP integrity and reconciliation, vocabulary mapping review | Package maintainer | Partly evidenced | Circe parity, DQD, key checks, cross-language parity; membership case table (CO-03); source-to-target reconciliation and rebuild check (ET-03, ET-04); mapping review template (no review recorded) | 2026-12-13 |
 | 4. Clinical validation | Phenotype specifications, independent clinical review, reference-standard validation, sensitivity and PPV, subgroup and external validation | Clinical reviewer (to be named) | Not started | — | — |
 | 5. Release governance | Enforced CI and coverage thresholds, mutation testing, validation dossier, statistical and clinical approval | Package maintainer | Partly evidenced | CI, overall coverage floors (Python 88%, R 82%), API freeze, environment pins (section 6) | 2026-12-12 |
 
@@ -110,7 +110,7 @@ misspecification, and bootstrap coverage.
 | Requirement | Repository evidence |
 | --- | --- |
 | Cohort definitions run the same as the OHDSI reference | Native Circe compiler vs CirceR: 896 accepted definitions give the same people and dates on samples of real CDMs (`scripts/ohdsi_parity_circe_on_cdm.R`, `scripts/ohdsi_parity_circe_synthetic.R`) |
-| Inclusion/exclusion, index date, washout, observation period | Study decisions tested (`tests/test_study_decisions.py`); no expected-membership fixtures per cohort yet |
+| Inclusion/exclusion, index date, washout, observation period | Study decisions tested (`tests/test_study_decisions.py`); `define_study_cohort` golden and oracle tests (`tests/test_define_study_cohort.py`); a reviewer-readable case table, one person per rule edge, with its test in R and Python (CO-03, `validation/fixtures/cohort_membership_cases.csv`). The Circe and SQL target cohort has its own fixture (`tests/test_target_cohort_circe.py`) |
 | Features from vocabulary hierarchies, not hand lists | Project rule; Charlson from `concept_ancestor` checked against FeatureExtraction (`scripts/ohdsi_parity_charlson.R`) |
 | Versioned phenotype specifications and concept sets | Concept sets in `inst/`; no clinical specification documents yet |
 | Outcome ascertainment (readmission, death, transfers) | Documented in the study vignettes; no reviewer-approved classification rules |
@@ -124,8 +124,8 @@ misspecification, and bootstrap coverage.
 | Keys and referential integrity | Key checks (`tests/test_schema_keys_numeric.py`, `test_v064b_integrity.py`) |
 | Data quality | DQD official workflow (`dqd-official.yml`) and concept-level checks (`tests/test_dqd_concept_level.py`) |
 | R and Python give the same results | `tests/cross_language`, `cross-language.yml`, `test_etl_parity.py`, `test_backend_parity.py` |
-| Source-to-target counts, idempotence, interrupted loads | Partly (reconciliation module); no reconciliation report yet |
-| Vocabulary mapping review, custom mappings justified | None |
+| Source-to-target counts, idempotence, interrupted loads | `omop_etl.etl_reconciliation` and `scripts/validation/etl_reconciliation.py` explain every target count by documented drops (ET-03); a rebuild gives the same rows (ET-04). Interrupted loads not tested |
+| Vocabulary mapping review, custom mappings justified | Template only: [`VOCABULARY_MAPPING_REVIEW_TEMPLATE.md`](VOCABULARY_MAPPING_REVIEW_TEMPLATE.md). No review recorded |
 | Mechanical parity kept apart from clinical mapping accuracy | Parity tests are mechanical only; no clinical mapping review |
 
 ## 4. Privacy and federated analysis
@@ -200,8 +200,8 @@ Each item is meant to be one pull request.
 - ~~**M2c**~~ (implemented, CR-04/05, SIM-01) Survival and competing-risk simulations (coverage of KM and CIF intervals); replace the CIF variance with the
   Aalen-Johansen (delta-method) variance; compare `fine_gray_estimator()` with `cmprsk::crr` or rename it.
 - ~~**M2d**~~ (implemented, CA-01/02; bootstrap units in KNOWN_LIMITATIONS) Calibration, Brier and decision-curve reference tests; document bootstrap units.
-- **M3a** Expected-membership fixtures for each shipped cohort (index date, washout, repeated events, overlapping episodes).
-- **M3b** ETL reconciliation report (source-to-target counts, idempotence) and a vocabulary-mapping review template.
+- ~~**M3a**~~ (implemented, CO-03) Expected-membership fixtures for each shipped cohort (index date, washout, repeated events, overlapping episodes).
+- ~~**M3b**~~ (implemented, ET-03/04; mapping review is a template) ETL reconciliation report (source-to-target counts, idempotence) and a vocabulary-mapping review template.
 - **M4** Phenotype specification template and clinical review record template (needs a named clinical reviewer; no records invented).
 - **M5a** Critical-module coverage targets and required checks (overall floors are in place); **M5b** mutation testing on survival, metrics and OMCP.
 - **Security** `validation/OMCP_THREAT_MODEL.md` and a test that error messages carry no protected values.

@@ -33,8 +33,22 @@ removes a limitation.
 
 ## Cohorts and phenotypes
 
+- **Deaths after discharge leave the readmission cohort.** With the readmission defaults, a death is not follow-up evidence, so a
+  patient who dies within 30 days of discharge without a readmission or another record is dropped as not followed up (case C16
+  in `validation/fixtures/cohort_membership_cases.csv`). Readmission is then estimated among survivors; a composite outcome
+  (`readmission_or_death`) or `followup_evidence` including `death` changes this.
+- **A stay starting on the discharge day is not a readmission** (transfers and overlapping records, case C05);
+  `merge_episodes_days` is the sensitivity analysis.
+
 - No phenotype has had independent clinical review or reference-standard validation. Circe parity shows the compiler matches
   CirceR; it does not show that a definition captures the intended patients.
+
+## ETL
+
+- **Rows of patients missing from DEMOGRAPHIC are kept** by the package PCORnet ETL with a `person_id` that has no `person` row
+  (an orphan key). `etl_reconciliation_report` shows them as `orphans`; DQD's foreign-key checks flag them. The site databases of
+  the study are built by a separate builder.
+- Interrupted or partial loads are not tested; rerun a full build (`--build-schema`).
 
 ## Privacy (OMCP)
 
