@@ -8,6 +8,7 @@ on:
   pull_request:
     paths:
       - "Dockerfile.dgx"
+      - "pyproject.toml"
       - "config/**"
       - "scripts/check_env.py"
       - "scripts/install_deepplp.sh"
