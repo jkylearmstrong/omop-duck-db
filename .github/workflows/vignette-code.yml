@@ -25,7 +25,7 @@ jobs:
     env:
       RENV_CONFIG_AUTOLOADER_ENABLED: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Take R packages from the dated snapshot (duckdb 2.x)
         # One dated snapshot for every R package (binaries for this runner's own Ubuntu release), so CI tests one known
@@ -52,7 +52,7 @@ jobs:
       - name: Check R duckdb is 2.x
         run: Rscript .github/scripts/install_duckdb.R --check
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -62,7 +62,7 @@ jobs:
       - name: Check and run the vignette code (R, Python, shell)
         run: python scripts/check_vignette_code.py --r --json vignette-code.json
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: vignette-code

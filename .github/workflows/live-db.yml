@@ -70,9 +70,9 @@ jobs:
       OMOP_TEST_MSSQL_URL: mssql+pymssql://sa:Omop_ci_pw1%21@localhost:1433/master  # secret-scan:allow (throwaway CI container credentials)
       OMOP_TEST_ORACLE_URL: oracle+oracledb://omop:omop_ci_pw@localhost:1521/?service_name=FREEPDB1  # secret-scan:allow (throwaway CI container credentials)
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: "pip"
@@ -106,9 +106,9 @@ jobs:
       OMOP_TEST_ORACLE_URL: oracle+oracledb://omop:omop_ci_pw@localhost:1521/?service_name=FREEPDB1  # secret-scan:allow (throwaway CI container credentials)
       OMOP_REQUIRE_EMBEDDED_PG: pg0
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: "pip"
