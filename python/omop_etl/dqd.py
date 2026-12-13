@@ -32,6 +32,504 @@ _PLAUSIBLE_DATE_TABLES = [
 ]
 
 
+class _DqdProbe:
+    """Table existence and row counts for run_dqd's checks (the same queries the checks always ran)."""
+
+    def __init__(self, con: duckdb.DuckDBPyConnection):
+        self.con = con
+
+    def has_table(self, tbl: str) -> bool:
+        cnt = fetchone(self.con.execute(f"SELECT COUNT(*) FROM information_schema.tables WHERE lower(table_name) = '{tbl.lower()}';"))[0]
+        return cnt > 0
+
+    def row_count(self, tbl: str) -> int:
+        if not self.has_table(tbl):
+            return 0
+        return fetchone(self.con.execute(f"SELECT COUNT(*) FROM {tbl};"))[0]
+
+
+# ---- run_dqd's checks, one function per group (review F7: run_dqd was one 500-line block). Each appends its rows to
+# ``results`` in the order the single function did; snapshot proof in scripts/validation/refactor_equivalence/.
+
+_DQD_CORE_TABLES = [
+    "person", "observation_period", "visit_occurrence", "condition_occurrence",
+    "procedure_occurrence", "drug_exposure", "measurement", "death", "care_site",
+    "provider", "location", "cdm_source", "concept"
+]
+
+
+def _dqd_table_checks(con, probe: _DqdProbe, results: list[dict[str, Any]]) -> None:
+    """TABLE level: each core table exists (required ones fail when missing) and the required ones are not empty."""
+    tables = _DQD_CORE_TABLES
+    for tbl in tables:
+        exists = probe.has_table(tbl)
+        row_cnt = probe.row_count(tbl) if exists else 0
+        is_required = tbl in ("person", "observation_period", "visit_occurrence", "cdm_source")
+        failed = (not exists) if is_required else False
+
+        results.append({
+            "check_id": f"TABLE_EXISTS_{tbl.upper()}",
+            "check_name": "cdmTable",
+            "check_level": "TABLE",
+            "cdm_table_name": tbl,
+            "cdm_field_name": None,
+            "check_description": f"Verifies that required table {tbl} is present in the CDM.",
+            "num_violated_rows": 0 if exists else 1,
+            "pct_violated_rows": 0.0 if exists else 100.0,
+            "num_denominator_rows": 1,
+            "execution_status": "PASSED" if not failed else "FAILED",
+            "failed": failed,
+        })
+
+        if exists and is_required:
+            empty_failed = (row_cnt == 0)
+            results.append({
+                "check_id": f"TABLE_NOT_EMPTY_{tbl.upper()}",
+                "check_name": "measurePersonCompleteness",
+                "check_level": "TABLE",
+                "cdm_table_name": tbl,
+                "cdm_field_name": None,
+                "check_description": f"Verifies that required table {tbl} contains clinical rows.",
+                "num_violated_rows": 1 if empty_failed else 0,
+                "pct_violated_rows": 100.0 if empty_failed else 0.0,
+                "num_denominator_rows": 1,
+                "execution_status": "PASSED" if not empty_failed else "FAILED",
+                "failed": empty_failed,
+            })
+
+
+def _dqd_not_null_checks(con, probe: _DqdProbe, results: list[dict[str, Any]]) -> None:
+    """FIELD level: required fields are not NULL."""
+    required_fields = [
+        ("person", "person_id"),
+        ("person", "gender_concept_id"),
+        ("person", "year_of_birth"),
+        ("observation_period", "observation_period_id"),
+        ("observation_period", "person_id"),
+        ("observation_period", "observation_period_start_date"),
+        ("observation_period", "observation_period_end_date"),
+        ("visit_occurrence", "visit_occurrence_id"),
+        ("visit_occurrence", "person_id"),
+        ("visit_occurrence", "visit_concept_id"),
+        ("visit_occurrence", "visit_start_date"),
+        ("condition_occurrence", "condition_occurrence_id"),
+        ("condition_occurrence", "person_id"),
+        ("condition_occurrence", "condition_concept_id"),
+        ("condition_occurrence", "condition_start_date"),
+        ("drug_exposure", "drug_exposure_id"),
+        ("drug_exposure", "person_id"),
+        ("drug_exposure", "drug_concept_id"),
+        ("drug_exposure", "drug_exposure_start_date"),
+        ("procedure_occurrence", "procedure_occurrence_id"),
+        ("procedure_occurrence", "person_id"),
+        ("procedure_occurrence", "procedure_concept_id"),
+        ("procedure_occurrence", "procedure_date"),
+        ("measurement", "measurement_id"),
+        ("measurement", "person_id"),
+        ("measurement", "measurement_concept_id"),
+        ("measurement", "measurement_date"),
+    ]
+
+    for tbl, fld in required_fields:
+        if not probe.has_table(tbl):
+            continue
+        total = probe.row_count(tbl)
+        if total == 0:
+            continue
+
+        null_count = fetchone(con.execute(f"SELECT COUNT(*) FROM {tbl} WHERE {fld} IS NULL;"))[0]
+        pct = round((null_count / total * 100.0), 2)
+        results.append({
+            "check_id": f"FIELD_NOT_NULL_{tbl.upper()}_{fld.upper()}",
+            "check_name": "cdmField",
+            "check_level": "FIELD",
+            "cdm_table_name": tbl,
+            "cdm_field_name": fld,
+            "check_description": f"The number and percent of records with a NULL value in the {fld} field of the {tbl} table.",
+            "num_violated_rows": null_count,
+            "pct_violated_rows": pct,
+            "num_denominator_rows": total,
+            "execution_status": "PASSED" if null_count == 0 else "FAILED",
+            "failed": null_count > 0,
+        })
+
+
+def _dqd_primary_key_checks(con, probe: _DqdProbe, results: list[dict[str, Any]]) -> None:
+    """FIELD level: primary keys are unique."""
+    # Primary Key Uniqueness
+    pk_fields = [
+        ("person", "person_id"),
+        ("observation_period", "observation_period_id"),
+        ("visit_occurrence", "visit_occurrence_id"),
+        ("condition_occurrence", "condition_occurrence_id"),
+        ("drug_exposure", "drug_exposure_id"),
+        ("procedure_occurrence", "procedure_occurrence_id"),
+        ("measurement", "measurement_id"),
+        ("care_site", "care_site_id"),
+        ("provider", "provider_id"),
+        ("location", "location_id"),
+    ]
+    for tbl, pk in pk_fields:
+        if not probe.has_table(tbl):
+            continue
+        total = probe.row_count(tbl)
+        if total == 0:
+            continue
+        dup_count = fetchone(con.execute(f"SELECT COUNT(*) - COUNT(DISTINCT {pk}) FROM {tbl};"))[0]
+        pct = round((dup_count / total * 100.0), 2)
+        results.append({
+            "check_id": f"FIELD_PK_UNIQUE_{tbl.upper()}_{pk.upper()}",
+            "check_name": "isPrimaryKey",
+            "check_level": "FIELD",
+            "cdm_table_name": tbl,
+            "cdm_field_name": pk,
+            "check_description": f"Verifies that primary key {pk} in table {tbl} is unique.",
+            "num_violated_rows": dup_count,
+            "pct_violated_rows": pct,
+            "num_denominator_rows": total,
+            "execution_status": "PASSED" if dup_count == 0 else "FAILED",
+            "failed": dup_count > 0,
+        })
+
+
+def _dqd_person_fk_checks(con, probe: _DqdProbe, results: list[dict[str, Any]]) -> None:
+    """FIELD level: person_id of the clinical tables exists in person."""
+    # Foreign Key Integrity: person_id in clinical occurrence tables exists in person
+    fk_tables = [
+        "observation_period", "visit_occurrence", "condition_occurrence",
+        "drug_exposure", "procedure_occurrence", "measurement"
+    ]
+    if probe.has_table("person"):
+        for tbl in fk_tables:
+            if not probe.has_table(tbl):
+                continue
+            total = probe.row_count(tbl)
+            if total == 0:
+                continue
+            orphan_count = fetchone(con.execute(f"""
+                SELECT COUNT(*) FROM {tbl} t
+                LEFT JOIN person p ON t.person_id = p.person_id
+                WHERE p.person_id IS NULL;
+            """))[0]
+            pct = round((orphan_count / total * 100.0), 2)
+            results.append({
+                "check_id": f"FIELD_FK_PERSON_{tbl.upper()}",
+                "check_name": "fkPerson",
+                "check_level": "FIELD",
+                "cdm_table_name": tbl,
+                "cdm_field_name": "person_id",
+                "check_description": f"The number and percent of records in {tbl} with a person_id that does not exist in person.",
+                "num_violated_rows": orphan_count,
+                "pct_violated_rows": pct,
+                "num_denominator_rows": total,
+                "execution_status": "PASSED" if orphan_count == 0 else "FAILED",
+                "failed": orphan_count > 0,
+            })
+
+
+def _dqd_person_visit_checks(con, probe: _DqdProbe, results: list[dict[str, Any]]) -> None:
+    """FIELD level (FR-C7): a record's person_id matches the person of its visit."""
+    # Relational Person-Visit Consistency (FR-C7):
+    # When a clinical table record has a non-null visit_occurrence_id,
+    # its person_id must match the linked visit_occurrence.person_id.
+    fk_visit_tables = [
+        "condition_occurrence", "procedure_occurrence", "drug_exposure",
+        "measurement", "observation", "device_exposure"
+    ]
+    if probe.has_table("visit_occurrence"):
+        for tbl in fk_visit_tables:
+            if not probe.has_table(tbl):
+                continue
+            total = probe.row_count(tbl)
+            if total == 0:
+                continue
+            linked_total = fetchone(con.execute(f"SELECT COUNT(*) FROM {tbl} WHERE visit_occurrence_id IS NOT NULL;"))[0]
+            if linked_total == 0:
+                continue
+            mismatch_count = fetchone(con.execute(f"""
+                SELECT COUNT(*) FROM {tbl} t
+                JOIN visit_occurrence vo ON t.visit_occurrence_id = vo.visit_occurrence_id
+                WHERE t.visit_occurrence_id IS NOT NULL AND t.person_id != vo.person_id;
+            """))[0]
+            pct = round((mismatch_count / linked_total * 100.0), 2)
+            results.append({
+                "check_id": f"FIELD_FK_PERSON_VISIT_CONSISTENCY_{tbl.upper()}",
+                "check_name": "fkPersonVisitConsistency",
+                "check_level": "FIELD",
+                "cdm_table_name": tbl,
+                "cdm_field_name": "visit_occurrence_id",
+                "check_description": f"The number and percent of records in {tbl} where person_id does not match the linked visit_occurrence.person_id (FR-C7).",
+                "num_violated_rows": mismatch_count,
+                "pct_violated_rows": pct,
+                "num_denominator_rows": linked_total,
+                "execution_status": "PASSED" if mismatch_count == 0 else "FAILED",
+                "failed": mismatch_count > 0,
+            })
+
+
+def _dqd_duplicate_visit_check(con, probe: _DqdProbe, results: list[dict[str, Any]]) -> None:
+    """TABLE or FIELD level (FR-C7): duplicate visit_occurrence_id; a primary-key collision silently merges two visits."""
+    if probe.has_table("visit_occurrence"):
+        vo_total = probe.row_count("visit_occurrence")
+        if vo_total > 0:
+            dup_rows = fetchone(con.execute("""
+                SELECT COALESCE(SUM(n), 0) FROM (
+                    SELECT COUNT(*) AS n FROM visit_occurrence
+                    GROUP BY visit_occurrence_id HAVING COUNT(*) > 1)"""))[0]
+            dup_rows = int(dup_rows)
+            results.append({
+                "check_id": "FIELD_PK_DUPLICATE_VISIT_OCCURRENCE",
+                "check_name": "isPrimaryKeyDuplicate",
+                "check_level": "FIELD",
+                "cdm_table_name": "visit_occurrence",
+                "cdm_field_name": "visit_occurrence_id",
+                "check_description": "The number and percent of visit_occurrence rows sharing a visit_occurrence_id with another row (surrogate key collision, FR-C7/FR-C8).",
+                "num_violated_rows": dup_rows,
+                "pct_violated_rows": round(dup_rows / vo_total * 100.0, 2),
+                "num_denominator_rows": vo_total,
+                "execution_status": "PASSED" if dup_rows == 0 else "FAILED",
+                "failed": dup_rows > 0,
+            })
+
+
+def _dqd_concept_checks(con, probe: _DqdProbe, results: list[dict[str, Any]]) -> None:
+    """CONCEPT level: non-zero concept ids are standard concepts."""
+    concept_fields = [
+        ("condition_occurrence", "condition_concept_id"),
+        ("drug_exposure", "drug_concept_id"),
+        ("procedure_occurrence", "procedure_concept_id"),
+        ("measurement", "measurement_concept_id"),
+    ]
+    for tbl, fld in concept_fields:
+        if not probe.has_table(tbl):
+            continue
+        total = probe.row_count(tbl)
+        if total == 0:
+            continue
+
+        # Standard concept conformance (concepts != 0 should have standard_concept = 'S')
+        non_std_count = fetchone(con.execute(f"""
+            SELECT COUNT(*) FROM {tbl} t
+            LEFT JOIN concept c ON t.{fld} = c.concept_id
+            -- an id absent from the vocabulary entirely is as unmapped as a non-standard one (M-14)
+            WHERE t.{fld} != 0 AND (c.concept_id IS NULL OR c.standard_concept != 'S' OR c.standard_concept IS NULL);
+        """))[0]
+        pct_non_std = round((non_std_count / total * 100.0), 2)
+        results.append({
+            "check_id": f"CONCEPT_STANDARD_{tbl.upper()}_{fld.upper()}",
+            "check_name": "standardConceptRecordCompleteness",
+            "check_level": "CONCEPT",
+            "cdm_table_name": tbl,
+            "cdm_field_name": fld,
+            "check_description": f"The number and percent of non-zero concept records in {tbl}.{fld} that map to a non-standard concept.",
+            "num_violated_rows": non_std_count,
+            "pct_violated_rows": pct_non_std,
+            "num_denominator_rows": total,
+            "execution_status": "PASSED" if non_std_count == 0 else "FAILED",
+            "failed": non_std_count > 0,
+        })
+
+
+def _dqd_temporal_checks(con, probe: _DqdProbe, results: list[dict[str, Any]]) -> None:
+    """TEMPORAL level: spans do not end before they start, and events do not precede birth."""
+    span_tables = [
+        ("observation_period", "observation_period_start_date", "observation_period_end_date"),
+        ("visit_occurrence", "visit_start_date", "visit_end_date"),
+        ("condition_occurrence", "condition_start_date", "condition_end_date"),
+        ("drug_exposure", "drug_exposure_start_date", "drug_exposure_end_date"),
+    ]
+    for tbl, start_f, end_f in span_tables:
+        if not probe.has_table(tbl):
+            continue
+        total = probe.row_count(tbl)
+        if total == 0:
+            continue
+
+        viol_cnt = fetchone(con.execute(f"""
+            SELECT COUNT(*) FROM {tbl}
+            WHERE {start_f} IS NOT NULL 
+              AND {end_f} IS NOT NULL 
+              AND {start_f} > {end_f};
+        """))[0]
+        pct = round((viol_cnt / total * 100.0), 2)
+        results.append({
+            "check_id": f"TEMPORAL_START_BEFORE_END_{tbl.upper()}",
+            "check_name": "plausibleTemporalAfter",
+            "check_level": "TEMPORAL",
+            "cdm_table_name": tbl,
+            "cdm_field_name": f"{start_f}, {end_f}",
+            "check_description": f"The number and percent of records in {tbl} where {start_f} occurs after {end_f}.",
+            "num_violated_rows": viol_cnt,
+            "pct_violated_rows": pct,
+            "num_denominator_rows": total,
+            "execution_status": "PASSED" if viol_cnt == 0 else "FAILED",
+            "failed": viol_cnt > 0,
+        })
+
+    # Birth before event checks
+    if probe.has_table("person"):
+        event_tables = [
+            ("condition_occurrence", "condition_start_date"),
+            ("drug_exposure", "drug_exposure_start_date"),
+            ("visit_occurrence", "visit_start_date"),
+            ("procedure_occurrence", "procedure_date"),
+            ("measurement", "measurement_date"),
+        ]
+        for tbl, dt_f in event_tables:
+            if not probe.has_table(tbl):
+                continue
+            total = probe.row_count(tbl)
+            if total == 0:
+                continue
+
+            pre_birth_cnt = fetchone(con.execute(f"""
+                SELECT COUNT(*) FROM {tbl} t
+                JOIN person p ON t.person_id = p.person_id
+                WHERE t.{dt_f} < make_date(p.year_of_birth, COALESCE(p.month_of_birth, 1), COALESCE(p.day_of_birth, 1));
+            """))[0]
+            pct = round((pre_birth_cnt / total * 100.0), 2)
+            results.append({
+                "check_id": f"TEMPORAL_BIRTH_BEFORE_EVENT_{tbl.upper()}",
+                "check_name": "plausibleTemporalBirth",
+                "check_level": "TEMPORAL",
+                "cdm_table_name": tbl,
+                "cdm_field_name": dt_f,
+                "check_description": f"The number and percent of records in {tbl} with an event date preceding patient birth date.",
+                "num_violated_rows": pre_birth_cnt,
+                "pct_violated_rows": pct,
+                "num_denominator_rows": total,
+                "execution_status": "PASSED" if pre_birth_cnt == 0 else "FAILED",
+                "failed": pre_birth_cnt > 0,
+            })
+
+
+def _dqd_year_of_birth_check(con, probe: _DqdProbe, results: list[dict[str, Any]]) -> None:
+    """FIELD level: plausible year of birth, 1850 to this year (the catalog's plausibleValueLow / High)."""
+    this_year = datetime.date.today().year
+    n_total, n_bad = fetchone(con.execute(
+        f"SELECT count(year_of_birth), count(*) FILTER (WHERE year_of_birth < 1850 OR year_of_birth > {this_year}) FROM person"))
+    results.append({
+        "check_id": "FIELD_PLAUSIBLE_YEAR_OF_BIRTH_PERSON",
+        "check_name": "plausibleYearOfBirth",
+        "check_level": "FIELD",
+        "cdm_table_name": "person",
+        "cdm_field_name": "year_of_birth",
+        "check_description": f"person.year_of_birth lies within [1850, {this_year}].",
+        "num_violated_rows": int(n_bad),
+        "pct_violated_rows": round(100.0 * n_bad / n_total, 4) if n_total else 0.0,
+        "num_denominator_rows": int(n_total),
+        "execution_status": "FAILED" if n_bad else "PASSED",
+        "failed": n_bad > 0,
+    })
+
+
+def _dqd_date_range_checks(con, probe: _DqdProbe, results: list[dict[str, Any]], plausible_date_range: tuple[Any, Any],
+                           date_fail_threshold_pct: float) -> None:
+    """FIELD level: plausibleDateRange on every *_date column of the clinical tables."""
+    lo, hi = plausible_date_range
+    lo_s = str(lo) if lo is not None else "1900-01-01"
+    hi_s = str(hi) if hi is not None else datetime.date.today().isoformat()
+    for tbl in _PLAUSIBLE_DATE_TABLES:
+        if not probe.has_table(tbl):
+            continue
+        cols = [r[0] for r in con.execute(
+            "SELECT column_name FROM information_schema.columns WHERE lower(table_name) = ? "
+            "AND lower(column_name) LIKE '%!_date' ESCAPE '!' AND upper(data_type) IN ('DATE') "
+            "ORDER BY ordinal_position", [tbl]).fetchall()]
+        for col in cols:
+            lo_lit, hi_lit = f"DATE '{lo_s}'", f"DATE '{hi_s}'"
+            n_total, n_bad, n_early, n_late = fetchone(con.execute(
+                f'SELECT count("{col}"), '
+                f'count(*) FILTER (WHERE "{col}" < {lo_lit} OR "{col}" > {hi_lit}), '
+                f'count(*) FILTER (WHERE "{col}" < {lo_lit}), '
+                f'count(*) FILTER (WHERE "{col}" > {hi_lit}) FROM {tbl}'))
+            pct = (100.0 * n_bad / n_total) if n_total else 0.0
+            failed = pct > date_fail_threshold_pct
+            results.append({
+                "check_id": f"FIELD_PLAUSIBLE_DATE_RANGE_{tbl.upper()}_{col.upper()}",
+                "check_name": "plausibleDateRange",
+                "check_level": "FIELD",
+                "cdm_table_name": tbl,
+                "cdm_field_name": col,
+                "check_description": f"{tbl}.{col} lies within [{lo_s}, {hi_s}].",
+                "num_violated_rows": int(n_bad),
+                "num_before_lower_bound": int(n_early),
+                "num_after_upper_bound": int(n_late),
+                "pct_violated_rows": round(pct, 4),
+                "num_denominator_rows": int(n_total),
+                "execution_status": "FAILED" if failed else "PASSED",
+                "failed": failed,
+            })
+
+
+def _dqd_observation_period_check(con, probe: _DqdProbe, results: list[dict[str, Any]], plausible_date_range: tuple[Any, Any],
+                                  observation_period_min: Any) -> None:
+    """FIELD level (FR-C10): placeholder starts (1840-12-31, 1899-12-30, 1900-01-01), build-date ends and inverted periods.
+    Independent of plausible_date_range[0], which defaults to 1950."""
+    op_lo = datetime.date.fromisoformat(str(observation_period_min)[:10]).isoformat()
+    op_hi = datetime.date.fromisoformat(str(plausible_date_range[1])[:10]).isoformat()             if plausible_date_range[1] is not None else datetime.date.today().isoformat()
+    n_total, n_bad, n_early, n_late, n_inv = fetchone(con.execute(
+        "SELECT count(*), "
+        f"count(*) FILTER (WHERE observation_period_start_date < DATE '{op_lo}' "
+        f"OR observation_period_end_date > DATE '{op_hi}' "
+        "OR observation_period_end_date < observation_period_start_date), "
+        f"count(*) FILTER (WHERE observation_period_start_date < DATE '{op_lo}'), "
+        f"count(*) FILTER (WHERE observation_period_end_date > DATE '{op_hi}'), "
+        "count(*) FILTER (WHERE observation_period_end_date < observation_period_start_date) "
+        "FROM observation_period"))
+    if n_total:
+        pct = 100.0 * n_bad / n_total
+        results.append({
+            "check_id": "FIELD_PLAUSIBLE_OBSERVATION_PERIOD",
+            "check_name": "plausibleObservationPeriod",
+            "check_level": "FIELD",
+            "cdm_table_name": "observation_period",
+            "cdm_field_name": "observation_period_start_date",
+            "check_description": (f"observation_period starts on or after {op_lo}, ends on or before {op_hi} "
+                                  "and does not end before it starts (FR-C10)."),
+            "num_violated_rows": int(n_bad),
+            "num_before_lower_bound": int(n_early),
+            "num_after_upper_bound": int(n_late),
+            "num_inverted": int(n_inv),
+            "pct_violated_rows": round(pct, 4),
+            "num_denominator_rows": int(n_total),
+            "execution_status": "FAILED" if n_bad > 0 else "PASSED",
+            "failed": n_bad > 0,
+        })
+
+
+def _dqd_report(results: list[dict[str, Any]], cdm_version: str, output_json: str | Path | None) -> dict[str, Any]:
+    """The OHDSI DQD dictionary (Metadata, Overview, CheckResults), written to ``output_json`` when given."""
+    # Overview aggregation
+    total_checks = len(results)
+    failed_checks = sum(1 for r in results if r["failed"])
+    passed_checks = total_checks - failed_checks
+    pct_passed = round((passed_checks / total_checks * 100.0), 2) if total_checks > 0 else 100.0
+
+    dqd_dict = {
+        "Metadata": {
+            "cdm_version": cdm_version,
+            "dqa_tool": "omop-duck-db native DQD engine",
+            "execution_timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        },
+        "Overview": {
+            "count_total": total_checks,
+            "count_passed": passed_checks,
+            "count_failed": failed_checks,
+            "percent_passed": pct_passed,
+        },
+        "CheckResults": results,
+    }
+
+    if output_json is not None:
+        p = Path(output_json)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(strict_dumps(dqd_dict, indent=2))
+
+    return dqd_dict
+
+
 def run_dqd(
     con: duckdb.DuckDBPyConnection,
     output_json: str | Path | None = None,
@@ -67,471 +565,28 @@ def run_dqd(
     if not check_levels_set <= _known_levels:
         raise ValueError(f"Unknown check_levels {sorted(check_levels_set - _known_levels)}; expected a subset of {sorted(_known_levels)}.")
     results: list[dict[str, Any]] = []
+    probe = _DqdProbe(con)
 
-    def _has_table(tbl: str) -> bool:
-        cnt = fetchone(con.execute(f"SELECT COUNT(*) FROM information_schema.tables WHERE lower(table_name) = '{tbl.lower()}';"))[0]
-        return cnt > 0
-
-    def _get_row_count(tbl: str) -> int:
-        if not _has_table(tbl):
-            return 0
-        return fetchone(con.execute(f"SELECT COUNT(*) FROM {tbl};"))[0]
-
-    # Core CDM tables
-    tables = [
-        "person", "observation_period", "visit_occurrence", "condition_occurrence",
-        "procedure_occurrence", "drug_exposure", "measurement", "death", "care_site",
-        "provider", "location", "cdm_source", "concept"
-    ]
-
-    # 1. TABLE CHECKS
     if "TABLE" in check_levels_set:
-        for tbl in tables:
-            exists = _has_table(tbl)
-            row_cnt = _get_row_count(tbl) if exists else 0
-            is_required = tbl in ("person", "observation_period", "visit_occurrence", "cdm_source")
-            failed = (not exists) if is_required else False
-
-            results.append({
-                "check_id": f"TABLE_EXISTS_{tbl.upper()}",
-                "check_name": "cdmTable",
-                "check_level": "TABLE",
-                "cdm_table_name": tbl,
-                "cdm_field_name": None,
-                "check_description": f"Verifies that required table {tbl} is present in the CDM.",
-                "num_violated_rows": 0 if exists else 1,
-                "pct_violated_rows": 0.0 if exists else 100.0,
-                "num_denominator_rows": 1,
-                "execution_status": "PASSED" if not failed else "FAILED",
-                "failed": failed,
-            })
-
-            if exists and is_required:
-                empty_failed = (row_cnt == 0)
-                results.append({
-                    "check_id": f"TABLE_NOT_EMPTY_{tbl.upper()}",
-                    "check_name": "measurePersonCompleteness",
-                    "check_level": "TABLE",
-                    "cdm_table_name": tbl,
-                    "cdm_field_name": None,
-                    "check_description": f"Verifies that required table {tbl} contains clinical rows.",
-                    "num_violated_rows": 1 if empty_failed else 0,
-                    "pct_violated_rows": 100.0 if empty_failed else 0.0,
-                    "num_denominator_rows": 1,
-                    "execution_status": "PASSED" if not empty_failed else "FAILED",
-                    "failed": empty_failed,
-                })
-
-    # 2. FIELD CHECKS (Nullability, PK uniqueness, FK integrity)
+        _dqd_table_checks(con, probe, results)
     if "FIELD" in check_levels_set:
-        required_fields = [
-            ("person", "person_id"),
-            ("person", "gender_concept_id"),
-            ("person", "year_of_birth"),
-            ("observation_period", "observation_period_id"),
-            ("observation_period", "person_id"),
-            ("observation_period", "observation_period_start_date"),
-            ("observation_period", "observation_period_end_date"),
-            ("visit_occurrence", "visit_occurrence_id"),
-            ("visit_occurrence", "person_id"),
-            ("visit_occurrence", "visit_concept_id"),
-            ("visit_occurrence", "visit_start_date"),
-            ("condition_occurrence", "condition_occurrence_id"),
-            ("condition_occurrence", "person_id"),
-            ("condition_occurrence", "condition_concept_id"),
-            ("condition_occurrence", "condition_start_date"),
-            ("drug_exposure", "drug_exposure_id"),
-            ("drug_exposure", "person_id"),
-            ("drug_exposure", "drug_concept_id"),
-            ("drug_exposure", "drug_exposure_start_date"),
-            ("procedure_occurrence", "procedure_occurrence_id"),
-            ("procedure_occurrence", "person_id"),
-            ("procedure_occurrence", "procedure_concept_id"),
-            ("procedure_occurrence", "procedure_date"),
-            ("measurement", "measurement_id"),
-            ("measurement", "person_id"),
-            ("measurement", "measurement_concept_id"),
-            ("measurement", "measurement_date"),
-        ]
-
-        for tbl, fld in required_fields:
-            if not _has_table(tbl):
-                continue
-            total = _get_row_count(tbl)
-            if total == 0:
-                continue
-
-            null_count = fetchone(con.execute(f"SELECT COUNT(*) FROM {tbl} WHERE {fld} IS NULL;"))[0]
-            pct = round((null_count / total * 100.0), 2)
-            results.append({
-                "check_id": f"FIELD_NOT_NULL_{tbl.upper()}_{fld.upper()}",
-                "check_name": "cdmField",
-                "check_level": "FIELD",
-                "cdm_table_name": tbl,
-                "cdm_field_name": fld,
-                "check_description": f"The number and percent of records with a NULL value in the {fld} field of the {tbl} table.",
-                "num_violated_rows": null_count,
-                "pct_violated_rows": pct,
-                "num_denominator_rows": total,
-                "execution_status": "PASSED" if null_count == 0 else "FAILED",
-                "failed": null_count > 0,
-            })
-
-        # Primary Key Uniqueness
-        pk_fields = [
-            ("person", "person_id"),
-            ("observation_period", "observation_period_id"),
-            ("visit_occurrence", "visit_occurrence_id"),
-            ("condition_occurrence", "condition_occurrence_id"),
-            ("drug_exposure", "drug_exposure_id"),
-            ("procedure_occurrence", "procedure_occurrence_id"),
-            ("measurement", "measurement_id"),
-            ("care_site", "care_site_id"),
-            ("provider", "provider_id"),
-            ("location", "location_id"),
-        ]
-        for tbl, pk in pk_fields:
-            if not _has_table(tbl):
-                continue
-            total = _get_row_count(tbl)
-            if total == 0:
-                continue
-            dup_count = fetchone(con.execute(f"SELECT COUNT(*) - COUNT(DISTINCT {pk}) FROM {tbl};"))[0]
-            pct = round((dup_count / total * 100.0), 2)
-            results.append({
-                "check_id": f"FIELD_PK_UNIQUE_{tbl.upper()}_{pk.upper()}",
-                "check_name": "isPrimaryKey",
-                "check_level": "FIELD",
-                "cdm_table_name": tbl,
-                "cdm_field_name": pk,
-                "check_description": f"Verifies that primary key {pk} in table {tbl} is unique.",
-                "num_violated_rows": dup_count,
-                "pct_violated_rows": pct,
-                "num_denominator_rows": total,
-                "execution_status": "PASSED" if dup_count == 0 else "FAILED",
-                "failed": dup_count > 0,
-            })
-
-        # Foreign Key Integrity: person_id in clinical occurrence tables exists in person
-        fk_tables = [
-            "observation_period", "visit_occurrence", "condition_occurrence",
-            "drug_exposure", "procedure_occurrence", "measurement"
-        ]
-        if _has_table("person"):
-            for tbl in fk_tables:
-                if not _has_table(tbl):
-                    continue
-                total = _get_row_count(tbl)
-                if total == 0:
-                    continue
-                orphan_count = fetchone(con.execute(f"""
-                    SELECT COUNT(*) FROM {tbl} t
-                    LEFT JOIN person p ON t.person_id = p.person_id
-                    WHERE p.person_id IS NULL;
-                """))[0]
-                pct = round((orphan_count / total * 100.0), 2)
-                results.append({
-                    "check_id": f"FIELD_FK_PERSON_{tbl.upper()}",
-                    "check_name": "fkPerson",
-                    "check_level": "FIELD",
-                    "cdm_table_name": tbl,
-                    "cdm_field_name": "person_id",
-                    "check_description": f"The number and percent of records in {tbl} with a person_id that does not exist in person.",
-                    "num_violated_rows": orphan_count,
-                    "pct_violated_rows": pct,
-                    "num_denominator_rows": total,
-                    "execution_status": "PASSED" if orphan_count == 0 else "FAILED",
-                    "failed": orphan_count > 0,
-                })
-
-        # Relational Person-Visit Consistency (FR-C7):
-        # When a clinical table record has a non-null visit_occurrence_id,
-        # its person_id must match the linked visit_occurrence.person_id.
-        fk_visit_tables = [
-            "condition_occurrence", "procedure_occurrence", "drug_exposure",
-            "measurement", "observation", "device_exposure"
-        ]
-        if _has_table("visit_occurrence"):
-            for tbl in fk_visit_tables:
-                if not _has_table(tbl):
-                    continue
-                total = _get_row_count(tbl)
-                if total == 0:
-                    continue
-                linked_total = fetchone(con.execute(f"SELECT COUNT(*) FROM {tbl} WHERE visit_occurrence_id IS NOT NULL;"))[0]
-                if linked_total == 0:
-                    continue
-                mismatch_count = fetchone(con.execute(f"""
-                    SELECT COUNT(*) FROM {tbl} t
-                    JOIN visit_occurrence vo ON t.visit_occurrence_id = vo.visit_occurrence_id
-                    WHERE t.visit_occurrence_id IS NOT NULL AND t.person_id != vo.person_id;
-                """))[0]
-                pct = round((mismatch_count / linked_total * 100.0), 2)
-                results.append({
-                    "check_id": f"FIELD_FK_PERSON_VISIT_CONSISTENCY_{tbl.upper()}",
-                    "check_name": "fkPersonVisitConsistency",
-                    "check_level": "FIELD",
-                    "cdm_table_name": tbl,
-                    "cdm_field_name": "visit_occurrence_id",
-                    "check_description": f"The number and percent of records in {tbl} where person_id does not match the linked visit_occurrence.person_id (FR-C7).",
-                    "num_violated_rows": mismatch_count,
-                    "pct_violated_rows": pct,
-                    "num_denominator_rows": linked_total,
-                    "execution_status": "PASSED" if mismatch_count == 0 else "FAILED",
-                    "failed": mismatch_count > 0,
-                })
-
-    # Duplicate visit_occurrence_id (FR-C7): a primary-key collision silently merges two visits.
+        _dqd_not_null_checks(con, probe, results)
+        _dqd_primary_key_checks(con, probe, results)
+        _dqd_person_fk_checks(con, probe, results)
+        _dqd_person_visit_checks(con, probe, results)
     if "TABLE" in check_levels_set or "FIELD" in check_levels_set:
-        if _has_table("visit_occurrence"):
-            vo_total = _get_row_count("visit_occurrence")
-            if vo_total > 0:
-                dup_rows = fetchone(con.execute("""
-                    SELECT COALESCE(SUM(n), 0) FROM (
-                        SELECT COUNT(*) AS n FROM visit_occurrence
-                        GROUP BY visit_occurrence_id HAVING COUNT(*) > 1)"""))[0]
-                dup_rows = int(dup_rows)
-                results.append({
-                    "check_id": "FIELD_PK_DUPLICATE_VISIT_OCCURRENCE",
-                    "check_name": "isPrimaryKeyDuplicate",
-                    "check_level": "FIELD",
-                    "cdm_table_name": "visit_occurrence",
-                    "cdm_field_name": "visit_occurrence_id",
-                    "check_description": "The number and percent of visit_occurrence rows sharing a visit_occurrence_id with another row (surrogate key collision, FR-C7/FR-C8).",
-                    "num_violated_rows": dup_rows,
-                    "pct_violated_rows": round(dup_rows / vo_total * 100.0, 2),
-                    "num_denominator_rows": vo_total,
-                    "execution_status": "PASSED" if dup_rows == 0 else "FAILED",
-                    "failed": dup_rows > 0,
-                })
-
-    # 3. CONCEPT CHECKS (Standard concepts conformance & Unmapped audit)
-    if "CONCEPT" in check_levels_set and _has_table("concept") and _get_row_count("concept") > 0:
-        concept_fields = [
-            ("condition_occurrence", "condition_concept_id"),
-            ("drug_exposure", "drug_concept_id"),
-            ("procedure_occurrence", "procedure_concept_id"),
-            ("measurement", "measurement_concept_id"),
-        ]
-        for tbl, fld in concept_fields:
-            if not _has_table(tbl):
-                continue
-            total = _get_row_count(tbl)
-            if total == 0:
-                continue
-
-            # Standard concept conformance (concepts != 0 should have standard_concept = 'S')
-            non_std_count = fetchone(con.execute(f"""
-                SELECT COUNT(*) FROM {tbl} t
-                LEFT JOIN concept c ON t.{fld} = c.concept_id
-                -- an id absent from the vocabulary entirely is as unmapped as a non-standard one (M-14)
-                WHERE t.{fld} != 0 AND (c.concept_id IS NULL OR c.standard_concept != 'S' OR c.standard_concept IS NULL);
-            """))[0]
-            pct_non_std = round((non_std_count / total * 100.0), 2)
-            results.append({
-                "check_id": f"CONCEPT_STANDARD_{tbl.upper()}_{fld.upper()}",
-                "check_name": "standardConceptRecordCompleteness",
-                "check_level": "CONCEPT",
-                "cdm_table_name": tbl,
-                "cdm_field_name": fld,
-                "check_description": f"The number and percent of non-zero concept records in {tbl}.{fld} that map to a non-standard concept.",
-                "num_violated_rows": non_std_count,
-                "pct_violated_rows": pct_non_std,
-                "num_denominator_rows": total,
-                "execution_status": "PASSED" if non_std_count == 0 else "FAILED",
-                "failed": non_std_count > 0,
-            })
-
-    # 4. TEMPORAL CHECKS
+        _dqd_duplicate_visit_check(con, probe, results)
+    if "CONCEPT" in check_levels_set and probe.has_table("concept") and probe.row_count("concept") > 0:
+        _dqd_concept_checks(con, probe, results)
     if "TEMPORAL" in check_levels_set:
-        span_tables = [
-            ("observation_period", "observation_period_start_date", "observation_period_end_date"),
-            ("visit_occurrence", "visit_start_date", "visit_end_date"),
-            ("condition_occurrence", "condition_start_date", "condition_end_date"),
-            ("drug_exposure", "drug_exposure_start_date", "drug_exposure_end_date"),
-        ]
-        for tbl, start_f, end_f in span_tables:
-            if not _has_table(tbl):
-                continue
-            total = _get_row_count(tbl)
-            if total == 0:
-                continue
-
-            viol_cnt = fetchone(con.execute(f"""
-                SELECT COUNT(*) FROM {tbl}
-                WHERE {start_f} IS NOT NULL 
-                  AND {end_f} IS NOT NULL 
-                  AND {start_f} > {end_f};
-            """))[0]
-            pct = round((viol_cnt / total * 100.0), 2)
-            results.append({
-                "check_id": f"TEMPORAL_START_BEFORE_END_{tbl.upper()}",
-                "check_name": "plausibleTemporalAfter",
-                "check_level": "TEMPORAL",
-                "cdm_table_name": tbl,
-                "cdm_field_name": f"{start_f}, {end_f}",
-                "check_description": f"The number and percent of records in {tbl} where {start_f} occurs after {end_f}.",
-                "num_violated_rows": viol_cnt,
-                "pct_violated_rows": pct,
-                "num_denominator_rows": total,
-                "execution_status": "PASSED" if viol_cnt == 0 else "FAILED",
-                "failed": viol_cnt > 0,
-            })
-
-        # Birth before event checks
-        if _has_table("person"):
-            event_tables = [
-                ("condition_occurrence", "condition_start_date"),
-                ("drug_exposure", "drug_exposure_start_date"),
-                ("visit_occurrence", "visit_start_date"),
-                ("procedure_occurrence", "procedure_date"),
-                ("measurement", "measurement_date"),
-            ]
-            for tbl, dt_f in event_tables:
-                if not _has_table(tbl):
-                    continue
-                total = _get_row_count(tbl)
-                if total == 0:
-                    continue
-
-                pre_birth_cnt = fetchone(con.execute(f"""
-                    SELECT COUNT(*) FROM {tbl} t
-                    JOIN person p ON t.person_id = p.person_id
-                    WHERE t.{dt_f} < make_date(p.year_of_birth, COALESCE(p.month_of_birth, 1), COALESCE(p.day_of_birth, 1));
-                """))[0]
-                pct = round((pre_birth_cnt / total * 100.0), 2)
-                results.append({
-                    "check_id": f"TEMPORAL_BIRTH_BEFORE_EVENT_{tbl.upper()}",
-                    "check_name": "plausibleTemporalBirth",
-                    "check_level": "TEMPORAL",
-                    "cdm_table_name": tbl,
-                    "cdm_field_name": dt_f,
-                    "check_description": f"The number and percent of records in {tbl} with an event date preceding patient birth date.",
-                    "num_violated_rows": pre_birth_cnt,
-                    "pct_violated_rows": pct,
-                    "num_denominator_rows": total,
-                    "execution_status": "PASSED" if pre_birth_cnt == 0 else "FAILED",
-                    "failed": pre_birth_cnt > 0,
-                })
-
-    # 2a. plausible year of birth: 1850 to this year, the bounds of the catalog's plausibleValueLow / High
-    if "FIELD" in check_levels_set and _get_row_count("person") > 0:
-        this_year = datetime.date.today().year
-        n_total, n_bad = fetchone(con.execute(
-            f"SELECT count(year_of_birth), count(*) FILTER (WHERE year_of_birth < 1850 OR year_of_birth > {this_year}) FROM person"))
-        results.append({
-            "check_id": "FIELD_PLAUSIBLE_YEAR_OF_BIRTH_PERSON",
-            "check_name": "plausibleYearOfBirth",
-            "check_level": "FIELD",
-            "cdm_table_name": "person",
-            "cdm_field_name": "year_of_birth",
-            "check_description": f"person.year_of_birth lies within [1850, {this_year}].",
-            "num_violated_rows": int(n_bad),
-            "pct_violated_rows": round(100.0 * n_bad / n_total, 4) if n_total else 0.0,
-            "num_denominator_rows": int(n_total),
-            "execution_status": "FAILED" if n_bad else "PASSED",
-            "failed": n_bad > 0,
-        })
-
-    # 2b. plausibleDateRange on every *_date column of the clinical tables
+        _dqd_temporal_checks(con, probe, results)
+    if "FIELD" in check_levels_set and probe.row_count("person") > 0:
+        _dqd_year_of_birth_check(con, probe, results)
     if "FIELD" in check_levels_set:
-        lo, hi = plausible_date_range
-        lo_s = str(lo) if lo is not None else "1900-01-01"
-        hi_s = str(hi) if hi is not None else datetime.date.today().isoformat()
-        for tbl in _PLAUSIBLE_DATE_TABLES:
-            if not _has_table(tbl):
-                continue
-            cols = [r[0] for r in con.execute(
-                "SELECT column_name FROM information_schema.columns WHERE lower(table_name) = ? "
-                "AND lower(column_name) LIKE '%!_date' ESCAPE '!' AND upper(data_type) IN ('DATE') "
-                "ORDER BY ordinal_position", [tbl]).fetchall()]
-            for col in cols:
-                lo_lit, hi_lit = f"DATE '{lo_s}'", f"DATE '{hi_s}'"
-                n_total, n_bad, n_early, n_late = fetchone(con.execute(
-                    f'SELECT count("{col}"), '
-                    f'count(*) FILTER (WHERE "{col}" < {lo_lit} OR "{col}" > {hi_lit}), '
-                    f'count(*) FILTER (WHERE "{col}" < {lo_lit}), '
-                    f'count(*) FILTER (WHERE "{col}" > {hi_lit}) FROM {tbl}'))
-                pct = (100.0 * n_bad / n_total) if n_total else 0.0
-                failed = pct > date_fail_threshold_pct
-                results.append({
-                    "check_id": f"FIELD_PLAUSIBLE_DATE_RANGE_{tbl.upper()}_{col.upper()}",
-                    "check_name": "plausibleDateRange",
-                    "check_level": "FIELD",
-                    "cdm_table_name": tbl,
-                    "cdm_field_name": col,
-                    "check_description": f"{tbl}.{col} lies within [{lo_s}, {hi_s}].",
-                    "num_violated_rows": int(n_bad),
-                    "num_before_lower_bound": int(n_early),
-                    "num_after_upper_bound": int(n_late),
-                    "pct_violated_rows": round(pct, 4),
-                    "num_denominator_rows": int(n_total),
-                    "execution_status": "FAILED" if failed else "PASSED",
-                    "failed": failed,
-                })
-
-    # 2c. plausibleObservationPeriod (FR-C10): placeholder starts (1840-12-31, 1899-12-30, 1900-01-01), build-date ends
-    # and inverted periods. Independent of plausible_date_range[0], which defaults to 1950.
-    if "FIELD" in check_levels_set and _has_table("observation_period"):
-        op_lo = datetime.date.fromisoformat(str(observation_period_min)[:10]).isoformat()
-        op_hi = datetime.date.fromisoformat(str(plausible_date_range[1])[:10]).isoformat()             if plausible_date_range[1] is not None else datetime.date.today().isoformat()
-        n_total, n_bad, n_early, n_late, n_inv = fetchone(con.execute(
-            "SELECT count(*), "
-            f"count(*) FILTER (WHERE observation_period_start_date < DATE '{op_lo}' "
-            f"OR observation_period_end_date > DATE '{op_hi}' "
-            "OR observation_period_end_date < observation_period_start_date), "
-            f"count(*) FILTER (WHERE observation_period_start_date < DATE '{op_lo}'), "
-            f"count(*) FILTER (WHERE observation_period_end_date > DATE '{op_hi}'), "
-            "count(*) FILTER (WHERE observation_period_end_date < observation_period_start_date) "
-            "FROM observation_period"))
-        if n_total:
-            pct = 100.0 * n_bad / n_total
-            results.append({
-                "check_id": "FIELD_PLAUSIBLE_OBSERVATION_PERIOD",
-                "check_name": "plausibleObservationPeriod",
-                "check_level": "FIELD",
-                "cdm_table_name": "observation_period",
-                "cdm_field_name": "observation_period_start_date",
-                "check_description": (f"observation_period starts on or after {op_lo}, ends on or before {op_hi} "
-                                      "and does not end before it starts (FR-C10)."),
-                "num_violated_rows": int(n_bad),
-                "num_before_lower_bound": int(n_early),
-                "num_after_upper_bound": int(n_late),
-                "num_inverted": int(n_inv),
-                "pct_violated_rows": round(pct, 4),
-                "num_denominator_rows": int(n_total),
-                "execution_status": "FAILED" if n_bad > 0 else "PASSED",
-                "failed": n_bad > 0,
-            })
-
-    # Overview aggregation
-    total_checks = len(results)
-    failed_checks = sum(1 for r in results if r["failed"])
-    passed_checks = total_checks - failed_checks
-    pct_passed = round((passed_checks / total_checks * 100.0), 2) if total_checks > 0 else 100.0
-
-    dqd_dict = {
-        "Metadata": {
-            "cdm_version": cdm_version,
-            "dqa_tool": "omop-duck-db native DQD engine",
-            "execution_timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        },
-        "Overview": {
-            "count_total": total_checks,
-            "count_passed": passed_checks,
-            "count_failed": failed_checks,
-            "percent_passed": pct_passed,
-        },
-        "CheckResults": results,
-    }
-
-    if output_json is not None:
-        p = Path(output_json)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        with open(p, "w", encoding="utf-8") as f:
-            f.write(strict_dumps(dqd_dict, indent=2))
-
-    return dqd_dict
+        _dqd_date_range_checks(con, probe, results, plausible_date_range, date_fail_threshold_pct)
+    if "FIELD" in check_levels_set and probe.has_table("observation_period"):
+        _dqd_observation_period_check(con, probe, results, plausible_date_range, observation_period_min)
+    return _dqd_report(results, cdm_version, output_json)
 
 # ----------------------------------------------------------------------------------------
 # sanitize_measurements: physiologic-range and outlier sanitization (RFC 6.1)

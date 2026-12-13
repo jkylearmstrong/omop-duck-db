@@ -229,6 +229,27 @@ test_that("crosswalk CSV, inline source values, ATC codes, and validation", {
   expect_error(extract_medication_classes(con, "med_cohort", SPECS, strategy = "standard", return_audit = TRUE))
 })
 
+test_that("source strategy applies drug_type_concept_ids and unresolved classes are ignored by default, as in Python", {
+  cdm <- med_cdm()
+  con <- cdm$con
+  on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
+  # every fixture row has drug_type_concept_id 32817
+  kept <- extract_medication_classes(con, "med_cohort", SPECS, strategy = "source", crosswalk = XWALK,
+                                     drug_type_concept_ids = 32817)
+  expect_equal(sum(kept$statin), 4)
+  dropped <- extract_medication_classes(con, "med_cohort", SPECS, strategy = "source", crosswalk = XWALK,
+                                        drug_type_concept_ids = 38000177)
+  expect_equal(sum(dropped$statin), 0)
+  both <- extract_medication_classes(con, "med_cohort", SPECS, strategy = "both", crosswalk = XWALK,
+                                     drug_type_concept_ids = 38000177)
+  expect_equal(sum(both$statin_source) + sum(both$statin_standard), 0)
+
+  bad <- list(nothing = list(atc_codes = "Z99ZZ"))
+  quiet <- expect_silent(extract_medication_classes(con, "med_cohort", bad, strategy = "standard"))
+  expect_equal(sum(quiet$nothing), 0)
+  expect_error(extract_medication_classes(con, "med_cohort", bad, strategy = "standard", on_unresolved = "raise"), "Z99ZZ")
+})
+
 test_that("the auditor flags discordant sites and computes kappa", {
   cdm <- med_cdm()
   con <- cdm$con

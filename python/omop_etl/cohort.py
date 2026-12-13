@@ -1501,6 +1501,236 @@ def persist_index_visits(con: duckdb.DuckDBPyConnection, cohort_table: str = "co
     return int(fetchone(con.execute(f"SELECT COUNT(*) FROM {table}"))[0])
 
 
+# ---- define_study_cohort, step by step (review F7: the function was one 500-line block). Each helper keeps the exact checks,
+# messages and order of the code it replaced; warnings use stacklevel=3 so they still point at the caller of define_study_cohort.
+
+def _apply_protocol_aliases(sample_stay_rule, random_seed, min_admit_date, max_admit_date, *, sampling_rule, one_per_patient,
+                            random_state, study_window):
+    """The protocol-level names (sample_stay_rule, random_seed, min/max_admit_date) folded into the engine's arguments."""
+    if sample_stay_rule is not None:
+        stay_rule = str(sample_stay_rule).strip().lower()
+        if stay_rule not in _SAMPLE_STAY_RULES:
+            raise ValueError(f"Unsupported sample_stay_rule '{sample_stay_rule}'. Use 'random', 'earliest' (or 'first'), 'latest' (or 'last') or 'all'.")
+        sampling_rule = _SAMPLE_STAY_RULES[stay_rule]
+        one_per_patient = stay_rule != "all"
+    if random_seed is not None:
+        random_state = random_seed
+    if min_admit_date is not None or max_admit_date is not None:
+        lo, hi = _resolve_study_window(study_window) if study_window is not None else (None, None)
+        new_lo = _iso_date(min_admit_date, "min_admit_date")
+        new_hi = _iso_date(max_admit_date, "max_admit_date")
+        if lo is not None and new_lo is not None and lo != new_lo:
+            raise ValueError(f"min_admit_date ({new_lo}) disagrees with study_window start ({lo}).")
+        if hi is not None and new_hi is not None and hi != new_hi:
+            raise ValueError(f"max_admit_date ({new_hi}) disagrees with study_window end ({hi}).")
+        study_window = (lo or new_lo, hi or new_hi)
+    return sampling_rule, one_per_patient, random_state, study_window
+
+
+def _resolve_sampling_and_age(sampling_rule, age_method) -> tuple[str, str]:
+    """Validated sampling rule and age method; warns (pointing at the caller of define_study_cohort) for year_difference."""
+    rule = str(sampling_rule).strip().lower()
+    if rule not in _SAMPLING_RULES:
+        raise ValueError(f"Unsupported sampling_rule '{sampling_rule}'. Use 'first' (alias 'earliest'), 'last', 'random' or 'stable_random'.")
+    method = str(age_method).strip().lower()
+    if method not in _AGE_METHODS:
+        raise ValueError(f"Unsupported age_method '{age_method}'. Use one of {_AGE_METHODS}.")
+    if method == "year_difference":
+        warnings.warn(
+            "age_method='year_difference' is deprecated: it counts calendar-year boundaries, so it overstates age "
+            "by one year before the birthday and admits people younger than min_age. Use the default "
+            "'completed_years'.", FutureWarning, stacklevel=3)
+    return rule, method
+
+
+def _resolve_stay_rules(outcome, label, min_los_days, exclude_in_hospital_death, followup_n, gap_n, verified):
+    """Length-of-stay floor, in-hospital-death exclusion and outcome window for the outcome, with their consistency checks."""
+    if min_los_days == "auto":
+        min_los = _AUTO_STAY_RULES[outcome][0]
+    else:
+        min_los = _whole_number(min_los_days, "min_los_days", minimum=0, allow_none=True)
+    if exclude_in_hospital_death == "auto":
+        exclude = _AUTO_STAY_RULES[outcome][1]
+    else:
+        exclude = _flag(exclude_in_hospital_death, "exclude_in_hospital_death")
+    if outcome == "in_hospital" and exclude:
+        raise ValueError(
+            "exclude_in_hospital_death=True cannot be combined with in-hospital mortality: it would remove every event."
+        )
+    if outcome in ("post_discharge", "composite") and not exclude:
+        raise ValueError(
+            "Post-discharge mortality and readmission_or_death need exclude_in_hospital_death=True: "
+            "stays that ended in death would otherwise be labelled as survivors."
+        )
+
+    needs_window = outcome in ("readmission", "post_discharge", "fixed_window", "composite")
+    if needs_window:
+        if followup_n is None:
+            raise ValueError(f"followup_days is required for target_outcome '{label}'.")
+        if gap_n >= followup_n:
+            raise ValueError(
+                f"Inconsistent windows: gap_days ({gap_n}) must be smaller than followup_days ({followup_n}); "
+                "the outcome window would be empty."
+            )
+    else:
+        if gap_n != 0:
+            raise ValueError(f"gap_days has no effect for target_outcome '{label}'; leave it at 0.")
+        if outcome == "none" and verified and followup_n is None:
+            raise ValueError(
+                "require_verified_followup=True needs followup_days when target_outcome='none'; "
+                "set require_verified_followup=False or provide followup_days."
+            )
+    window = followup_n if outcome != "in_hospital" else None
+    return min_los, exclude, window
+
+
+def _resolve_death_conventions(outcome, death_discharge_concept_ids, transfer_discharge_concept_ids, death_sources,
+                               followup_evidence):
+    """Death / transfer concepts, death sources and follow-up evidence: the outcome family's convention unless given."""
+    conv = _END_OF_LIFE_CONVENTIONS if outcome in _MORTALITY_FAMILIES else _READMISSION_CONVENTIONS
+    death_ids = conv["death_ids"] if death_discharge_concept_ids is None else _resolve_death_ids(
+        death_discharge_concept_ids, "death_discharge_concept_ids")
+    transfer_ids = conv["transfer_ids"] if transfer_discharge_concept_ids is None else (
+        () if not isinstance(transfer_discharge_concept_ids, numbers.Real) and len(list(transfer_discharge_concept_ids)) == 0
+        else _resolve_death_ids(transfer_discharge_concept_ids, "transfer_discharge_concept_ids"))
+    sources = conv["death_sources"] if death_sources is None else _resolve_choices(
+        death_sources, _DEATH_SOURCES, "death_sources")
+    evidence = conv["evidence"] if followup_evidence is None else _resolve_choices(
+        followup_evidence, _FOLLOWUP_EVIDENCE, "followup_evidence")
+    return death_ids, transfer_ids, sources, evidence
+
+
+def _resolve_outcome_cohort_id(outcome_cohort_id, outcome, cohort_id) -> int | None:
+    oid = _whole_number(outcome_cohort_id, "outcome_cohort_id", allow_none=True)
+    if oid is not None:
+        if outcome == "none":
+            raise ValueError("outcome_cohort_id cannot be used with target_outcome='none' (there are no outcome events).")
+        if oid == cohort_id:
+            raise ValueError("outcome_cohort_id must differ from cohort_definition_id.")
+    return oid
+
+
+def _resolve_metformin_pcos(value) -> str | None:
+    if value is True:
+        value = "icd10"
+    if value in (False, None, ""):
+        return None
+    if value in ("icd10", "snomed", "both"):
+        return str(value)
+    raise ValueError("exclude_metformin_only_prediabetes_pcos must be False, True, 'icd10', 'snomed' or 'both'; got "
+                     f"{value!r}.")
+
+
+def _resolve_still_in_hospital(con, schema, still_in_hospital_status) -> tuple[str, ...]:
+    """Upper-cased still-in-hospital discharge codes; empty (with a warning) when visit_occurrence lacks the column."""
+    sih: tuple[str, ...] = ()
+    if still_in_hospital_status:
+        sih = tuple(str(x).strip().upper() for x in ([still_in_hospital_status] if isinstance(still_in_hospital_status, str)
+                                                    else still_in_hospital_status) if str(x).strip())
+        vcols = {r[0].lower() for r in con.execute(f"DESCRIBE {'visit_occurrence' if schema is None else _quote_ident_path(schema, 'schema', 2) + '.visit_occurrence'}").fetchall()}
+        if sih and "discharged_to_source_value" not in vcols:
+            warnings.warn("still_in_hospital_status is set but visit_occurrence has no discharged_to_source_value; the step is skipped.",
+                          UserWarning, stacklevel=3)
+            sih = ()
+    return sih
+
+
+def _apply_episode_merge(con, spec, merge_episodes_days, visit_ids, outcome_ids):
+    """With merge_episodes_days, points the spec at a temporary episode view; returns (spec, merge days or None)."""
+    if merge_episodes_days is None:
+        return spec, None
+    merge_n = _whole_number(merge_episodes_days, "merge_episodes_days", minimum=0)
+    types = sorted(set(visit_ids or ()) | set(outcome_ids))
+    con.execute(f"CREATE OR REPLACE TEMP VIEW {_STUDY_EPISODES_VIEW} AS "
+                + episode_view_sql(con, _tbl(spec, "visit_occurrence"), types, merge_n))
+    return dataclasses.replace(spec, visit_table=_STUDY_EPISODES_VIEW), merge_n
+
+
+def _pin_persisted_keys(con, keys_path, spec):
+    """Loads an existing persist_keys file into the pinned-keys temp table; returns the spec flagged accordingly."""
+    if keys_path is None or not keys_path.exists():
+        return spec
+    pinned = pd.read_csv(keys_path)
+    if "visit_occurrence_id" not in pinned.columns:
+        raise ValueError(f"persist_keys file {str(keys_path)!r} needs a visit_occurrence_id column.")
+    con.register("_study_pinned_df", pinned[["visit_occurrence_id"]].dropna().astype("int64"))
+    try:
+        con.execute(f"CREATE OR REPLACE TEMP TABLE {_STUDY_PINNED_TABLE} AS SELECT * FROM _study_pinned_df")
+    finally:
+        con.unregister("_study_pinned_df")
+    return dataclasses.replace(spec, pinned_keys=True)
+
+
+def _resolve_auto_materialise(con, schema, materialise):
+    """materialise='auto': write unless the connection is read-only (then warn and do not write)."""
+    if materialise != "auto":
+        return materialise
+    if _database_is_read_only(con, schema):
+        warnings.warn(
+            "The connection is read-only, so the cohort was returned but not written to the cohort / "
+            "cohort_definition tables. Pass materialise=False to silence this warning.",
+            UserWarning,
+            stacklevel=3,
+        )
+        return False
+    return True
+
+
+def _execute_study(con, spec, *, one_per_patient, materialise, table_name, mat_kwargs, keys_path, attrition):
+    """Runs the engine (then drops the metformin-only and pinned-keys temp tables), rewrites persist_keys and adds attrition.
+
+    The caller creates the metformin-only table first, so that table's warning still points at the caller of define_study_cohort."""
+    try:
+        try:
+            df = _run_study_engine(con, spec, _STUDY_COLUMNS if one_per_patient else _STUDY_COLUMNS + ", stay_rank", materialise=materialise, table_name=table_name,
+                                   materialize_kwargs=mat_kwargs)
+        finally:
+            if spec.pinned_keys:
+                con.execute(f"DROP TABLE IF EXISTS {_STUDY_PINNED_TABLE}")
+        if keys_path is not None:
+            _write_index_keys(df, keys_path)
+
+        if attrition:
+            df.attrs["attrition"] = AttritionRecords(compute_attrition(
+                con, spec.cohort_id, _study_attrition_steps(spec), count_stays=not one_per_patient).to_dict("records"))   # list of dicts: a DataFrame in attrs breaks pd.concat (O5)
+    finally:
+        if spec.metformin_only_pcos:
+            con.execute(f"DROP TABLE IF EXISTS {_STUDY_METFORMIN_TABLE}")
+    return df
+
+
+def _study_definition(spec, *, visit_ids, outcome_ids, death_ids, sources, transfer_ids, evidence, diabetes_drug_rule,
+                      one_per_patient, merge_n, readmission_estimand) -> dict:
+    """The resolved settings stored in ``attrs['definition']``."""
+    return {
+        "visit_concept_ids": None if visit_ids is None else list(visit_ids),
+        "study_window": [spec.study_start, spec.study_end],
+        "min_age": spec.min_age,
+        "age_method": spec.age_method,
+        "min_los_days": spec.min_los_days,
+        "washin_days": spec.washin_days,
+        "followup_days": spec.window_days,
+        "gap_days": spec.gap_days,
+        "exclude_in_hospital_death": spec.exclude_death,
+        "target_outcome": spec.label,
+        "outcome_visit_concept_ids": list(outcome_ids),
+        "sampling_rule": spec.rule,
+        "random_state": spec.seed,
+        "require_verified_followup": spec.verified and _study_followup_applicable(spec),
+        "death_discharge_concept_ids": list(death_ids),
+        "death_sources": list(sources),
+        "transfer_discharge_concept_ids": list(transfer_ids),
+        "still_in_hospital_status": list(spec.still_in_hospital),
+        "diabetes_drug_rule": diabetes_drug_rule,
+        "exclude_metformin_only_prediabetes_pcos": spec.metformin_only_pcos,
+        "followup_evidence": list(evidence),
+        "readmission_estimand": readmission_estimand,
+        "one_per_patient": one_per_patient,
+        "merge_episodes_days": merge_n,
+        "schema": spec.schema,
+    }
+
+
 def define_study_cohort(
     con: duckdb.DuckDBPyConnection,
     *,
@@ -1789,23 +2019,9 @@ def define_study_cohort(
     ... )  # doctest: +SKIP
     >>> cohort.attrs["attrition"]  # doctest: +SKIP
     """
-    if sample_stay_rule is not None:
-        stay_rule = str(sample_stay_rule).strip().lower()
-        if stay_rule not in _SAMPLE_STAY_RULES:
-            raise ValueError(f"Unsupported sample_stay_rule '{sample_stay_rule}'. Use 'random', 'earliest' (or 'first'), 'latest' (or 'last') or 'all'.")
-        sampling_rule = _SAMPLE_STAY_RULES[stay_rule]
-        one_per_patient = stay_rule != "all"
-    if random_seed is not None:
-        random_state = random_seed
-    if min_admit_date is not None or max_admit_date is not None:
-        lo, hi = _resolve_study_window(study_window) if study_window is not None else (None, None)
-        new_lo = _iso_date(min_admit_date, "min_admit_date")
-        new_hi = _iso_date(max_admit_date, "max_admit_date")
-        if lo is not None and new_lo is not None and lo != new_lo:
-            raise ValueError(f"min_admit_date ({new_lo}) disagrees with study_window start ({lo}).")
-        if hi is not None and new_hi is not None and hi != new_hi:
-            raise ValueError(f"max_admit_date ({new_hi}) disagrees with study_window end ({hi}).")
-        study_window = (lo or new_lo, hi or new_hi)
+    sampling_rule, one_per_patient, random_state, study_window = _apply_protocol_aliases(
+        sample_stay_rule, random_seed, min_admit_date, max_admit_date, sampling_rule=sampling_rule,
+        one_per_patient=one_per_patient, random_state=random_state, study_window=study_window)
     one_per_patient = _flag(one_per_patient, "one_per_patient")
     if not one_per_patient and persist_keys is not None:
         raise ValueError("persist_keys pins one index stay per patient and cannot be combined with one_per_patient=False.")
@@ -1820,76 +2036,20 @@ def define_study_cohort(
     verified = _flag(require_verified_followup, "require_verified_followup")
     materialise = _materialise_mode(materialise)
     attrition = _flag(attrition, "attrition")
-
-    rule = str(sampling_rule).strip().lower()
-    if rule not in _SAMPLING_RULES:
-        raise ValueError(f"Unsupported sampling_rule '{sampling_rule}'. Use 'first' (alias 'earliest'), 'last', 'random' or 'stable_random'.")
-    method = str(age_method).strip().lower()
-    if method not in _AGE_METHODS:
-        raise ValueError(f"Unsupported age_method '{age_method}'. Use one of {_AGE_METHODS}.")
-    if method == "year_difference":
-        warnings.warn(
-            "age_method='year_difference' is deprecated: it counts calendar-year boundaries, so it overstates age "
-            "by one year before the birthday and admits people younger than min_age. Use the default "
-            "'completed_years'.", FutureWarning, stacklevel=2)
+    rule, method = _resolve_sampling_and_age(sampling_rule, age_method)
     if schema is not None:
         _quote_ident_path(schema, "schema", 2)
     if table_name is not None:
         _quote_ident_path(table_name, "table_name", 3)
 
     outcome, label = _resolve_outcome(target_outcome, mortality_type, followup_n)
-
-    if min_los_days == "auto":
-        min_los = _AUTO_STAY_RULES[outcome][0]
-    else:
-        min_los = _whole_number(min_los_days, "min_los_days", minimum=0, allow_none=True)
-    if exclude_in_hospital_death == "auto":
-        exclude = _AUTO_STAY_RULES[outcome][1]
-    else:
-        exclude = _flag(exclude_in_hospital_death, "exclude_in_hospital_death")
-    if outcome == "in_hospital" and exclude:
-        raise ValueError(
-            "exclude_in_hospital_death=True cannot be combined with in-hospital mortality: it would remove every event."
-        )
-    if outcome in ("post_discharge", "composite") and not exclude:
-        raise ValueError(
-            "Post-discharge mortality and readmission_or_death need exclude_in_hospital_death=True: "
-            "stays that ended in death would otherwise be labelled as survivors."
-        )
-
-    needs_window = outcome in ("readmission", "post_discharge", "fixed_window", "composite")
-    if needs_window:
-        if followup_n is None:
-            raise ValueError(f"followup_days is required for target_outcome '{label}'.")
-        if gap_n >= followup_n:
-            raise ValueError(
-                f"Inconsistent windows: gap_days ({gap_n}) must be smaller than followup_days ({followup_n}); "
-                "the outcome window would be empty."
-            )
-    else:
-        if gap_n != 0:
-            raise ValueError(f"gap_days has no effect for target_outcome '{label}'; leave it at 0.")
-        if outcome == "none" and verified and followup_n is None:
-            raise ValueError(
-                "require_verified_followup=True needs followup_days when target_outcome='none'; "
-                "set require_verified_followup=False or provide followup_days."
-            )
-    window = followup_n if outcome != "in_hospital" else None
-
+    min_los, exclude, window = _resolve_stay_rules(outcome, label, min_los_days, exclude_in_hospital_death, followup_n, gap_n,
+                                                   verified)
     outcome_ids = _resolve_visit_types(
         "inpatient" if outcome_visit_type is None else outcome_visit_type, "outcome_visit_type", allow_none=False
     )
-
-    conv = _END_OF_LIFE_CONVENTIONS if outcome in _MORTALITY_FAMILIES else _READMISSION_CONVENTIONS
-    death_ids = conv["death_ids"] if death_discharge_concept_ids is None else _resolve_death_ids(
-        death_discharge_concept_ids, "death_discharge_concept_ids")
-    transfer_ids = conv["transfer_ids"] if transfer_discharge_concept_ids is None else (
-        () if not isinstance(transfer_discharge_concept_ids, numbers.Real) and len(list(transfer_discharge_concept_ids)) == 0
-        else _resolve_death_ids(transfer_discharge_concept_ids, "transfer_discharge_concept_ids"))
-    sources = conv["death_sources"] if death_sources is None else _resolve_choices(
-        death_sources, _DEATH_SOURCES, "death_sources")
-    evidence = conv["evidence"] if followup_evidence is None else _resolve_choices(
-        followup_evidence, _FOLLOWUP_EVIDENCE, "followup_evidence")
+    death_ids, transfer_ids, sources, evidence = _resolve_death_conventions(
+        outcome, death_discharge_concept_ids, transfer_discharge_concept_ids, death_sources, followup_evidence)
     if readmission_estimand not in ("survivors", "population"):
         raise ValueError(f"readmission_estimand must be 'survivors' or 'population', not {readmission_estimand!r}.")
     population = readmission_estimand == "population"
@@ -1898,34 +2058,10 @@ def define_study_cohort(
             raise ValueError("readmission_estimand='population' applies to readmission outcomes only "
                              f"(target_outcome={target_outcome!r}).")
         evidence = tuple(evidence) + (() if "death" in evidence else ("death",))
-
-    oid = _whole_number(outcome_cohort_id, "outcome_cohort_id", allow_none=True)
-    if oid is not None:
-        if outcome == "none":
-            raise ValueError("outcome_cohort_id cannot be used with target_outcome='none' (there are no outcome events).")
-        if oid == cohort_id:
-            raise ValueError("outcome_cohort_id must differ from cohort_definition_id.")
-
-    if exclude_metformin_only_prediabetes_pcos is True:
-        exclude_metformin_only_prediabetes_pcos = "icd10"
-    if exclude_metformin_only_prediabetes_pcos in (False, None, ""):
-        mf_pcos = None
-    elif exclude_metformin_only_prediabetes_pcos in ("icd10", "snomed", "both"):
-        mf_pcos = str(exclude_metformin_only_prediabetes_pcos)
-    else:
-        raise ValueError("exclude_metformin_only_prediabetes_pcos must be False, True, 'icd10', 'snomed' or 'both'; got "
-                         f"{exclude_metformin_only_prediabetes_pcos!r}.")
+    oid = _resolve_outcome_cohort_id(outcome_cohort_id, outcome, cohort_id)
+    mf_pcos = _resolve_metformin_pcos(exclude_metformin_only_prediabetes_pcos)
     drug_ancestors, drug_ca = _resolve_diabetes_drug_rule(con, diabetes_drug_rule, diabetes_rxnorm_cuis, schema)
-
-    sih: tuple[str, ...] = ()
-    if still_in_hospital_status:
-        sih = tuple(str(x).strip().upper() for x in ([still_in_hospital_status] if isinstance(still_in_hospital_status, str)
-                                                    else still_in_hospital_status) if str(x).strip())
-        vcols = {r[0].lower() for r in con.execute(f"DESCRIBE {'visit_occurrence' if schema is None else _quote_ident_path(schema, 'schema', 2) + '.visit_occurrence'}").fetchall()}
-        if sih and "discharged_to_source_value" not in vcols:
-            warnings.warn("still_in_hospital_status is set but visit_occurrence has no discharged_to_source_value; the step is skipped.",
-                          UserWarning, stacklevel=2)
-            sih = ()
+    sih = _resolve_still_in_hospital(con, schema, still_in_hospital_status)
     spec = _StudySpec(
         cohort_id=cohort_id, outcome=outcome, label=label, schema=schema, visit_ids=visit_ids,
         outcome_visit_ids=outcome_ids, study_start=study_start, study_end=study_end, min_age=min_age_n,
@@ -1936,42 +2072,14 @@ def define_study_cohort(
         diabetes_drug_ancestors=drug_ancestors, concept_ancestor_ref=drug_ca, metformin_only_pcos=mf_pcos,
         one_per_patient=one_per_patient, death_completes_followup=population,
     )
-
-    if merge_episodes_days is not None:
-        merge_n = _whole_number(merge_episodes_days, "merge_episodes_days", minimum=0)
-        types = sorted(set(visit_ids or ()) | set(outcome_ids))
-        con.execute(f"CREATE OR REPLACE TEMP VIEW {_STUDY_EPISODES_VIEW} AS "
-                    + episode_view_sql(con, _tbl(spec, "visit_occurrence"), types, merge_n))
-        spec = dataclasses.replace(spec, visit_table=_STUDY_EPISODES_VIEW)
-    else:
-        merge_n = None
+    spec, merge_n = _apply_episode_merge(con, spec, merge_episodes_days, visit_ids, outcome_ids)
 
     _warn_unmapped_transfer_discharge(con, spec)
     check_observation_period_ends(con)
 
     keys_path = Path(persist_keys) if persist_keys is not None else None
-    if keys_path is not None and keys_path.exists():
-        pinned = pd.read_csv(keys_path)
-        if "visit_occurrence_id" not in pinned.columns:
-            raise ValueError(f"persist_keys file {str(keys_path)!r} needs a visit_occurrence_id column.")
-        con.register("_study_pinned_df", pinned[["visit_occurrence_id"]].dropna().astype("int64"))
-        try:
-            con.execute(f"CREATE OR REPLACE TEMP TABLE {_STUDY_PINNED_TABLE} AS SELECT * FROM _study_pinned_df")
-        finally:
-            con.unregister("_study_pinned_df")
-        spec = dataclasses.replace(spec, pinned_keys=True)
-
-    if materialise == "auto":
-        if _database_is_read_only(con, schema):
-            warnings.warn(
-                "The connection is read-only, so the cohort was returned but not written to the cohort / "
-                "cohort_definition tables. Pass materialise=False to silence this warning.",
-                UserWarning,
-                stacklevel=2,
-            )
-            materialise = False
-        else:
-            materialise = True
+    spec = _pin_persisted_keys(con, keys_path, spec)
+    materialise = _resolve_auto_materialise(con, schema, materialise)
 
     name = cohort_name or "Study Cohort"
     mat_kwargs = dict(
@@ -1985,51 +2093,14 @@ def define_study_cohort(
     )
     if spec.metformin_only_pcos:
         _create_metformin_only_table(con, spec)
-    try:
-        try:
-            df = _run_study_engine(con, spec, _STUDY_COLUMNS if one_per_patient else _STUDY_COLUMNS + ", stay_rank", materialise=materialise, table_name=table_name,
-                                   materialize_kwargs=mat_kwargs)
-        finally:
-            if spec.pinned_keys:
-                con.execute(f"DROP TABLE IF EXISTS {_STUDY_PINNED_TABLE}")
-        if keys_path is not None:
-            _write_index_keys(df, keys_path)
-
-        if attrition:
-            df.attrs["attrition"] = AttritionRecords(compute_attrition(
-                con, cohort_id, _study_attrition_steps(spec), count_stays=not one_per_patient).to_dict("records"))   # list of dicts: a DataFrame in attrs breaks pd.concat (O5)
-    finally:
-        if spec.metformin_only_pcos:
-            con.execute(f"DROP TABLE IF EXISTS {_STUDY_METFORMIN_TABLE}")
+    df = _execute_study(con, spec, one_per_patient=one_per_patient, materialise=materialise, table_name=table_name,
+                        mat_kwargs=mat_kwargs, keys_path=keys_path, attrition=attrition)
     if materialise and schema is None:
         df.attrs["summary"] = get_cohort_summary(con, cohort_id)
-    df.attrs["definition"] = {
-        "visit_concept_ids": None if visit_ids is None else list(visit_ids),
-        "study_window": [study_start, study_end],
-        "min_age": min_age_n,
-        "age_method": method,
-        "min_los_days": min_los,
-        "washin_days": washin_n,
-        "followup_days": window,
-        "gap_days": gap_n,
-        "exclude_in_hospital_death": exclude,
-        "target_outcome": label,
-        "outcome_visit_concept_ids": list(outcome_ids),
-        "sampling_rule": rule,
-        "random_state": seed_n,
-        "require_verified_followup": verified and _study_followup_applicable(spec),
-        "death_discharge_concept_ids": list(death_ids),
-        "death_sources": list(sources),
-        "transfer_discharge_concept_ids": list(transfer_ids),
-        "still_in_hospital_status": list(sih),
-        "diabetes_drug_rule": diabetes_drug_rule,
-        "exclude_metformin_only_prediabetes_pcos": mf_pcos,
-        "followup_evidence": list(evidence),
-        "readmission_estimand": readmission_estimand,
-        "one_per_patient": one_per_patient,
-        "merge_episodes_days": merge_n,
-        "schema": schema,
-    }
+    df.attrs["definition"] = _study_definition(
+        spec, visit_ids=visit_ids, outcome_ids=outcome_ids, death_ids=death_ids, sources=sources, transfer_ids=transfer_ids,
+        evidence=evidence, diabetes_drug_rule=diabetes_drug_rule, one_per_patient=one_per_patient, merge_n=merge_n,
+        readmission_estimand=readmission_estimand)
     return df
 
 
