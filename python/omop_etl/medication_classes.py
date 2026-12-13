@@ -33,6 +33,7 @@ from omop_etl.integrity import (
 from omop_etl.paths import read_csv_sql
 from omop_etl.sqlsafe import check_ident
 from omop_etl._duckdb_compat import fetchone
+from omop_etl._log import get_logger as _debug_log
 
 __all__ = [
     "extract_medication_classes",
@@ -704,8 +705,8 @@ def extract_medication_classes(
         for reg in ("_med_cohort_df", "_med_anc_df", "_med_xw_df"):
             try:
                 db_con.unregister(reg)
-            except Exception:
-                pass
+            except Exception as _exc:
+                _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
 
     rows_index = base["_row"].to_numpy()
     for cls in specs:
@@ -1192,8 +1193,8 @@ def export_medication_crosswalk(
     finally:
         try:
             con.unregister("_exp_anc_df")
-        except Exception:
-            pass
+        except Exception as _exc:
+            _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
 
 
 class MedicationExtractor:

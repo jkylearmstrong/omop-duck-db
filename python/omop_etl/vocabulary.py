@@ -9,6 +9,7 @@ import duckdb
 from .build_omop_cdm import _connection_is_read_only, load_macros
 from omop_etl._duckdb_compat import fetchone
 from omop_etl._log import get_logger
+from omop_etl._log import get_logger as _debug_log
 
 log = get_logger(__name__)
 
@@ -65,8 +66,8 @@ def check_vocabulary_version(con):
                     LIMIT 10
                 """).fetchall()
             ]
-    except Exception:
-        pass
+    except Exception as _exc:
+        _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
 
     return {
         "vocabulary_version": version,

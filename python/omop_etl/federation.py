@@ -18,6 +18,7 @@ import pandas as pd
 from omop_etl.paths import sql_path_literal
 from .build_omop_cdm import attach_central_vocabulary
 from omop_etl._duckdb_compat import fetchone
+from omop_etl._log import get_logger as _debug_log
 
 FEDERATED_TABLES = [
     "person",
@@ -105,8 +106,8 @@ def create_federated_consortium(
                 ))
                 if row and row[0] is not None:
                     site_id = int(row[0])
-            except Exception:
-                pass
+            except Exception as _exc:
+                _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
 
         if site_id is None:
             try:
@@ -115,8 +116,8 @@ def create_federated_consortium(
                 ))
                 if row and row[0] is not None:
                     site_id = int(row[0])
-            except Exception:
-                pass
+            except Exception as _exc:
+                _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
 
         if site_id is None:
             site_id = idx
@@ -1012,8 +1013,8 @@ class FederatedConsortium:
         if self.con is not None:
             try:
                 self.con.close()
-            except Exception:
-                pass
+            except Exception as _exc:
+                _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
 
     def __enter__(self):
         return self

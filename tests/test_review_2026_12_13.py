@@ -725,3 +725,31 @@ def test_federated_views_align_columns_across_sites(tmp_path):
         con = create_federated_consortium(paths)
     rows = con.execute("SELECT site_anon, person_id, year_of_birth, site_note FROM v_person ORDER BY site_anon").fetchall()
     assert rows == [("Site A", 1, 1950, None), ("Site B", 1, 1950, "x")]   # by name, whatever the column order
+
+
+# --- F8 / F9: library output goes through the omop_etl logger; no exception is swallowed without a trace -----------
+
+def test_no_silent_exception_handlers_in_the_package():
+    pat = re.compile(r"except Exception(?: as \w+)?:[ \t]*(?:#[^\n]*)?\n[ \t]*pass[ \t]*$", re.M)
+    offenders = [p.name for p in (ROOT / "python" / "omop_etl").glob("*.py") if pat.search(p.read_text(encoding="utf-8"))]
+    assert offenders == []
+
+
+def test_etl_progress_can_be_quieted_with_logging(tmp_path, capsys):
+    import logging
+
+    from omop_etl import build_schema
+
+    db = tmp_path / "cdm.duckdb"
+    c = duckdb.connect(str(db)); build_schema(c); c.close()
+    capsys.readouterr()
+    lg = logging.getLogger("omop_etl")
+    old = lg.level
+    lg.setLevel(logging.WARNING)
+    try:
+        etl_pcornet(str(SAMPLE_DIR), str(db), key_check="ignore")
+    finally:
+        lg.setLevel(old)
+    assert "Loading PERSON" not in capsys.readouterr().out
+    etl_pcornet(str(SAMPLE_DIR), str(db), key_check="ignore", overwrite=True)
+    assert "Loading PERSON" in capsys.readouterr().out        # the default still prints, as print() did

@@ -13,6 +13,7 @@ from typing import Any, Mapping, Sequence
 import duckdb
 import numpy as np
 import pandas as pd
+from omop_etl._log import get_logger as _debug_log
 
 __all__ = ["extract_temporal_trajectories", "extract_acute_trajectories"]
 
@@ -157,8 +158,8 @@ def extract_temporal_trajectories(
         if temp_registered:
             try:
                 con.unregister(src_name)
-            except Exception:
-                pass
+            except Exception as _exc:
+                _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
 
 
 def extract_acute_trajectories(
@@ -329,5 +330,5 @@ def extract_acute_trajectories(
         if temp_registered:
             try:
                 con.unregister(src_name)
-            except Exception:
-                pass
+            except Exception as _exc:
+                _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)

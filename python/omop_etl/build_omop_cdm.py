@@ -17,6 +17,7 @@ import duckdb
 from omop_etl.paths import sanitize_sql_path, sql_path_literal
 from omop_etl._duckdb_compat import fetchone
 from omop_etl._log import get_logger
+from omop_etl._log import get_logger as _debug_log
 
 log = get_logger(__name__)
 
@@ -1927,8 +1928,8 @@ def load_visit_occurrence(con, source_dir, site_id=None, disambiguate_patids=Fal
         if unmapped_disch:
             unmapped_str = ", ".join(f"'{r[0]}' (n={r[1]})" for r in unmapped_disch)
             log.info(f"Notice: Visit occurrence contains unmapped discharge statuses (concept_id = 0): {unmapped_str}")
-    except Exception:
-        pass
+    except Exception as _exc:
+        _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
     return audit
 
 

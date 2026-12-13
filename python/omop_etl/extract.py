@@ -24,6 +24,7 @@ from typing import Any, Mapping, Sequence
 
 import duckdb
 from omop_etl._duckdb_compat import fetchone
+from omop_etl._log import get_logger as _debug_log
 
 __all__ = ["from_sql", "import_omop", "resolve_url", "CDM_STUDY_TABLES", "CDM_VOCAB_TABLES"]
 
@@ -134,8 +135,8 @@ def _resolve_table_name(inspector, requested: str, schema: str | None) -> str:
     names = inspector.get_table_names(schema=schema)
     try:
         names = names + inspector.get_view_names(schema=schema)
-    except Exception:  # some dialects lack views listing
-        pass
+    except Exception as _exc:  # some dialects lack views listing
+        _debug_log(__name__).debug("some dialects lack views listing: %s: %s", type(_exc).__name__, _exc)
     for n in names:
         if n == requested:
             return n
@@ -316,8 +317,8 @@ def import_omop(
             have = {n.lower() for n in insp.get_table_names(schema=schema)}
             try:
                 have |= {n.lower() for n in insp.get_view_names(schema=schema)}
-            except Exception:
-                pass
+            except Exception as _exc:
+                _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
         except Exception as exc:
             raise _scrub(exc, url) from None
         finally:
@@ -357,8 +358,8 @@ def import_omop(
         except Exception:
             try:
                 con.execute("ROLLBACK")
-            except Exception:
-                pass
+            except Exception as _exc:
+                _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
             raise
         finally:
             con.close()

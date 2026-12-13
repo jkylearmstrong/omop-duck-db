@@ -18,6 +18,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 from omop_etl.sqlsafe import check_ident
+from omop_etl._log import get_logger as _debug_log
 
 
 def cohort_from_index_stays(
@@ -121,8 +122,8 @@ def cohort_from_index_stays(
     finally:
         try:
             con.unregister("_ext_stays_df")
-        except Exception:
-            pass
+        except Exception as _exc:
+            _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
 
     matched_pts = len(cohort_df["subject_id"].unique()) if not cohort_df.empty else 0
     unmatched_pts = max(0, unique_input_pts - matched_pts)
@@ -314,15 +315,15 @@ def export_companion_manifest(
                     v_keys = manifest["visit_source_value"].astype(str).str.strip().str.upper()
                     manifest["visit_occurrence_id"] = manifest["visit_occurrence_id"].combine_first(v_keys.map(vsv_map))
                     manifest["index_date"] = manifest["index_date"].combine_first(v_keys.map(vsv_dmap))
-        except Exception:
-            pass
+        except Exception as _exc:
+            _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
 
     # Cast index_date to string YYYY-MM-DD or date if present
     if not manifest["index_date"].isna().all():
         try:
             manifest["index_date"] = pd.to_datetime(manifest["index_date"]).dt.strftime("%Y-%m-%d")
-        except Exception:
-            pass
+        except Exception as _exc:
+            _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
 
     if output_path is not None:
         out_p = Path(output_path)
