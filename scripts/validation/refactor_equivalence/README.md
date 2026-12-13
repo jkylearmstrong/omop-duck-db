@@ -64,3 +64,22 @@ Rscript scripts/validation/refactor_equivalence/snapshot_run_dqd.R <repo> before
 ```
 
 Result for the 2026-12-13 split: Python 48 cases identical, R 48 cases identical (both find the same 404 failed checks).
+
+## extract_medication_classes
+
+Cases: two fixtures from the tests (`tests/test_v064b_medication_quality.py`: ATC beta blockers, oral and ophthalmic forms,
+two sites; `tests/test_issue106_0350.py`: deprecated and brand-name combination products, with source values, routes and
+drug types added) times 30 option sets: each strategy, every window and anchor, route and drug-type filters, by type,
+combinations split, dose-form exclusions on the standard and the source side, combination ingredients off, the three
+`on_unresolved` modes, a crosswalk with an unknown class, the audit, and invalid inputs. A snapshot records the flags,
+their attributes, warnings and errors, and the temporary tables left on the connection. The R snapshot reads the same
+fixtures from DuckDB files that `medication_fixture_files.py` writes; R's default `on_unresolved` is `"raise"` (Python's
+is `"ignore"`), so the R beta-blocker cases pass `"ignore"` unless they set it.
+
+```sh
+python scripts/validation/refactor_equivalence/snapshot_extract_medication_classes.py <repo> before.pkl
+python scripts/validation/refactor_equivalence/medication_fixture_files.py <repo> fixtures/
+Rscript scripts/validation/refactor_equivalence/snapshot_extract_medication_classes.R <repo> before.rds fixtures/
+```
+
+Result for the 2026-12-13 split: Python 60 cases identical, R 60 cases identical.

@@ -288,6 +288,377 @@ def _optional_table(con, name: str, vocab_schema: str | None) -> str | None:
         return None
 
 
+# ---- extract_medication_classes, step by step (review F7: the function was one 440-line block). Each helper keeps the
+# queries, messages and order of the code it replaced; snapshot proof in scripts/validation/refactor_equivalence/.
+
+def _med_cohort_base(db_con, cohort_table, *, person_col, index_date_col, site_col, cohort_definition_id, window, offset_anchor,
+                     anchor, end_date_col):
+    """Reads the cohort rows (row number, person, index date, stay end when a window needs it, site).
+
+    Returns ``(base, result, has_end, use_end_anchor)``: ``result`` is the output frame without the helper columns."""
+    cols = [r[0] for r in db_con.execute(f"DESCRIBE SELECT * FROM {cohort_table}").fetchall()]
+    pcol = _first_present(cols, _PERSON_COLS, "person", person_col)
+    icol = _first_present(cols, _INDEX_COLS, "index date", index_date_col)
+    lower_cols = {c.lower() for c in cols}
+    scol = None
+    if site_col or any(c in lower_cols for c in _SITE_COLS):
+        scol = _first_present(cols, _SITE_COLS, "site", site_col)
+    where = ""
+    if cohort_definition_id is not None:
+        _first_present(cols, ("cohort_definition_id",), "cohort_definition_id", None)
+        where = f"WHERE cohort_definition_id = {int(cohort_definition_id)}"
+
+    if window is not None and window not in _WINDOWS:
+        raise ValueError(f"window must be one of {_WINDOWS}, got {window!r}.")
+    oa = (anchor or offset_anchor or "visit_start_date").lower().strip()
+    use_end_anchor = oa in ("visit_end_date", "end", "discharge", "cohort_end_date")
+    ecol = None
+    if window in ("inpatient", "discharge") or use_end_anchor:
+        ecol = _first_present(cols, _END_COLS, "stay end date", end_date_col)
+    end_sel = f', CAST("{ecol}" AS DATE) AS end_date' if ecol else ""
+    site_sel = f', "{scol}" AS site' if scol else ""
+    base = db_con.execute(
+        f'SELECT ROW_NUMBER() OVER () AS _row, "{pcol}" AS person_id, CAST("{icol}" AS DATE) AS index_date'
+        f"{end_sel}{site_sel} FROM {cohort_table} {where}"
+    ).df()
+    result = base.drop(columns=["_row"] + (["end_date"] if ecol else [])).copy()
+    return base, result, ecol is not None, use_end_anchor
+
+
+def _med_window_bounds(window, lookback_days, lookahead_days, use_end_anchor) -> tuple[str, str]:
+    """SQL bounds on the exposure start date for the window (``lo`` may be empty: unbounded lookback)."""
+    d = "de.drug_exposure_start_date"
+    if window == "pre_admission":
+        lb = 365 if lookback_days is None else int(lookback_days)
+        return f"AND {d} >= v.index_date - {lb}", f"AND {d} <= v.index_date - 1"
+    if window == "inpatient":
+        return f"AND {d} >= v.index_date", f"AND {d} <= v.end_date"
+    if window == "discharge":
+        return f"AND {d} >= v.end_date", f"AND {d} <= v.end_date"
+    anchor_d = "v.end_date" if use_end_anchor else "v.index_date"
+    lo = "" if lookback_days is None else f"AND {d} >= {anchor_d} - {int(lookback_days)}"
+    hi = f"AND {d} <= {anchor_d} + {int(lookahead_days)}"
+    return lo, hi
+
+
+def _med_in_clause(column: str, ids) -> str:
+    """``AND <column> IN (...)`` for a non-empty id list, else empty."""
+    if not ids:
+        return ""
+    return f"AND {column} IN ({', '.join(str(int(x)) for x in ids)})"
+
+
+def _med_unresolved(on_unresolved: str, msg: str) -> None:
+    if on_unresolved == "raise":
+        raise ValueError(msg)
+    import warnings
+    warnings.warn(msg, UserWarning)
+
+
+class _MedFlags:
+    """Cohort rows flagged per class: by strategy, split plain / combination, and per drug type."""
+
+    def __init__(self) -> None:
+        self.flags: dict[str, dict[str, set]] = {"source": {}, "standard": {}}
+        self.plain: dict[str, dict[str, set]] = {"source": {}, "standard": {}}
+        self.combo: dict[str, dict[str, set]] = {"source": {}, "standard": {}}
+        self.by_type: dict[str, dict[tuple[str, int], set]] = {"source": {}, "standard": {}}
+        self.combination_flags = 0
+        self.combination_by_class: dict[str, int] = {}
+
+
+def _med_ancestor_rows(db_con, specs, v_schema, on_unresolved):
+    """``(class, ancestor concept id)`` rows of the specs, ATC codes resolved through ``concept``; returns (frame, concept table)."""
+    concept = None
+    rows = []
+    for cls, spec in specs.items():
+        ids = [int(x) for x in spec["ancestor_concept_ids"] + spec["rxnorm_ingredient_ids"]]
+        if spec["atc_codes"]:
+            concept = concept or _resolve_table(db_con, "concept", v_schema)
+            codes = ", ".join(_q(c) for c in spec["atc_codes"])
+            found_atc = [int(r[0]) for r in db_con.execute(
+                f"SELECT concept_id FROM {concept} WHERE vocabulary_id LIKE 'ATC%' "
+                f"AND concept_code IN ({codes})").fetchall()]
+            ids += found_atc
+            if not found_atc and on_unresolved in ("raise", "warn"):
+                _med_unresolved(on_unresolved, f"Medication class '{cls}' ATC codes {spec['atc_codes']} resolved to no concept in vocabulary.")
+        if ids:
+            rows += [(cls, i) for i in sorted(set(ids))]
+        elif not spec["atc_codes"] and on_unresolved in ("raise", "warn"):
+            _med_unresolved(on_unresolved, f"Medication class '{cls}' has no ancestor concepts or ATC codes.")
+    return pd.DataFrame(rows, columns=["drug_class", "ancestor_concept_id"]), concept
+
+
+def _med_dose_form_exclusions(db_con, v_schema, concept, exclude_dose_form_concept_ids, exclude_forms) -> list[str]:
+    """SQL conditions on ``ca.descendant_concept_id`` (and concept ``c``) for the dose forms to leave out."""
+    ex_cond_parts = []
+    if exclude_dose_form_concept_ids:
+        cr_tbl = _resolve_table(db_con, "concept_relationship", v_schema)
+        df_ids = ", ".join(str(int(x)) for x in exclude_dose_form_concept_ids)
+        ex_cond_parts.append(f"""(
+                    ca.descendant_concept_id IN (
+                        SELECT concept_id_1 FROM {cr_tbl}
+                        WHERE relationship_id = 'RxNorm has dose form'
+                          AND concept_id_2 IN ({df_ids})
+                    )
+                    OR ca.descendant_concept_id IN ({df_ids})
+                )""")
+
+    if exclude_forms:
+        cr_tbl = _resolve_table(db_con, "concept_relationship", v_schema)
+        ex_form_strings = []
+        ex_form_ids = []
+        for f in exclude_forms:
+            if isinstance(f, (int, np.integer)) or (isinstance(f, str) and f.strip().isdigit()):
+                ex_form_ids.append(int(f))
+            else:
+                ex_form_strings.append(str(f).lower())
+
+        if ex_form_ids:
+            df_ids = ", ".join(str(x) for x in ex_form_ids)
+            ex_cond_parts.append(f"""(
+                        ca.descendant_concept_id IN (
+                            SELECT concept_id_1 FROM {cr_tbl}
+                            WHERE relationship_id = 'RxNorm has dose form'
+                              AND concept_id_2 IN ({df_ids})
+                        )
+                        OR ca.descendant_concept_id IN ({df_ids})
+                    )""")
+
+        if ex_form_strings:
+            c_matches = " OR ".join(f"LOWER(c.concept_name) LIKE '%{s}%'" for s in ex_form_strings)
+            df_matches = " OR ".join(f"LOWER(df_c.concept_name) LIKE '%{s}%'" for s in ex_form_strings)
+            ex_cond_parts.append(f"""(
+                        ({c_matches})
+                        OR ca.descendant_concept_id IN (
+                            SELECT cr_sub.concept_id_1
+                            FROM {cr_tbl} cr_sub
+                            JOIN {concept} df_c ON df_c.concept_id = cr_sub.concept_id_2
+                            WHERE cr_sub.relationship_id = 'RxNorm has dose form'
+                              AND ({df_matches})
+                        )
+                    )""")
+    return ex_cond_parts
+
+
+def _med_class_concepts(db_con, anc, concept, ex_cond_parts, filter_combo) -> None:
+    """``_med_class_concepts``: every descendant concept of each class (with an is_combination flag when asked), dose forms left out."""
+    exclude_clause = ""
+    if ex_cond_parts:
+        combined_ex = " OR ".join(ex_cond_parts)
+        exclude_clause = f"JOIN {concept} c ON c.concept_id = ca.descendant_concept_id WHERE NOT ({combined_ex})"
+
+    combo_sel = ""
+    combo_join = ""
+    if filter_combo:
+        combo_join = f"""
+                LEFT JOIN (
+                    SELECT ca_ing.descendant_concept_id, count(DISTINCT ca_ing.ancestor_concept_id) AS n_ing
+                    FROM {anc} ca_ing
+                    JOIN {concept} c_ing ON c_ing.concept_id = ca_ing.ancestor_concept_id
+                    WHERE c_ing.concept_class_id = 'Ingredient'
+                    GROUP BY ca_ing.descendant_concept_id
+                ) ic ON ic.descendant_concept_id = ca.descendant_concept_id
+                """
+        combo_sel = ", CASE WHEN COALESCE(ic.n_ing, 1) > 1 THEN 1 ELSE 0 END AS is_combination"
+
+    db_con.execute(
+        "CREATE OR REPLACE TEMPORARY TABLE _med_class_concepts AS "
+        f"SELECT DISTINCT a.drug_class, ca.descendant_concept_id AS concept_id{combo_sel} FROM _med_anc_df a "
+        f"JOIN {anc} ca ON ca.ancestor_concept_id = a.ancestor_concept_id "
+        f"{combo_join} "
+        f"{exclude_clause}")
+
+
+def _med_combination_hits(db_con, v_schema, concept, ex_cond_parts, hits, *, filter_combo, type_sel, bounds_sql, tmp_tables, fl: _MedFlags):
+    """Non-standard drug concepts (no concept_ancestor rows) credit the classes of their ingredients (issue 106).
+
+    Returns the hits with these added; counts the (row, class) pairs only this rule set."""
+    cr_tbl = _optional_table(db_con, "concept_relationship", v_schema)
+    concept_cols = {d[0].lower() for d in db_con.execute(f"SELECT * FROM {concept} LIMIT 0").description}
+    if cr_tbl is None or not {"standard_concept", "invalid_reason", "vocabulary_id"} <= concept_cols:
+        return hits
+    ds_tbl = _optional_table(db_con, "drug_strength", v_schema)
+    drugs = ("SELECT DISTINCT de.drug_concept_id FROM drug_exposure de "
+             "WHERE de.person_id IN (SELECT person_id FROM _med_cohort)")
+    db_con.execute("CREATE OR REPLACE TEMPORARY TABLE _med_drug_targets AS "
+                   + _nonstandard_drug_targets_sql(drugs, concept, cr_tbl, ds_tbl))
+    tmp_tables.append("_med_drug_targets")
+    if ex_cond_parts:  # the dose-form exclusions apply to the exposure's own concept too
+        db_con.execute(
+            "DELETE FROM _med_drug_targets WHERE drug_concept_id IN (SELECT ca.descendant_concept_id FROM "
+            "(SELECT DISTINCT drug_concept_id AS descendant_concept_id FROM _med_drug_targets) ca "
+            f"JOIN {concept} c ON c.concept_id = ca.descendant_concept_id WHERE ({' OR '.join(ex_cond_parts)}))")
+    combo2 = ", GREATEST(m.is_combination, CASE WHEN t.n_targets > 1 THEN 1 ELSE 0 END) AS is_combination" if filter_combo else ""
+    extra = db_con.execute(
+        f"SELECT DISTINCT v._row, m.drug_class{combo2}{type_sel} FROM _med_cohort v "
+        "JOIN drug_exposure de ON de.person_id = v.person_id "
+        "JOIN _med_drug_targets t ON t.drug_concept_id = de.drug_concept_id "
+        "JOIN _med_class_concepts m ON m.concept_id = t.target_concept_id "
+        f"WHERE TRUE {bounds_sql}").fetchall()
+    new_pairs = {(h[0], h[1]) for h in extra} - {(h[0], h[1]) for h in hits}
+    fl.combination_flags = len(new_pairs)
+    for _, cls_new in new_pairs:
+        fl.combination_by_class[cls_new] = fl.combination_by_class.get(cls_new, 0) + 1
+    return list(hits) + list(extra)
+
+
+def _med_standard_flags(db_con, specs, v_schema, on_unresolved, *, exclude_dose_form_concept_ids, exclude_forms, filter_combo,
+                        by_type, combination_ingredients, bounds_sql, tmp_tables, fl: _MedFlags) -> None:
+    """Strategy B: classes through the OMOP hierarchy (concept_ancestor), with dose-form exclusions and combination products."""
+    anc = _resolve_table(db_con, "concept_ancestor", v_schema)
+    anc_df, concept = _med_ancestor_rows(db_con, specs, v_schema, on_unresolved)
+    db_con.register("_med_anc_df", anc_df)
+    concept = concept or _resolve_table(db_con, "concept", v_schema)
+    ex_cond_parts = _med_dose_form_exclusions(db_con, v_schema, concept, exclude_dose_form_concept_ids, exclude_forms)
+    _med_class_concepts(db_con, anc, concept, ex_cond_parts, filter_combo)
+    tmp_tables.append("_med_class_concepts")
+
+    if on_unresolved in ("raise", "warn"):
+        desc_counts = dict(db_con.execute("SELECT drug_class, count(*) FROM _med_class_concepts GROUP BY drug_class").fetchall())
+        for cls in specs:
+            if cls not in anc_df["drug_class"].values:
+                continue
+            if desc_counts.get(cls, 0) == 0:
+                _med_unresolved(on_unresolved, f"Medication class '{cls}' resolved to no descendant concepts in concept_ancestor.")
+
+    type_sel = ", de.drug_type_concept_id" if by_type else ""
+    combo_hit_sel = ", m.is_combination" if filter_combo else ""
+    hits = db_con.execute(
+        f"SELECT DISTINCT v._row, m.drug_class{combo_hit_sel}{type_sel} FROM _med_cohort v "
+        "JOIN drug_exposure de ON de.person_id = v.person_id "
+        "JOIN _med_class_concepts m ON m.concept_id = de.drug_concept_id "
+        f"WHERE TRUE {bounds_sql}").fetchall()
+    if combination_ingredients:
+        hits = _med_combination_hits(db_con, v_schema, concept, ex_cond_parts, hits, filter_combo=filter_combo, type_sel=type_sel,
+                                     bounds_sql=bounds_sql, tmp_tables=tmp_tables, fl=fl)
+    for hit in hits:
+        row, cls = hit[0], hit[1]
+        fl.flags["standard"].setdefault(cls, set()).add(row)
+        idx = 2
+        if filter_combo:
+            is_c = hit[idx]
+            idx += 1
+            if is_c:
+                fl.combo["standard"].setdefault(cls, set()).add(row)
+            else:
+                fl.plain["standard"].setdefault(cls, set()).add(row)
+        if by_type and len(hit) > idx and hit[idx] is not None:
+            fl.by_type["standard"].setdefault((cls, int(hit[idx])), set()).add(row)
+
+
+def _med_source_exclusions(db_con, v_schema, exclude_forms, exclude_dose_form_concept_ids) -> str:
+    """``AND NOT (...)`` on ``de`` for the dose forms to leave out of source matches."""
+    cr_tbl = _resolve_table(db_con, "concept_relationship", v_schema)
+    concept = _resolve_table(db_con, "concept", v_schema)
+    src_ex_conds = []
+    if exclude_dose_form_concept_ids:
+        df_ids = ", ".join(str(int(x)) for x in exclude_dose_form_concept_ids)
+        src_ex_conds.append(f"""(
+                        de.drug_concept_id IN (
+                            SELECT concept_id_1 FROM {cr_tbl}
+                            WHERE relationship_id = 'RxNorm has dose form'
+                              AND concept_id_2 IN ({df_ids})
+                        )
+                        OR de.drug_concept_id IN ({df_ids})
+                    )""")
+    if exclude_forms:
+        s_ex_strings = [str(f).lower() for f in exclude_forms if not str(f).isdigit()]
+        s_ex_ids = [int(f) for f in exclude_forms if str(f).isdigit()]
+        if s_ex_ids:
+            df_ids = ", ".join(str(x) for x in s_ex_ids)
+            src_ex_conds.append(f"""(
+                            de.drug_concept_id IN (
+                                SELECT concept_id_1 FROM {cr_tbl}
+                                WHERE relationship_id = 'RxNorm has dose form'
+                                  AND concept_id_2 IN ({df_ids})
+                            )
+                            OR de.drug_concept_id IN ({df_ids})
+                        )""")
+        if s_ex_strings:
+            val_conds = " OR ".join(f"LOWER(de.drug_source_value) LIKE '%{s}%'" for s in s_ex_strings)
+            df_conds = " OR ".join(f"LOWER(df_c.concept_name) LIKE '%{s}%'" for s in s_ex_strings)
+            src_ex_conds.append(f"""(
+                            ({val_conds})
+                            OR de.drug_concept_id IN (
+                                SELECT cr_sub.concept_id_1
+                                FROM {cr_tbl} cr_sub
+                                JOIN {concept} df_c ON df_c.concept_id = cr_sub.concept_id_2
+                                WHERE cr_sub.relationship_id = 'RxNorm has dose form'
+                                  AND ({df_conds})
+                            )
+                        )""")
+    return f"AND NOT ({' OR '.join(src_ex_conds)})" if src_ex_conds else ""
+
+
+def _med_source_flags(db_con, specs, v_schema, crosswalk, *, apply_source_filter, exclude_forms, exclude_dose_form_concept_ids,
+                      by_type, lo, hi, route_clause, drug_type_clause, fl: _MedFlags) -> None:
+    """Strategy A: classes through the source crosswalk and inline source values (source value or source concept code)."""
+    xw = _load_crosswalk(db_con, crosswalk)
+    inline = pd.DataFrame(
+        [(str(v).strip().upper(), cls) for cls, spec in specs.items() for v in spec["source_values"]],
+        columns=["source_value", "drug_class"])
+    xw = pd.concat([xw, inline], ignore_index=True).drop_duplicates()
+    unknown = sorted(set(xw["drug_class"]) - set(specs))
+    if unknown:
+        xw = xw[xw["drug_class"].isin(specs)]
+    if xw.empty:
+        raise ValueError("Strategy 'source' needs a crosswalk or inline source_values for the "
+                         "classes in medication_specs.")
+    db_con.register("_med_xw_df", xw)
+    try:
+        concept = _resolve_table(db_con, "concept", v_schema)
+        de_cols = [c[0].lower() for c in db_con.execute("DESCRIBE SELECT * FROM drug_exposure LIMIT 0").fetchall()]
+        if "drug_source_concept_id" in de_cols:
+            code_join = f"LEFT JOIN {concept} sc ON sc.concept_id = de.drug_source_concept_id"
+            code_expr = "UPPER(TRIM(sc.concept_code))"
+        else:
+            code_join, code_expr = "", "NULL"
+    except (ValueError, Exception):
+        code_join, code_expr = "", "NULL"
+
+    src_exclude_clause = ""
+    if apply_source_filter and (exclude_forms or exclude_dose_form_concept_ids):
+        src_exclude_clause = _med_source_exclusions(db_con, v_schema, exclude_forms, exclude_dose_form_concept_ids)
+
+    type_sel = ", de.drug_type_concept_id" if by_type else ""
+    hits = db_con.execute(
+        f"SELECT DISTINCT v._row, x.drug_class{type_sel} FROM _med_cohort v "
+        "JOIN drug_exposure de ON de.person_id = v.person_id "
+        f"{code_join} "
+        "JOIN _med_xw_df x ON x.source_value = UPPER(TRIM(de.drug_source_value)) "
+        f"OR x.source_value = {code_expr} "
+        f"WHERE TRUE {lo} {hi} {route_clause} {src_exclude_clause} {drug_type_clause}").fetchall()
+    for hit in hits:
+        row, cls = hit[0], hit[1]
+        fl.flags["source"].setdefault(cls, set()).add(row)
+        if by_type and len(hit) > 2 and hit[2] is not None:
+            fl.by_type["source"].setdefault((cls, int(hit[2])), set()).add(row)
+
+
+def _med_flag_columns(result, base, specs, fl: _MedFlags, *, use_source, use_standard, filter_combo, by_type) -> None:
+    """Adds the 0/1 columns per class (and per class and drug type) to ``result``."""
+    rows_index = base["_row"].to_numpy()
+    for cls in specs:
+        present = []
+        if use_source:
+            result[f"{cls}_source"] = np.isin(rows_index, list(fl.flags["source"].get(cls, ()))).astype(int)
+            present.append(f"{cls}_source")
+        if use_standard:
+            result[f"{cls}_standard"] = np.isin(rows_index, list(fl.flags["standard"].get(cls, ()))).astype(int)
+            present.append(f"{cls}_standard")
+            if filter_combo:
+                result[f"{cls}_plain"] = np.isin(rows_index, list(fl.plain["standard"].get(cls, ()))).astype(int)
+                result[f"{cls}_combination"] = np.isin(rows_index, list(fl.combo["standard"].get(cls, ()))).astype(int)
+        result[cls] = result[present].max(axis=1)
+
+    if by_type:
+        all_type_keys = set(fl.by_type["source"].keys()) | set(fl.by_type["standard"].keys())
+        for (cls, type_id) in sorted(all_type_keys):
+            t_rows = set(fl.by_type["source"].get((cls, type_id), ())) | set(fl.by_type["standard"].get((cls, type_id), ()))
+            result[f"{cls}_type_{type_id}"] = np.isin(rows_index, list(t_rows)).astype(int)
+
+
 def extract_medication_classes(
     db_con,
     cohort_table: str,
@@ -386,318 +757,29 @@ def extract_medication_classes(
     filter_combo = disaggregate_combinations or is_combination
     apply_source_filter = apply_exclude_to_source or exclude_forms_source
 
-    cols = [r[0] for r in db_con.execute(f"DESCRIBE SELECT * FROM {cohort_table}").fetchall()]
-    pcol = _first_present(cols, _PERSON_COLS, "person", person_col)
-    icol = _first_present(cols, _INDEX_COLS, "index date", index_date_col)
-    lower_cols = {c.lower() for c in cols}
-    scol = None
-    if site_col or any(c in lower_cols for c in _SITE_COLS):
-        scol = _first_present(cols, _SITE_COLS, "site", site_col)
-    where = ""
-    if cohort_definition_id is not None:
-        _first_present(cols, ("cohort_definition_id",), "cohort_definition_id", None)
-        where = f"WHERE cohort_definition_id = {int(cohort_definition_id)}"
+    base, result, has_end, use_end_anchor = _med_cohort_base(
+        db_con, cohort_table, person_col=person_col, index_date_col=index_date_col, site_col=site_col,
+        cohort_definition_id=cohort_definition_id, window=window, offset_anchor=offset_anchor, anchor=anchor, end_date_col=end_date_col)
+    lo, hi = _med_window_bounds(window, lookback_days, lookahead_days, use_end_anchor)
+    route_clause = _med_in_clause("de.route_concept_id", route_concept_ids)
+    drug_type_clause = _med_in_clause("de.drug_type_concept_id", drug_type_concept_ids)
 
-    if window is not None and window not in _WINDOWS:
-        raise ValueError(f"window must be one of {_WINDOWS}, got {window!r}.")
-    oa = (anchor or offset_anchor or "visit_start_date").lower().strip()
-    use_end_anchor = oa in ("visit_end_date", "end", "discharge", "cohort_end_date")
-    ecol = None
-    if window in ("inpatient", "discharge") or use_end_anchor:
-        ecol = _first_present(cols, _END_COLS, "stay end date", end_date_col)
-    end_sel = f', CAST("{ecol}" AS DATE) AS end_date' if ecol else ""
-    site_sel = f', "{scol}" AS site' if scol else ""
-    base = db_con.execute(
-        f'SELECT ROW_NUMBER() OVER () AS _row, "{pcol}" AS person_id, CAST("{icol}" AS DATE) AS index_date'
-        f"{end_sel}{site_sel} FROM {cohort_table} {where}"
-    ).df()
-    result = base.drop(columns=["_row"] + (["end_date"] if ecol else [])).copy()
-
-    d = "de.drug_exposure_start_date"
-    if window == "pre_admission":
-        lb = 365 if lookback_days is None else int(lookback_days)
-        lo, hi = f"AND {d} >= v.index_date - {lb}", f"AND {d} <= v.index_date - 1"
-    elif window == "inpatient":
-        lo, hi = f"AND {d} >= v.index_date", f"AND {d} <= v.end_date"
-    elif window == "discharge":
-        lo, hi = f"AND {d} >= v.end_date", f"AND {d} <= v.end_date"
-    else:
-        anchor_d = "v.end_date" if use_end_anchor else "v.index_date"
-        lo = "" if lookback_days is None else f"AND {d} >= {anchor_d} - {int(lookback_days)}"
-        hi = f"AND {d} <= {anchor_d} + {int(lookahead_days)}"
-
-    route_clause = ""
-    if route_concept_ids:
-        r_ids = ", ".join(str(int(x)) for x in route_concept_ids)
-        route_clause = f"AND de.route_concept_id IN ({r_ids})"
-
-    drug_type_clause = ""
-    if drug_type_concept_ids:
-        dt_ids = ", ".join(str(int(x)) for x in drug_type_concept_ids)
-        drug_type_clause = f"AND de.drug_type_concept_id IN ({dt_ids})"
-
-    db_con.register("_med_cohort_df", base[["_row", "person_id", "index_date"] + (["end_date"] if ecol else [])])
-    combination_flags = 0
-    combination_by_class: dict[str, int] = {}
-    flags: dict[str, dict[str, set]] = {"source": {}, "standard": {}}
-    flags_plain: dict[str, dict[str, set]] = {"source": {}, "standard": {}}
-    flags_combo: dict[str, dict[str, set]] = {"source": {}, "standard": {}}
-    flags_by_type: dict[str, dict[tuple[str, int], set]] = {"source": {}, "standard": {}}
-    tmp_tables = []
+    db_con.register("_med_cohort_df", base[["_row", "person_id", "index_date"] + (["end_date"] if has_end else [])])
+    fl = _MedFlags()
+    tmp_tables: list[str] = []
     try:
         db_con.execute("CREATE OR REPLACE TEMPORARY VIEW _med_cohort AS "
             "SELECT _row, person_id, CAST(index_date AS DATE) AS index_date"
-            + (", CAST(end_date AS DATE) AS end_date" if ecol else "") + " FROM _med_cohort_df")
+            + (", CAST(end_date AS DATE) AS end_date" if has_end else "") + " FROM _med_cohort_df")
         if use_standard:
-            anc = _resolve_table(db_con, "concept_ancestor", v_schema)
-            concept = None
-            rows = []
-            for cls, spec in specs.items():
-                ids = [int(x) for x in spec["ancestor_concept_ids"] + spec["rxnorm_ingredient_ids"]]
-                if spec["atc_codes"]:
-                    concept = concept or _resolve_table(db_con, "concept", v_schema)
-                    codes = ", ".join(_q(c) for c in spec["atc_codes"])
-                    found_atc = [int(r[0]) for r in db_con.execute(
-                        f"SELECT concept_id FROM {concept} WHERE vocabulary_id LIKE 'ATC%' "
-                        f"AND concept_code IN ({codes})").fetchall()]
-                    ids += found_atc
-                    if not found_atc and on_unresolved in ("raise", "warn"):
-                        msg = f"Medication class '{cls}' ATC codes {spec['atc_codes']} resolved to no concept in vocabulary."
-                        if on_unresolved == "raise":
-                            raise ValueError(msg)
-                        import warnings
-                        warnings.warn(msg, UserWarning)
-                if ids:
-                    rows += [(cls, i) for i in sorted(set(ids))]
-                elif not spec["atc_codes"] and on_unresolved in ("raise", "warn"):
-                    msg = f"Medication class '{cls}' has no ancestor concepts or ATC codes."
-                    if on_unresolved == "raise":
-                        raise ValueError(msg)
-                    import warnings
-                    warnings.warn(msg, UserWarning)
-
-            anc_df = pd.DataFrame(rows, columns=["drug_class", "ancestor_concept_id"])
-            db_con.register("_med_anc_df", anc_df)
-
-            exclude_clause = ""
-            concept = concept or _resolve_table(db_con, "concept", v_schema)
-            ex_cond_parts = []
-
-            if exclude_dose_form_concept_ids:
-                cr_tbl = _resolve_table(db_con, "concept_relationship", v_schema)
-                df_ids = ", ".join(str(int(x)) for x in exclude_dose_form_concept_ids)
-                ex_cond_parts.append(f"""(
-                    ca.descendant_concept_id IN (
-                        SELECT concept_id_1 FROM {cr_tbl}
-                        WHERE relationship_id = 'RxNorm has dose form'
-                          AND concept_id_2 IN ({df_ids})
-                    )
-                    OR ca.descendant_concept_id IN ({df_ids})
-                )""")
-
-            if exclude_forms:
-                cr_tbl = _resolve_table(db_con, "concept_relationship", v_schema)
-                ex_form_strings = []
-                ex_form_ids = []
-                for f in exclude_forms:
-                    if isinstance(f, (int, np.integer)) or (isinstance(f, str) and f.strip().isdigit()):
-                        ex_form_ids.append(int(f))
-                    else:
-                        ex_form_strings.append(str(f).lower())
-
-                if ex_form_ids:
-                    df_ids = ", ".join(str(x) for x in ex_form_ids)
-                    ex_cond_parts.append(f"""(
-                        ca.descendant_concept_id IN (
-                            SELECT concept_id_1 FROM {cr_tbl}
-                            WHERE relationship_id = 'RxNorm has dose form'
-                              AND concept_id_2 IN ({df_ids})
-                        )
-                        OR ca.descendant_concept_id IN ({df_ids})
-                    )""")
-
-                if ex_form_strings:
-                    c_matches = " OR ".join(f"LOWER(c.concept_name) LIKE '%{s}%'" for s in ex_form_strings)
-                    df_matches = " OR ".join(f"LOWER(df_c.concept_name) LIKE '%{s}%'" for s in ex_form_strings)
-                    ex_cond_parts.append(f"""(
-                        ({c_matches})
-                        OR ca.descendant_concept_id IN (
-                            SELECT cr_sub.concept_id_1
-                            FROM {cr_tbl} cr_sub
-                            JOIN {concept} df_c ON df_c.concept_id = cr_sub.concept_id_2
-                            WHERE cr_sub.relationship_id = 'RxNorm has dose form'
-                              AND ({df_matches})
-                        )
-                    )""")
-
-            if ex_cond_parts:
-                combined_ex = " OR ".join(ex_cond_parts)
-                exclude_clause = f"JOIN {concept} c ON c.concept_id = ca.descendant_concept_id WHERE NOT ({combined_ex})"
-
-            combo_sel = ""
-            combo_join = ""
-            if filter_combo:
-                combo_join = f"""
-                LEFT JOIN (
-                    SELECT ca_ing.descendant_concept_id, count(DISTINCT ca_ing.ancestor_concept_id) AS n_ing
-                    FROM {anc} ca_ing
-                    JOIN {concept} c_ing ON c_ing.concept_id = ca_ing.ancestor_concept_id
-                    WHERE c_ing.concept_class_id = 'Ingredient'
-                    GROUP BY ca_ing.descendant_concept_id
-                ) ic ON ic.descendant_concept_id = ca.descendant_concept_id
-                """
-                combo_sel = ", CASE WHEN COALESCE(ic.n_ing, 1) > 1 THEN 1 ELSE 0 END AS is_combination"
-
-            db_con.execute(
-                "CREATE OR REPLACE TEMPORARY TABLE _med_class_concepts AS "
-                f"SELECT DISTINCT a.drug_class, ca.descendant_concept_id AS concept_id{combo_sel} FROM _med_anc_df a "
-                f"JOIN {anc} ca ON ca.ancestor_concept_id = a.ancestor_concept_id "
-                f"{combo_join} "
-                f"{exclude_clause}")
-            tmp_tables.append("_med_class_concepts")
-
-            if on_unresolved in ("raise", "warn"):
-                desc_counts = dict(db_con.execute("SELECT drug_class, count(*) FROM _med_class_concepts GROUP BY drug_class").fetchall())
-                for cls in specs:
-                    if cls not in anc_df["drug_class"].values:
-                        continue
-                    if desc_counts.get(cls, 0) == 0:
-                        msg = f"Medication class '{cls}' resolved to no descendant concepts in concept_ancestor."
-                        if on_unresolved == "raise":
-                            raise ValueError(msg)
-                        import warnings
-                        warnings.warn(msg, UserWarning)
-
-            type_sel = ", de.drug_type_concept_id" if by_type else ""
-            combo_hit_sel = ", m.is_combination" if filter_combo else ""
-            hits = db_con.execute(
-                f"SELECT DISTINCT v._row, m.drug_class{combo_hit_sel}{type_sel} FROM _med_cohort v "
-                "JOIN drug_exposure de ON de.person_id = v.person_id "
-                "JOIN _med_class_concepts m ON m.concept_id = de.drug_concept_id "
-                f"WHERE TRUE {lo} {hi} {route_clause} {drug_type_clause}").fetchall()
-            if combination_ingredients:
-                # non-standard drug concepts (no concept_ancestor rows): credit the classes of their ingredients (issue 106)
-                cr_tbl = _optional_table(db_con, "concept_relationship", v_schema)
-                concept_cols = {d[0].lower() for d in db_con.execute(f"SELECT * FROM {concept} LIMIT 0").description}
-                if cr_tbl is not None and {"standard_concept", "invalid_reason", "vocabulary_id"} <= concept_cols:
-                    ds_tbl = _optional_table(db_con, "drug_strength", v_schema)
-                    drugs = ("SELECT DISTINCT de.drug_concept_id FROM drug_exposure de "
-                             "WHERE de.person_id IN (SELECT person_id FROM _med_cohort)")
-                    db_con.execute("CREATE OR REPLACE TEMPORARY TABLE _med_drug_targets AS "
-                                   + _nonstandard_drug_targets_sql(drugs, concept, cr_tbl, ds_tbl))
-                    tmp_tables.append("_med_drug_targets")
-                    if ex_cond_parts:  # the dose-form exclusions apply to the exposure's own concept too
-                        db_con.execute(
-                            "DELETE FROM _med_drug_targets WHERE drug_concept_id IN (SELECT ca.descendant_concept_id FROM "
-                            "(SELECT DISTINCT drug_concept_id AS descendant_concept_id FROM _med_drug_targets) ca "
-                            f"JOIN {concept} c ON c.concept_id = ca.descendant_concept_id WHERE ({' OR '.join(ex_cond_parts)}))")
-                    combo2 = ", GREATEST(m.is_combination, CASE WHEN t.n_targets > 1 THEN 1 ELSE 0 END) AS is_combination" if filter_combo else ""
-                    extra = db_con.execute(
-                        f"SELECT DISTINCT v._row, m.drug_class{combo2}{type_sel} FROM _med_cohort v "
-                        "JOIN drug_exposure de ON de.person_id = v.person_id "
-                        "JOIN _med_drug_targets t ON t.drug_concept_id = de.drug_concept_id "
-                        "JOIN _med_class_concepts m ON m.concept_id = t.target_concept_id "
-                        f"WHERE TRUE {lo} {hi} {route_clause} {drug_type_clause}").fetchall()
-                    new_pairs = {(h[0], h[1]) for h in extra} - {(h[0], h[1]) for h in hits}
-                    combination_flags = len(new_pairs)
-                    for _, cls_new in new_pairs:
-                        combination_by_class[cls_new] = combination_by_class.get(cls_new, 0) + 1
-                    hits = list(hits) + list(extra)
-            for hit in hits:
-                row, cls = hit[0], hit[1]
-                flags["standard"].setdefault(cls, set()).add(row)
-                idx = 2
-                if filter_combo:
-                    is_c = hit[idx]
-                    idx += 1
-                    if is_c:
-                        flags_combo["standard"].setdefault(cls, set()).add(row)
-                    else:
-                        flags_plain["standard"].setdefault(cls, set()).add(row)
-                if by_type and len(hit) > idx and hit[idx] is not None:
-                    flags_by_type["standard"].setdefault((cls, int(hit[idx])), set()).add(row)
-
+            _med_standard_flags(db_con, specs, v_schema, on_unresolved, exclude_dose_form_concept_ids=exclude_dose_form_concept_ids,
+                                exclude_forms=exclude_forms, filter_combo=filter_combo, by_type=by_type,
+                                combination_ingredients=combination_ingredients,
+                                bounds_sql=f"{lo} {hi} {route_clause} {drug_type_clause}", tmp_tables=tmp_tables, fl=fl)
         if use_source:
-            xw = _load_crosswalk(db_con, crosswalk)
-            inline = pd.DataFrame(
-                [(str(v).strip().upper(), cls) for cls, spec in specs.items() for v in spec["source_values"]],
-                columns=["source_value", "drug_class"])
-            xw = pd.concat([xw, inline], ignore_index=True).drop_duplicates()
-            unknown = sorted(set(xw["drug_class"]) - set(specs))
-            if unknown:
-                xw = xw[xw["drug_class"].isin(specs)]
-            if xw.empty:
-                raise ValueError("Strategy 'source' needs a crosswalk or inline source_values for the "
-                                 "classes in medication_specs.")
-            db_con.register("_med_xw_df", xw)
-            try:
-                concept = _resolve_table(db_con, "concept", v_schema)
-                de_cols = [c[0].lower() for c in db_con.execute("DESCRIBE SELECT * FROM drug_exposure LIMIT 0").fetchall()]
-                if "drug_source_concept_id" in de_cols:
-                    code_join = f"LEFT JOIN {concept} sc ON sc.concept_id = de.drug_source_concept_id"
-                    code_expr = "UPPER(TRIM(sc.concept_code))"
-                else:
-                    code_join, code_expr = "", "NULL"
-            except (ValueError, Exception):
-                code_join, code_expr = "", "NULL"
-
-            src_exclude_clause = ""
-            if apply_source_filter and (exclude_forms or exclude_dose_form_concept_ids):
-                cr_tbl = _resolve_table(db_con, "concept_relationship", v_schema)
-                concept = _resolve_table(db_con, "concept", v_schema)
-                src_ex_conds = []
-                if exclude_dose_form_concept_ids:
-                    df_ids = ", ".join(str(int(x)) for x in exclude_dose_form_concept_ids)
-                    src_ex_conds.append(f"""(
-                        de.drug_concept_id IN (
-                            SELECT concept_id_1 FROM {cr_tbl}
-                            WHERE relationship_id = 'RxNorm has dose form'
-                              AND concept_id_2 IN ({df_ids})
-                        )
-                        OR de.drug_concept_id IN ({df_ids})
-                    )""")
-                if exclude_forms:
-                    s_ex_strings = [str(f).lower() for f in exclude_forms if not str(f).isdigit()]
-                    s_ex_ids = [int(f) for f in exclude_forms if str(f).isdigit()]
-                    if s_ex_ids:
-                        df_ids = ", ".join(str(x) for x in s_ex_ids)
-                        src_ex_conds.append(f"""(
-                            de.drug_concept_id IN (
-                                SELECT concept_id_1 FROM {cr_tbl}
-                                WHERE relationship_id = 'RxNorm has dose form'
-                                  AND concept_id_2 IN ({df_ids})
-                            )
-                            OR de.drug_concept_id IN ({df_ids})
-                        )""")
-                    if s_ex_strings:
-                        val_conds = " OR ".join(f"LOWER(de.drug_source_value) LIKE '%{s}%'" for s in s_ex_strings)
-                        df_conds = " OR ".join(f"LOWER(df_c.concept_name) LIKE '%{s}%'" for s in s_ex_strings)
-                        src_ex_conds.append(f"""(
-                            ({val_conds})
-                            OR de.drug_concept_id IN (
-                                SELECT cr_sub.concept_id_1
-                                FROM {cr_tbl} cr_sub
-                                JOIN {concept} df_c ON df_c.concept_id = cr_sub.concept_id_2
-                                WHERE cr_sub.relationship_id = 'RxNorm has dose form'
-                                  AND ({df_conds})
-                            )
-                        )""")
-                if src_ex_conds:
-                    src_exclude_clause = f"AND NOT ({' OR '.join(src_ex_conds)})"
-
-            type_sel = ", de.drug_type_concept_id" if by_type else ""
-            hits = db_con.execute(
-                f"SELECT DISTINCT v._row, x.drug_class{type_sel} FROM _med_cohort v "
-                "JOIN drug_exposure de ON de.person_id = v.person_id "
-                f"{code_join} "
-                "JOIN _med_xw_df x ON x.source_value = UPPER(TRIM(de.drug_source_value)) "
-                f"OR x.source_value = {code_expr} "
-                f"WHERE TRUE {lo} {hi} {route_clause} {src_exclude_clause} {drug_type_clause}").fetchall()
-            for hit in hits:
-                row, cls = hit[0], hit[1]
-                flags["source"].setdefault(cls, set()).add(row)
-                if by_type and len(hit) > 2 and hit[2] is not None:
-                    flags_by_type["source"].setdefault((cls, int(hit[2])), set()).add(row)
+            _med_source_flags(db_con, specs, v_schema, crosswalk, apply_source_filter=apply_source_filter, exclude_forms=exclude_forms,
+                              exclude_dose_form_concept_ids=exclude_dose_form_concept_ids, by_type=by_type, lo=lo, hi=hi,
+                              route_clause=route_clause, drug_type_clause=drug_type_clause, fl=fl)
     finally:
         db_con.execute("DROP VIEW IF EXISTS _med_cohort")
         for t in tmp_tables:
@@ -708,28 +790,9 @@ def extract_medication_classes(
             except Exception as _exc:
                 _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
 
-    rows_index = base["_row"].to_numpy()
-    for cls in specs:
-        present = []
-        if use_source:
-            result[f"{cls}_source"] = np.isin(rows_index, list(flags["source"].get(cls, ()))).astype(int)
-            present.append(f"{cls}_source")
-        if use_standard:
-            result[f"{cls}_standard"] = np.isin(rows_index, list(flags["standard"].get(cls, ()))).astype(int)
-            present.append(f"{cls}_standard")
-            if filter_combo:
-                result[f"{cls}_plain"] = np.isin(rows_index, list(flags_plain["standard"].get(cls, ()))).astype(int)
-                result[f"{cls}_combination"] = np.isin(rows_index, list(flags_combo["standard"].get(cls, ()))).astype(int)
-        result[cls] = result[present].max(axis=1)
-
-    if by_type:
-        all_type_keys = set(flags_by_type["source"].keys()) | set(flags_by_type["standard"].keys())
-        for (cls, type_id) in sorted(all_type_keys):
-            t_rows = set(flags_by_type["source"].get((cls, type_id), ())) | set(flags_by_type["standard"].get((cls, type_id), ()))
-            result[f"{cls}_type_{type_id}"] = np.isin(rows_index, list(t_rows)).astype(int)
-
-    result.attrs["combination_flags"] = int(combination_flags)
-    result.attrs["combination_flags_by_class"] = dict(sorted(combination_by_class.items()))  # stays a class reached only this way
+    _med_flag_columns(result, base, specs, fl, use_source=use_source, use_standard=use_standard, filter_combo=filter_combo, by_type=by_type)
+    result.attrs["combination_flags"] = int(fl.combination_flags)
+    result.attrs["combination_flags_by_class"] = dict(sorted(fl.combination_by_class.items()))  # stays a class reached only this way
     if return_audit:
         return result, audit_medication_strategies(result, classes=list(specs), **audit_kwargs)
     return result

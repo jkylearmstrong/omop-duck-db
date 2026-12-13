@@ -223,6 +223,382 @@ audit_combination_products <- function(con, class_concept_id, cohort_table = NUL
   unique(out)
 }
 
+# ---- extract_medication_classes(), step by step (review F7: the function was one 385-line block). Each helper keeps the
+# queries, messages and order of the code it replaced. `st` is an environment holding the temporary tables to drop (the
+# caller's on.exit() reads it, so a table a helper creates is dropped even when the helper fails) and the flags.
+
+# Reads the cohort rows (row id, person, index date, stay end when a window needs it, site).
+.med_cohort_base <- function(db_con, cohort_table, person_col, index_date_col, site_col, cohort_definition_id, window,
+                             offset_anchor, anchor, end_date_col) {
+  cols <- DBI::dbGetQuery(db_con, paste0("DESCRIBE SELECT * FROM ", cohort_table))$column_name
+  pcol <- .med_first_present(cols, c("subject_id", "person_id"), "person", person_col)
+  icol <- .med_first_present(cols, c("cohort_start_date", "index_date"), "index date", index_date_col)
+  scol <- NULL
+  if (!is.null(site_col) || any(c("site_anon", "site_id", "site") %in% tolower(cols))) {
+    scol <- .med_first_present(cols, c("site_anon", "site_id", "site"), "site", site_col)
+  }
+  where <- ""
+  if (!is.null(cohort_definition_id)) {
+    .med_first_present(cols, "cohort_definition_id", "cohort_definition_id")
+    where <- sprintf("WHERE cohort_definition_id = %d", as.integer(cohort_definition_id))
+  }
+
+  oa <- tolower(if (!is.null(anchor)) anchor else if (!is.null(offset_anchor) && length(offset_anchor) == 1) offset_anchor else "visit_start_date")
+  use_end_anchor <- oa %in% c("visit_end_date", "end", "discharge", "cohort_end_date")
+
+  ecol <- NULL
+  if (use_end_anchor || (!is.null(window) && window %in% c("inpatient", "discharge"))) {
+    ecol <- .med_first_present(cols, c("cohort_end_date", "visit_end_date", "discharge_date", "end_date"),
+                               "stay end date", end_date_col)
+  }
+  end_sel <- if (!is.null(ecol)) sprintf(', CAST("%s" AS DATE) AS end_date', ecol) else ""
+  site_sel <- if (!is.null(scol)) sprintf(', "%s" AS site', scol) else ""
+  base <- DBI::dbGetQuery(db_con, sprintf(
+    'SELECT ROW_NUMBER() OVER () AS row_id, "%s" AS person_id, CAST("%s" AS DATE) AS index_date%s%s FROM %s %s',
+    pcol, icol, end_sel, site_sel, cohort_table, where))
+  result <- base[, setdiff(names(base), c("row_id", "end_date")), drop = FALSE]
+  list(base = base, result = result, has_end = !is.null(ecol), use_end_anchor = use_end_anchor)
+}
+
+# SQL bounds on the exposure start date for the window (lo may be empty: unbounded lookback).
+.med_window_bounds <- function(window, lookback_days, lookahead_days, use_end_anchor) {
+  ref_date <- if (use_end_anchor) "v.end_date" else "v.index_date"
+  d <- "de.drug_exposure_start_date"
+  if (identical(window, "pre_admission")) {
+    lb <- if (is.null(lookback_days)) 365L else as.integer(lookback_days)
+    list(lo = sprintf("AND %s >= v.index_date - %d", d, lb), hi = sprintf("AND %s <= v.index_date - 1", d))
+  } else if (identical(window, "inpatient")) {
+    list(lo = sprintf("AND %s >= v.index_date", d), hi = sprintf("AND %s <= v.end_date", d))
+  } else if (identical(window, "discharge")) {
+    list(lo = sprintf("AND %s >= v.end_date", d), hi = sprintf("AND %s <= v.end_date", d))
+  } else {
+    list(lo = if (is.null(lookback_days)) "" else sprintf("AND %s >= %s - %d", d, ref_date, as.integer(lookback_days)),
+         hi = sprintf("AND %s <= %s + %d", d, ref_date, as.integer(lookahead_days)))
+  }
+}
+
+# "AND <column> IN (...)" for a non-empty id vector, else "".
+.med_in_clause <- function(column, ids) {
+  if (is.null(ids) || length(ids) == 0) return("")
+  sprintf("AND %s IN (%s)", column, paste(as.integer(ids), collapse = ", "))
+}
+
+# (class, ancestor concept id) rows of the specs, ATC codes resolved through concept.
+.med_ancestor_rows <- function(db_con, specs, concept, on_unresolved) {
+  rows <- list()
+  for (cls in names(specs)) {
+    spec <- specs[[cls]]
+    ids <- as.integer(c(spec$ancestor_concept_ids, spec$rxnorm_ingredient_ids))
+    if (length(spec$atc_codes)) {
+      codes <- paste(.med_q(spec$atc_codes), collapse = ", ")
+      found_atc <- DBI::dbGetQuery(db_con, sprintf(
+        "SELECT concept_id FROM %s WHERE vocabulary_id LIKE 'ATC%%' AND concept_code IN (%s)", concept, codes))$concept_id
+      ids <- c(ids, found_atc)
+      if (length(found_atc) == 0 && on_unresolved %in% c("raise", "warn")) {
+        msg <- sprintf("Medication class '%s' ATC codes %s resolved to no concept in vocabulary.", cls, paste(spec$atc_codes, collapse = ", "))
+        if (on_unresolved == "raise") stop(msg) else warning(msg)
+      }
+    }
+    if (length(ids)) {
+      rows[[length(rows) + 1L]] <- data.frame(drug_class = cls, ancestor_concept_id = sort(unique(as.integer(ids))),
+                                              stringsAsFactors = FALSE)
+    } else if (length(spec$atc_codes) == 0 && on_unresolved %in% c("raise", "warn")) {
+      msg <- sprintf("Medication class '%s' has no ancestor concepts or ATC codes.", cls)
+      if (on_unresolved == "raise") stop(msg) else warning(msg)
+    }
+  }
+  if (length(rows)) do.call(rbind, rows) else data.frame(drug_class = character(0), ancestor_concept_id = integer(0))
+}
+
+# SQL conditions on ca.descendant_concept_id (and concept c) for the dose forms to leave out.
+.med_dose_form_exclusions <- function(cr_tbl, concept, exclude_dose_form_concept_ids, exclude_forms) {
+  ex_cond_parts <- character(0)
+  if (!is.null(exclude_dose_form_concept_ids) && length(exclude_dose_form_concept_ids) > 0) {
+    df_ids <- paste(as.integer(exclude_dose_form_concept_ids), collapse = ", ")
+    ex_cond_parts <- c(ex_cond_parts, sprintf("(
+        ca.descendant_concept_id IN (
+          SELECT cr_sub.concept_id_1
+          FROM %s cr_sub
+          WHERE cr_sub.relationship_id = 'RxNorm has dose form'
+            AND cr_sub.concept_id_2 IN (%s)
+        )
+        OR ca.descendant_concept_id IN (%s)
+      )", cr_tbl, df_ids, df_ids))
+  }
+  if (!is.null(exclude_forms) && length(exclude_forms) > 0) {
+    ex_form_strings <- tolower(exclude_forms[!grepl("^[0-9]+$", as.character(exclude_forms))])
+    ex_form_ids <- as.integer(exclude_forms[grepl("^[0-9]+$", as.character(exclude_forms))])
+    if (length(ex_form_ids) > 0) {
+      df_ids <- paste(ex_form_ids, collapse = ", ")
+      ex_cond_parts <- c(ex_cond_parts, sprintf("(
+          ca.descendant_concept_id IN (
+            SELECT cr_sub.concept_id_1
+            FROM %s cr_sub
+            WHERE cr_sub.relationship_id = 'RxNorm has dose form'
+              AND cr_sub.concept_id_2 IN (%s)
+          )
+          OR ca.descendant_concept_id IN (%s)
+        )", cr_tbl, df_ids, df_ids))
+    }
+    if (length(ex_form_strings) > 0) {
+      c_matches <- paste(sprintf("LOWER(c.concept_name) LIKE '%%%s%%'", ex_form_strings), collapse = " OR ")
+      df_matches <- paste(sprintf("LOWER(df_c.concept_name) LIKE '%%%s%%'", ex_form_strings), collapse = " OR ")
+      ex_cond_parts <- c(ex_cond_parts, sprintf("(
+          (%s)
+          OR ca.descendant_concept_id IN (
+            SELECT cr_sub.concept_id_1
+            FROM %s cr_sub
+            JOIN %s df_c ON df_c.concept_id = cr_sub.concept_id_2
+            WHERE cr_sub.relationship_id = 'RxNorm has dose form'
+              AND (%s)
+          )
+        )", c_matches, cr_tbl, concept, df_matches))
+    }
+  }
+  ex_cond_parts
+}
+
+# _med_class_concepts: every descendant concept of each class (with is_combination when asked), dose forms left out.
+.med_class_concepts <- function(db_con, anc, concept, ex_cond_parts, filter_combo) {
+  exclude_clause <- ""
+  if (length(ex_cond_parts) > 0) {
+    combined_ex <- paste(ex_cond_parts, collapse = " OR ")
+    exclude_clause <- sprintf("JOIN %s c ON c.concept_id = ca.descendant_concept_id WHERE NOT (%s)", concept, combined_ex)
+  }
+
+  combo_sel <- ""
+  combo_join <- ""
+  if (filter_combo) {
+    combo_join <- sprintf("
+        LEFT JOIN (
+          SELECT ca_ing.descendant_concept_id, count(DISTINCT ca_ing.ancestor_concept_id) AS n_ing
+          FROM %s ca_ing
+          JOIN %s c_ing ON c_ing.concept_id = ca_ing.ancestor_concept_id
+          WHERE c_ing.concept_class_id = 'Ingredient'
+          GROUP BY ca_ing.descendant_concept_id
+        ) ic ON ic.descendant_concept_id = ca.descendant_concept_id
+      ", anc, concept)
+    combo_sel <- ", CASE WHEN COALESCE(ic.n_ing, 1) > 1 THEN 1 ELSE 0 END AS is_combination"
+  }
+
+  DBI::dbExecute(db_con, sprintf(
+    paste0("CREATE OR REPLACE TEMPORARY TABLE _med_class_concepts AS ",
+           "SELECT DISTINCT a.drug_class, ca.descendant_concept_id AS concept_id%s FROM _med_anc a ",
+           "JOIN %s ca ON ca.ancestor_concept_id = a.ancestor_concept_id ",
+           "%s %s"), combo_sel, anc, combo_join, exclude_clause))
+}
+
+# Non-standard drug concepts (no concept_ancestor rows) credit the classes of their ingredients (issue 106).
+# Returns the hits with these added; sets st$combination_flags.
+.med_combination_hits <- function(db_con, st, hits, v_schema, vocab_db, concept, cr_tbl, ex_cond_parts, filter_combo, type_sel, bounds_sql) {
+  ds_tbl <- tryCatch(.med_resolve_table(db_con, "drug_strength", vocab_schema = v_schema, vocab_db = vocab_db), error = function(e) NULL)
+  cr_ok <- tryCatch({ DBI::dbGetQuery(db_con, paste0("SELECT 1 FROM ", cr_tbl, " LIMIT 0")); TRUE }, error = function(e) FALSE)
+  concept_cols <- tolower(names(DBI::dbGetQuery(db_con, paste0("SELECT * FROM ", concept, " LIMIT 0"))))
+  cr_ok <- cr_ok && all(c("standard_concept", "invalid_reason", "vocabulary_id") %in% concept_cols)
+  if (!cr_ok) return(hits)
+  drugs <- "SELECT DISTINCT de.drug_concept_id FROM drug_exposure de WHERE de.person_id IN (SELECT person_id FROM _med_cohort)"
+  DBI::dbExecute(db_con, paste0("CREATE OR REPLACE TEMPORARY TABLE _med_drug_targets AS ",
+                                .med_nonstandard_targets_sql(drugs, concept, cr_tbl, ds_tbl)))
+  st$tmp <- c(st$tmp, "_med_drug_targets")
+  if (length(ex_cond_parts) > 0) {  # the dose-form exclusions apply to the exposure's own concept too
+    DBI::dbExecute(db_con, sprintf(paste0(
+      "DELETE FROM _med_drug_targets WHERE drug_concept_id IN (SELECT ca.descendant_concept_id FROM ",
+      "(SELECT DISTINCT drug_concept_id AS descendant_concept_id FROM _med_drug_targets) ca ",
+      "JOIN %s c ON c.concept_id = ca.descendant_concept_id WHERE (%s))"), concept, paste(ex_cond_parts, collapse = " OR ")))
+  }
+  combo2 <- if (filter_combo) ", GREATEST(m.is_combination, CASE WHEN t.n_targets > 1 THEN 1 ELSE 0 END) AS is_combination" else ""
+  extra <- DBI::dbGetQuery(db_con, paste0(
+    "SELECT DISTINCT v.row_id, m.drug_class", combo2, type_sel, " FROM _med_cohort v ",
+    "JOIN drug_exposure de ON de.person_id = v.person_id ",
+    "JOIN _med_drug_targets t ON t.drug_concept_id = de.drug_concept_id ",
+    "JOIN _med_class_concepts m ON m.concept_id = t.target_concept_id ",
+    "WHERE TRUE ", bounds_sql))
+  if (nrow(extra)) {
+    st$combination_flags <- length(setdiff(paste(extra$row_id, extra$drug_class), paste(hits$row_id, hits$drug_class)))
+    hits <- unique(rbind(hits, extra[, names(hits), drop = FALSE]))
+  }
+  hits
+}
+
+# Rows per "<class>_type_<id>" key, for by_type.
+.med_type_flags <- function(hits) {
+  non_na_hits <- hits[!is.na(hits$drug_type_concept_id), , drop = FALSE]
+  if (nrow(non_na_hits) == 0) return(NULL)
+  keys <- paste0(non_na_hits$drug_class, "_type_", as.integer(non_na_hits$drug_type_concept_id))
+  split(non_na_hits$row_id, keys)
+}
+
+# Strategy B: classes through the OMOP hierarchy (concept_ancestor), with dose-form exclusions and combination products.
+.med_standard_flags <- function(db_con, st, specs, v_schema, vocab_db, on_unresolved, exclude_dose_form_concept_ids, exclude_forms,
+                                filter_combo, by_type, combination_ingredients, bounds_sql) {
+  anc <- .med_resolve_table(db_con, "concept_ancestor", vocab_schema = v_schema, vocab_db = vocab_db)
+  concept <- .med_resolve_table(db_con, "concept", vocab_schema = v_schema, vocab_db = vocab_db)
+  cr_tbl <- tryCatch(.med_resolve_table(db_con, "concept_relationship", vocab_schema = v_schema, vocab_db = vocab_db), error = function(e) "concept_relationship")
+  anc_df <- .med_ancestor_rows(db_con, specs, concept, on_unresolved)
+  DBI::dbWriteTable(db_con, "_med_anc", anc_df, temporary = TRUE, overwrite = TRUE)
+  st$tmp <- c(st$tmp, "_med_anc", "_med_class_concepts")
+  ex_cond_parts <- .med_dose_form_exclusions(cr_tbl, concept, exclude_dose_form_concept_ids, exclude_forms)
+  .med_class_concepts(db_con, anc, concept, ex_cond_parts, filter_combo)
+
+  if (on_unresolved %in% c("raise", "warn")) {
+    desc_counts <- DBI::dbGetQuery(db_con, "SELECT drug_class, count(*) AS n FROM _med_class_concepts GROUP BY drug_class")
+    for (cls in names(specs)) {
+      if (!cls %in% anc_df$drug_class) next
+      cnt <- if (cls %in% desc_counts$drug_class) desc_counts$n[desc_counts$drug_class == cls] else 0
+      if (cnt == 0) {
+        msg <- sprintf("Medication class '%s' resolved to no descendant concepts in concept_ancestor.", cls)
+        if (on_unresolved == "raise") stop(msg) else warning(msg)
+      }
+    }
+  }
+
+  type_sel <- if (isTRUE(by_type)) ", de.drug_type_concept_id" else ""
+  combo_hit_sel <- if (filter_combo) ", m.is_combination" else ""
+  hits <- DBI::dbGetQuery(db_con, paste0(
+    "SELECT DISTINCT v.row_id, m.drug_class", combo_hit_sel, type_sel, " FROM _med_cohort v ",
+    "JOIN drug_exposure de ON de.person_id = v.person_id ",
+    "JOIN _med_class_concepts m ON m.concept_id = de.drug_concept_id ",
+    "WHERE TRUE ", bounds_sql))
+  if (isTRUE(combination_ingredients)) {
+    hits <- .med_combination_hits(db_con, st, hits, v_schema, vocab_db, concept, cr_tbl, ex_cond_parts, filter_combo, type_sel, bounds_sql)
+  }
+  st$flags$standard <- split(hits$row_id, hits$drug_class)
+  if (filter_combo && "is_combination" %in% names(hits)) {
+    plain_hits <- hits[hits$is_combination == 0, , drop = FALSE]
+    combo_hits <- hits[hits$is_combination == 1, , drop = FALSE]
+    st$flags_plain$standard <- split(plain_hits$row_id, plain_hits$drug_class)
+    st$flags_combo$standard <- split(combo_hits$row_id, combo_hits$drug_class)
+  }
+  if (isTRUE(by_type) && "drug_type_concept_id" %in% names(hits)) {
+    tf <- .med_type_flags(hits)
+    if (!is.null(tf)) st$flags_by_type$standard <- tf
+  }
+  invisible(NULL)
+}
+
+# "AND NOT (...)" on de for the dose forms to leave out of source matches.
+.med_source_exclusions <- function(db_con, v_schema, vocab_db, exclude_forms, exclude_dose_form_concept_ids) {
+  cr_tbl <- tryCatch(.med_resolve_table(db_con, "concept_relationship", vocab_schema = v_schema, vocab_db = vocab_db), error = function(e) "concept_relationship")
+  concept_tbl <- tryCatch(.med_resolve_table(db_con, "concept", vocab_schema = v_schema, vocab_db = vocab_db), error = function(e) "concept")
+  src_ex_conds <- character(0)
+  if (!is.null(exclude_dose_form_concept_ids) && length(exclude_dose_form_concept_ids) > 0) {
+    df_ids <- paste(as.integer(exclude_dose_form_concept_ids), collapse = ", ")
+    src_ex_conds <- c(src_ex_conds, sprintf("(
+          de.drug_concept_id IN (
+            SELECT concept_id_1 FROM %s
+            WHERE relationship_id = 'RxNorm has dose form'
+              AND concept_id_2 IN (%s)
+          )
+          OR de.drug_concept_id IN (%s)
+        )", cr_tbl, df_ids, df_ids))
+  }
+  if (!is.null(exclude_forms) && length(exclude_forms) > 0) {
+    s_ex_strings <- tolower(exclude_forms[!grepl("^[0-9]+$", as.character(exclude_forms))])
+    s_ex_ids <- as.integer(exclude_forms[grepl("^[0-9]+$", as.character(exclude_forms))])
+    if (length(s_ex_ids) > 0) {
+      df_ids <- paste(s_ex_ids, collapse = ", ")
+      src_ex_conds <- c(src_ex_conds, sprintf("(
+            de.drug_concept_id IN (
+              SELECT concept_id_1 FROM %s
+              WHERE relationship_id = 'RxNorm has dose form'
+                AND concept_id_2 IN (%s)
+            )
+            OR de.drug_concept_id IN (%s)
+          )", cr_tbl, df_ids, df_ids))
+    }
+    if (length(s_ex_strings) > 0) {
+      val_conds <- paste(sprintf("LOWER(de.drug_source_value) LIKE '%%%s%%'", s_ex_strings), collapse = " OR ")
+      df_conds <- paste(sprintf("LOWER(df_c.concept_name) LIKE '%%%s%%'", s_ex_strings), collapse = " OR ")
+      src_ex_conds <- c(src_ex_conds, sprintf("(
+            (%s)
+            OR de.drug_concept_id IN (
+              SELECT cr_sub.concept_id_1
+              FROM %s cr_sub
+              JOIN %s df_c ON df_c.concept_id = cr_sub.concept_id_2
+              WHERE cr_sub.relationship_id = 'RxNorm has dose form'
+                AND (%s)
+            )
+          )", val_conds, cr_tbl, concept_tbl, df_conds))
+    }
+  }
+  if (length(src_ex_conds) > 0) sprintf("AND NOT (%s)", paste(src_ex_conds, collapse = " OR ")) else ""
+}
+
+# Strategy A: classes through the source crosswalk and inline source values (source value or source concept code).
+.med_source_flags <- function(db_con, st, specs, v_schema, vocab_db, crosswalk, apply_source_filter, exclude_forms,
+                              exclude_dose_form_concept_ids, by_type, lo, hi, route_clause) {
+  xw <- .med_load_crosswalk(db_con, crosswalk)
+  inline <- do.call(rbind, c(list(data.frame(source_value = character(0), drug_class = character(0), stringsAsFactors = FALSE)),
+    lapply(names(specs), function(cls) {
+      v <- specs[[cls]]$source_values
+      if (length(v)) data.frame(source_value = toupper(trimws(as.character(v))), drug_class = cls, stringsAsFactors = FALSE)
+    })))
+  xw <- unique(rbind(xw, inline))
+  xw <- xw[xw$drug_class %in% names(specs), , drop = FALSE]
+  if (nrow(xw) == 0) {
+    stop("Strategy 'source' needs a crosswalk or inline source_values for the classes in medication_specs.")
+  }
+  DBI::dbWriteTable(db_con, "_med_xw", xw, temporary = TRUE, overwrite = TRUE)
+  st$tmp <- c(st$tmp, "_med_xw")
+  code_join <- ""
+  code_expr <- "NULL"
+  de_cols <- tryCatch(tolower(DBI::dbGetQuery(db_con, "DESCRIBE SELECT * FROM drug_exposure LIMIT 0")$column_name), error = function(e) character(0))
+  concept_ref <- tryCatch(.med_resolve_table(db_con, "concept", vocab_schema = v_schema, vocab_db = vocab_db), error = function(e) NULL)
+  if (!is.null(concept_ref) && "drug_source_concept_id" %in% de_cols) {
+    code_join <- sprintf("LEFT JOIN %s sc ON sc.concept_id = de.drug_source_concept_id", concept_ref)
+    code_expr <- "UPPER(TRIM(sc.concept_code))"
+  }
+
+  src_exclude_clause <- ""
+  if (apply_source_filter && ((!is.null(exclude_forms) && length(exclude_forms) > 0) ||
+                              (!is.null(exclude_dose_form_concept_ids) && length(exclude_dose_form_concept_ids) > 0))) {
+    src_exclude_clause <- .med_source_exclusions(db_con, v_schema, vocab_db, exclude_forms, exclude_dose_form_concept_ids)
+  }
+
+  type_sel <- if (isTRUE(by_type)) ", de.drug_type_concept_id" else ""
+  hits <- DBI::dbGetQuery(db_con, paste0(
+    "SELECT DISTINCT v.row_id, x.drug_class", type_sel, " FROM _med_cohort v ",
+    "JOIN drug_exposure de ON de.person_id = v.person_id ", code_join, " ",
+    "JOIN _med_xw x ON x.source_value = UPPER(TRIM(de.drug_source_value)) OR x.source_value = ", code_expr, " ",
+    "WHERE TRUE ", lo, " ", hi, " ", route_clause, " ", src_exclude_clause))
+  st$flags$source <- split(hits$row_id, hits$drug_class)
+  if (isTRUE(by_type) && "drug_type_concept_id" %in% names(hits)) {
+    tf <- .med_type_flags(hits)
+    if (!is.null(tf)) st$flags_by_type$source <- tf
+  }
+  invisible(NULL)
+}
+
+# The 0/1 columns per class (and per class and drug type).
+.med_flag_columns <- function(result, base, specs, st, use_source, use_standard, filter_combo, by_type) {
+  for (cls in names(specs)) {
+    present <- character(0)
+    if (use_source) {
+      result[[paste0(cls, "_source")]] <- as.integer(base$row_id %in% (st$flags$source[[cls]] %||% integer(0)))
+      present <- c(present, paste0(cls, "_source"))
+    }
+    if (use_standard) {
+      result[[paste0(cls, "_standard")]] <- as.integer(base$row_id %in% (st$flags$standard[[cls]] %||% integer(0)))
+      present <- c(present, paste0(cls, "_standard"))
+      if (filter_combo) {
+        result[[paste0(cls, "_plain")]] <- as.integer(base$row_id %in% (st$flags_plain$standard[[cls]] %||% integer(0)))
+        result[[paste0(cls, "_combination")]] <- as.integer(base$row_id %in% (st$flags_combo$standard[[cls]] %||% integer(0)))
+      }
+    }
+    result[[cls]] <- do.call(pmax, unname(as.list(result[present])))
+  }
+
+  if (isTRUE(by_type)) {
+    all_type_keys <- sort(unique(c(names(st$flags_by_type$source), names(st$flags_by_type$standard))))
+    for (tkey in all_type_keys) {
+      rows_s <- st$flags_by_type$source[[tkey]] %||% integer(0)
+      rows_t <- st$flags_by_type$standard[[tkey]] %||% integer(0)
+      result[[tkey]] <- as.integer(base$row_id %in% union(rows_s, rows_t))
+    }
+  }
+  result
+}
+
 #' Dual-strategy medication-class classifier
 #'
 #' Classifies each cohort member's medication exposure two independent ways, so sites with very different
@@ -314,355 +690,38 @@ extract_medication_classes <- function(db_con, cohort_table, medication_specs, s
   apply_source_filter <- isTRUE(apply_exclude_to_source) || isTRUE(exclude_forms_source)
   v_schema <- if (!is.null(vocab_schema) && nzchar(vocab_schema)) vocab_schema else vocab_db
 
-  cols <- DBI::dbGetQuery(db_con, paste0("DESCRIBE SELECT * FROM ", cohort_table))$column_name
-  pcol <- .med_first_present(cols, c("subject_id", "person_id"), "person", person_col)
-  icol <- .med_first_present(cols, c("cohort_start_date", "index_date"), "index date", index_date_col)
-  scol <- NULL
-  if (!is.null(site_col) || any(c("site_anon", "site_id", "site") %in% tolower(cols))) {
-    scol <- .med_first_present(cols, c("site_anon", "site_id", "site"), "site", site_col)
-  }
-  where <- ""
-  if (!is.null(cohort_definition_id)) {
-    .med_first_present(cols, "cohort_definition_id", "cohort_definition_id")
-    where <- sprintf("WHERE cohort_definition_id = %d", as.integer(cohort_definition_id))
-  }
+  cb <- .med_cohort_base(db_con, cohort_table, person_col, index_date_col, site_col, cohort_definition_id, window,
+                         offset_anchor, anchor, end_date_col)
+  base <- cb$base
+  bounds <- .med_window_bounds(window, lookback_days, lookahead_days, cb$use_end_anchor)
+  lo <- bounds$lo
+  hi <- bounds$hi
+  route_clause <- .med_in_clause("de.route_concept_id", route_concept_ids)
+  dt_clause <- .med_in_clause("de.drug_type_concept_id", drug_type_concept_ids)
 
-  oa <- tolower(if (!is.null(anchor)) anchor else if (!is.null(offset_anchor) && length(offset_anchor) == 1) offset_anchor else "visit_start_date")
-  use_end_anchor <- oa %in% c("visit_end_date", "end", "discharge", "cohort_end_date")
-
-  ecol <- NULL
-  if (use_end_anchor || (!is.null(window) && window %in% c("inpatient", "discharge"))) {
-    ecol <- .med_first_present(cols, c("cohort_end_date", "visit_end_date", "discharge_date", "end_date"),
-                               "stay end date", end_date_col)
-  }
-  end_sel <- if (!is.null(ecol)) sprintf(', CAST("%s" AS DATE) AS end_date', ecol) else ""
-  site_sel <- if (!is.null(scol)) sprintf(', "%s" AS site', scol) else ""
-  base <- DBI::dbGetQuery(db_con, sprintf(
-    'SELECT ROW_NUMBER() OVER () AS row_id, "%s" AS person_id, CAST("%s" AS DATE) AS index_date%s%s FROM %s %s',
-    pcol, icol, end_sel, site_sel, cohort_table, where))
-  result <- base[, setdiff(names(base), c("row_id", "end_date")), drop = FALSE]
-
-  ref_date <- if (use_end_anchor) "v.end_date" else "v.index_date"
-
-  d <- "de.drug_exposure_start_date"
-  if (identical(window, "pre_admission")) {
-    lb <- if (is.null(lookback_days)) 365L else as.integer(lookback_days)
-    lo <- sprintf("AND %s >= v.index_date - %d", d, lb)
-    hi <- sprintf("AND %s <= v.index_date - 1", d)
-  } else if (identical(window, "inpatient")) {
-    lo <- sprintf("AND %s >= v.index_date", d)
-    hi <- sprintf("AND %s <= v.end_date", d)
-  } else if (identical(window, "discharge")) {
-    lo <- sprintf("AND %s >= v.end_date", d)
-    hi <- sprintf("AND %s <= v.end_date", d)
-  } else {
-    lo <- if (is.null(lookback_days)) "" else sprintf("AND %s >= %s - %d", d, ref_date, as.integer(lookback_days))
-    hi <- sprintf("AND %s <= %s + %d", d, ref_date, as.integer(lookahead_days))
-  }
-
-  route_clause <- ""
-  if (!is.null(route_concept_ids) && length(route_concept_ids) > 0) {
-    route_clause <- sprintf("AND de.route_concept_id IN (%s)", paste(as.integer(route_concept_ids), collapse = ", "))
-  }
-
-  dt_clause <- ""
-  if (!is.null(drug_type_concept_ids) && length(drug_type_concept_ids) > 0) {
-    dt_clause <- sprintf("AND de.drug_type_concept_id IN (%s)", paste(as.integer(drug_type_concept_ids), collapse = ", "))
-  }
-
-  combination_flags <- 0L
-  flags <- list(source = list(), standard = list())
-  flags_plain <- list(standard = list())
-  flags_combo <- list(standard = list())
-  flags_by_type <- list(source = list(), standard = list())
-  tmp <- character(0)
-  on.exit(for (t in tmp) try(DBI::dbExecute(db_con, paste0("DROP TABLE IF EXISTS ", t)), silent = TRUE), add = TRUE)
-  DBI::dbWriteTable(db_con, "_med_cohort", base[, c("row_id", "person_id", "index_date", if (!is.null(ecol)) "end_date")], temporary = TRUE, overwrite = TRUE)
-  tmp <- c(tmp, "_med_cohort")
+  st <- new.env(parent = emptyenv())
+  st$combination_flags <- 0L
+  st$flags <- list(source = list(), standard = list())
+  st$flags_plain <- list(standard = list())
+  st$flags_combo <- list(standard = list())
+  st$flags_by_type <- list(source = list(), standard = list())
+  st$tmp <- character(0)
+  on.exit(for (t in st$tmp) try(DBI::dbExecute(db_con, paste0("DROP TABLE IF EXISTS ", t)), silent = TRUE), add = TRUE)
+  DBI::dbWriteTable(db_con, "_med_cohort", base[, c("row_id", "person_id", "index_date", if (cb$has_end) "end_date")], temporary = TRUE, overwrite = TRUE)
+  st$tmp <- c(st$tmp, "_med_cohort")
 
   if (use_standard) {
-    anc <- .med_resolve_table(db_con, "concept_ancestor", vocab_schema = v_schema, vocab_db = vocab_db)
-    concept <- .med_resolve_table(db_con, "concept", vocab_schema = v_schema, vocab_db = vocab_db)
-    cr_tbl <- tryCatch(.med_resolve_table(db_con, "concept_relationship", vocab_schema = v_schema, vocab_db = vocab_db), error = function(e) "concept_relationship")
-    rows <- list()
-    for (cls in names(specs)) {
-      spec <- specs[[cls]]
-      ids <- as.integer(c(spec$ancestor_concept_ids, spec$rxnorm_ingredient_ids))
-      if (length(spec$atc_codes)) {
-        codes <- paste(.med_q(spec$atc_codes), collapse = ", ")
-        found_atc <- DBI::dbGetQuery(db_con, sprintf(
-          "SELECT concept_id FROM %s WHERE vocabulary_id LIKE 'ATC%%' AND concept_code IN (%s)", concept, codes))$concept_id
-        ids <- c(ids, found_atc)
-        if (length(found_atc) == 0 && on_unresolved %in% c("raise", "warn")) {
-          msg <- sprintf("Medication class '%s' ATC codes %s resolved to no concept in vocabulary.", cls, paste(spec$atc_codes, collapse = ", "))
-          if (on_unresolved == "raise") stop(msg) else warning(msg)
-        }
-      }
-      if (length(ids)) {
-        rows[[length(rows) + 1L]] <- data.frame(drug_class = cls, ancestor_concept_id = sort(unique(as.integer(ids))),
-                                                stringsAsFactors = FALSE)
-      } else if (length(spec$atc_codes) == 0 && on_unresolved %in% c("raise", "warn")) {
-        msg <- sprintf("Medication class '%s' has no ancestor concepts or ATC codes.", cls)
-        if (on_unresolved == "raise") stop(msg) else warning(msg)
-      }
-    }
-    anc_df <- if (length(rows)) do.call(rbind, rows) else data.frame(drug_class = character(0), ancestor_concept_id = integer(0))
-    DBI::dbWriteTable(db_con, "_med_anc", anc_df, temporary = TRUE, overwrite = TRUE)
-    tmp <- c(tmp, "_med_anc", "_med_class_concepts")
-
-    ex_cond_parts <- character(0)
-    if (!is.null(exclude_dose_form_concept_ids) && length(exclude_dose_form_concept_ids) > 0) {
-      df_ids <- paste(as.integer(exclude_dose_form_concept_ids), collapse = ", ")
-      ex_cond_parts <- c(ex_cond_parts, sprintf("(
-        ca.descendant_concept_id IN (
-          SELECT cr_sub.concept_id_1
-          FROM %s cr_sub
-          WHERE cr_sub.relationship_id = 'RxNorm has dose form'
-            AND cr_sub.concept_id_2 IN (%s)
-        )
-        OR ca.descendant_concept_id IN (%s)
-      )", cr_tbl, df_ids, df_ids))
-    }
-    if (!is.null(exclude_forms) && length(exclude_forms) > 0) {
-      ex_form_strings <- tolower(exclude_forms[!grepl("^[0-9]+$", as.character(exclude_forms))])
-      ex_form_ids <- as.integer(exclude_forms[grepl("^[0-9]+$", as.character(exclude_forms))])
-      if (length(ex_form_ids) > 0) {
-        df_ids <- paste(ex_form_ids, collapse = ", ")
-        ex_cond_parts <- c(ex_cond_parts, sprintf("(
-          ca.descendant_concept_id IN (
-            SELECT cr_sub.concept_id_1
-            FROM %s cr_sub
-            WHERE cr_sub.relationship_id = 'RxNorm has dose form'
-              AND cr_sub.concept_id_2 IN (%s)
-          )
-          OR ca.descendant_concept_id IN (%s)
-        )", cr_tbl, df_ids, df_ids))
-      }
-      if (length(ex_form_strings) > 0) {
-        c_matches <- paste(sprintf("LOWER(c.concept_name) LIKE '%%%s%%'", ex_form_strings), collapse = " OR ")
-        df_matches <- paste(sprintf("LOWER(df_c.concept_name) LIKE '%%%s%%'", ex_form_strings), collapse = " OR ")
-        ex_cond_parts <- c(ex_cond_parts, sprintf("(
-          (%s)
-          OR ca.descendant_concept_id IN (
-            SELECT cr_sub.concept_id_1
-            FROM %s cr_sub
-            JOIN %s df_c ON df_c.concept_id = cr_sub.concept_id_2
-            WHERE cr_sub.relationship_id = 'RxNorm has dose form'
-              AND (%s)
-          )
-        )", c_matches, cr_tbl, concept, df_matches))
-      }
-    }
-
-    exclude_clause <- ""
-    if (length(ex_cond_parts) > 0) {
-      combined_ex <- paste(ex_cond_parts, collapse = " OR ")
-      exclude_clause <- sprintf("JOIN %s c ON c.concept_id = ca.descendant_concept_id WHERE NOT (%s)", concept, combined_ex)
-    }
-
-    combo_sel <- ""
-    combo_join <- ""
-    if (filter_combo) {
-      combo_join <- sprintf("
-        LEFT JOIN (
-          SELECT ca_ing.descendant_concept_id, count(DISTINCT ca_ing.ancestor_concept_id) AS n_ing
-          FROM %s ca_ing
-          JOIN %s c_ing ON c_ing.concept_id = ca_ing.ancestor_concept_id
-          WHERE c_ing.concept_class_id = 'Ingredient'
-          GROUP BY ca_ing.descendant_concept_id
-        ) ic ON ic.descendant_concept_id = ca.descendant_concept_id
-      ", anc, concept)
-      combo_sel <- ", CASE WHEN COALESCE(ic.n_ing, 1) > 1 THEN 1 ELSE 0 END AS is_combination"
-    }
-
-    DBI::dbExecute(db_con, sprintf(
-      paste0("CREATE OR REPLACE TEMPORARY TABLE _med_class_concepts AS ",
-             "SELECT DISTINCT a.drug_class, ca.descendant_concept_id AS concept_id%s FROM _med_anc a ",
-             "JOIN %s ca ON ca.ancestor_concept_id = a.ancestor_concept_id ",
-             "%s %s"), combo_sel, anc, combo_join, exclude_clause))
-
-    if (on_unresolved %in% c("raise", "warn")) {
-      desc_counts <- DBI::dbGetQuery(db_con, "SELECT drug_class, count(*) AS n FROM _med_class_concepts GROUP BY drug_class")
-      for (cls in names(specs)) {
-        if (!cls %in% anc_df$drug_class) next
-        cnt <- if (cls %in% desc_counts$drug_class) desc_counts$n[desc_counts$drug_class == cls] else 0
-        if (cnt == 0) {
-          msg <- sprintf("Medication class '%s' resolved to no descendant concepts in concept_ancestor.", cls)
-          if (on_unresolved == "raise") stop(msg) else warning(msg)
-        }
-      }
-    }
-
-    type_sel <- if (isTRUE(by_type)) ", de.drug_type_concept_id" else ""
-    combo_hit_sel <- if (filter_combo) ", m.is_combination" else ""
-    hits <- DBI::dbGetQuery(db_con, paste0(
-      "SELECT DISTINCT v.row_id, m.drug_class", combo_hit_sel, type_sel, " FROM _med_cohort v ",
-      "JOIN drug_exposure de ON de.person_id = v.person_id ",
-      "JOIN _med_class_concepts m ON m.concept_id = de.drug_concept_id ",
-      "WHERE TRUE ", lo, " ", hi, " ", route_clause, " ", dt_clause))
-    if (isTRUE(combination_ingredients)) {
-      # non-standard drug concepts (no concept_ancestor rows): credit the classes of their ingredients (issue 106)
-      ds_tbl <- tryCatch(.med_resolve_table(db_con, "drug_strength", vocab_schema = v_schema, vocab_db = vocab_db), error = function(e) NULL)
-      cr_ok <- tryCatch({ DBI::dbGetQuery(db_con, paste0("SELECT 1 FROM ", cr_tbl, " LIMIT 0")); TRUE }, error = function(e) FALSE)
-      concept_cols <- tolower(names(DBI::dbGetQuery(db_con, paste0("SELECT * FROM ", concept, " LIMIT 0"))))
-      cr_ok <- cr_ok && all(c("standard_concept", "invalid_reason", "vocabulary_id") %in% concept_cols)
-      if (cr_ok) {
-        drugs <- "SELECT DISTINCT de.drug_concept_id FROM drug_exposure de WHERE de.person_id IN (SELECT person_id FROM _med_cohort)"
-        DBI::dbExecute(db_con, paste0("CREATE OR REPLACE TEMPORARY TABLE _med_drug_targets AS ",
-                                      .med_nonstandard_targets_sql(drugs, concept, cr_tbl, ds_tbl)))
-        tmp <- c(tmp, "_med_drug_targets")
-        if (length(ex_cond_parts) > 0) {  # the dose-form exclusions apply to the exposure's own concept too
-          DBI::dbExecute(db_con, sprintf(paste0(
-            "DELETE FROM _med_drug_targets WHERE drug_concept_id IN (SELECT ca.descendant_concept_id FROM ",
-            "(SELECT DISTINCT drug_concept_id AS descendant_concept_id FROM _med_drug_targets) ca ",
-            "JOIN %s c ON c.concept_id = ca.descendant_concept_id WHERE (%s))"), concept, paste(ex_cond_parts, collapse = " OR ")))
-        }
-        combo2 <- if (filter_combo) ", GREATEST(m.is_combination, CASE WHEN t.n_targets > 1 THEN 1 ELSE 0 END) AS is_combination" else ""
-        extra <- DBI::dbGetQuery(db_con, paste0(
-          "SELECT DISTINCT v.row_id, m.drug_class", combo2, type_sel, " FROM _med_cohort v ",
-          "JOIN drug_exposure de ON de.person_id = v.person_id ",
-          "JOIN _med_drug_targets t ON t.drug_concept_id = de.drug_concept_id ",
-          "JOIN _med_class_concepts m ON m.concept_id = t.target_concept_id ",
-          "WHERE TRUE ", lo, " ", hi, " ", route_clause, " ", dt_clause))
-        if (nrow(extra)) {
-          combination_flags <- length(setdiff(paste(extra$row_id, extra$drug_class), paste(hits$row_id, hits$drug_class)))
-          hits <- unique(rbind(hits, extra[, names(hits), drop = FALSE]))
-        }
-      }
-    }
-    flags$standard <- split(hits$row_id, hits$drug_class)
-    if (filter_combo && "is_combination" %in% names(hits)) {
-      plain_hits <- hits[hits$is_combination == 0, , drop = FALSE]
-      combo_hits <- hits[hits$is_combination == 1, , drop = FALSE]
-      flags_plain$standard <- split(plain_hits$row_id, plain_hits$drug_class)
-      flags_combo$standard <- split(combo_hits$row_id, combo_hits$drug_class)
-    }
-    if (isTRUE(by_type) && "drug_type_concept_id" %in% names(hits)) {
-      non_na_hits <- hits[!is.na(hits$drug_type_concept_id), , drop = FALSE]
-      if (nrow(non_na_hits) > 0) {
-        keys <- paste0(non_na_hits$drug_class, "_type_", as.integer(non_na_hits$drug_type_concept_id))
-        flags_by_type$standard <- split(non_na_hits$row_id, keys)
-      }
-    }
+    .med_standard_flags(db_con, st, specs, v_schema, vocab_db, on_unresolved, exclude_dose_form_concept_ids, exclude_forms,
+                        filter_combo, by_type, combination_ingredients, paste0(lo, " ", hi, " ", route_clause, " ", dt_clause))
   }
-
   if (use_source) {
-    xw <- .med_load_crosswalk(db_con, crosswalk)
-    inline <- do.call(rbind, c(list(data.frame(source_value = character(0), drug_class = character(0), stringsAsFactors = FALSE)),
-      lapply(names(specs), function(cls) {
-        v <- specs[[cls]]$source_values
-        if (length(v)) data.frame(source_value = toupper(trimws(as.character(v))), drug_class = cls, stringsAsFactors = FALSE)
-      })))
-    xw <- unique(rbind(xw, inline))
-    xw <- xw[xw$drug_class %in% names(specs), , drop = FALSE]
-    if (nrow(xw) == 0) {
-      stop("Strategy 'source' needs a crosswalk or inline source_values for the classes in medication_specs.")
-    }
-    DBI::dbWriteTable(db_con, "_med_xw", xw, temporary = TRUE, overwrite = TRUE)
-    tmp <- c(tmp, "_med_xw")
-    code_join <- ""
-    code_expr <- "NULL"
-    de_cols <- tryCatch(tolower(DBI::dbGetQuery(db_con, "DESCRIBE SELECT * FROM drug_exposure LIMIT 0")$column_name), error = function(e) character(0))
-    concept_ref <- tryCatch(.med_resolve_table(db_con, "concept", vocab_schema = v_schema, vocab_db = vocab_db), error = function(e) NULL)
-    if (!is.null(concept_ref) && "drug_source_concept_id" %in% de_cols) {
-      code_join <- sprintf("LEFT JOIN %s sc ON sc.concept_id = de.drug_source_concept_id", concept_ref)
-      code_expr <- "UPPER(TRIM(sc.concept_code))"
-    }
-
-    src_exclude_clause <- ""
-    if (apply_source_filter && ((!is.null(exclude_forms) && length(exclude_forms) > 0) ||
-                                (!is.null(exclude_dose_form_concept_ids) && length(exclude_dose_form_concept_ids) > 0))) {
-      cr_tbl <- tryCatch(.med_resolve_table(db_con, "concept_relationship", vocab_schema = v_schema, vocab_db = vocab_db), error = function(e) "concept_relationship")
-      concept_tbl <- tryCatch(.med_resolve_table(db_con, "concept", vocab_schema = v_schema, vocab_db = vocab_db), error = function(e) "concept")
-      src_ex_conds <- character(0)
-      if (!is.null(exclude_dose_form_concept_ids) && length(exclude_dose_form_concept_ids) > 0) {
-        df_ids <- paste(as.integer(exclude_dose_form_concept_ids), collapse = ", ")
-        src_ex_conds <- c(src_ex_conds, sprintf("(
-          de.drug_concept_id IN (
-            SELECT concept_id_1 FROM %s
-            WHERE relationship_id = 'RxNorm has dose form'
-              AND concept_id_2 IN (%s)
-          )
-          OR de.drug_concept_id IN (%s)
-        )", cr_tbl, df_ids, df_ids))
-      }
-      if (!is.null(exclude_forms) && length(exclude_forms) > 0) {
-        s_ex_strings <- tolower(exclude_forms[!grepl("^[0-9]+$", as.character(exclude_forms))])
-        s_ex_ids <- as.integer(exclude_forms[grepl("^[0-9]+$", as.character(exclude_forms))])
-        if (length(s_ex_ids) > 0) {
-          df_ids <- paste(s_ex_ids, collapse = ", ")
-          src_ex_conds <- c(src_ex_conds, sprintf("(
-            de.drug_concept_id IN (
-              SELECT concept_id_1 FROM %s
-              WHERE relationship_id = 'RxNorm has dose form'
-                AND concept_id_2 IN (%s)
-            )
-            OR de.drug_concept_id IN (%s)
-          )", cr_tbl, df_ids, df_ids))
-        }
-        if (length(s_ex_strings) > 0) {
-          val_conds <- paste(sprintf("LOWER(de.drug_source_value) LIKE '%%%s%%'", s_ex_strings), collapse = " OR ")
-          df_conds <- paste(sprintf("LOWER(df_c.concept_name) LIKE '%%%s%%'", s_ex_strings), collapse = " OR ")
-          src_ex_conds <- c(src_ex_conds, sprintf("(
-            (%s)
-            OR de.drug_concept_id IN (
-              SELECT cr_sub.concept_id_1
-              FROM %s cr_sub
-              JOIN %s df_c ON df_c.concept_id = cr_sub.concept_id_2
-              WHERE cr_sub.relationship_id = 'RxNorm has dose form'
-                AND (%s)
-            )
-          )", val_conds, cr_tbl, concept_tbl, df_conds))
-        }
-      }
-      if (length(src_ex_conds) > 0) {
-        src_exclude_clause <- sprintf("AND NOT (%s)", paste(src_ex_conds, collapse = " OR "))
-      }
-    }
-
-    type_sel <- if (isTRUE(by_type)) ", de.drug_type_concept_id" else ""
-    hits <- DBI::dbGetQuery(db_con, paste0(
-      "SELECT DISTINCT v.row_id, x.drug_class", type_sel, " FROM _med_cohort v ",
-      "JOIN drug_exposure de ON de.person_id = v.person_id ", code_join, " ",
-      "JOIN _med_xw x ON x.source_value = UPPER(TRIM(de.drug_source_value)) OR x.source_value = ", code_expr, " ",
-      "WHERE TRUE ", lo, " ", hi, " ", route_clause, " ", src_exclude_clause))
-    flags$source <- split(hits$row_id, hits$drug_class)
-    if (isTRUE(by_type) && "drug_type_concept_id" %in% names(hits)) {
-      non_na_hits <- hits[!is.na(hits$drug_type_concept_id), , drop = FALSE]
-      if (nrow(non_na_hits) > 0) {
-        keys <- paste0(non_na_hits$drug_class, "_type_", as.integer(non_na_hits$drug_type_concept_id))
-        flags_by_type$source <- split(non_na_hits$row_id, keys)
-      }
-    }
+    # the source strategy does not apply drug_type_concept_ids here (the Python version does); kept as it was (F7 is a pure refactor)
+    .med_source_flags(db_con, st, specs, v_schema, vocab_db, crosswalk, apply_source_filter, exclude_forms,
+                      exclude_dose_form_concept_ids, by_type, lo, hi, route_clause)
   }
 
-  for (cls in names(specs)) {
-    present <- character(0)
-    if (use_source) {
-      result[[paste0(cls, "_source")]] <- as.integer(base$row_id %in% (flags$source[[cls]] %||% integer(0)))
-      present <- c(present, paste0(cls, "_source"))
-    }
-    if (use_standard) {
-      result[[paste0(cls, "_standard")]] <- as.integer(base$row_id %in% (flags$standard[[cls]] %||% integer(0)))
-      present <- c(present, paste0(cls, "_standard"))
-      if (filter_combo) {
-        result[[paste0(cls, "_plain")]] <- as.integer(base$row_id %in% (flags_plain$standard[[cls]] %||% integer(0)))
-        result[[paste0(cls, "_combination")]] <- as.integer(base$row_id %in% (flags_combo$standard[[cls]] %||% integer(0)))
-      }
-    }
-    result[[cls]] <- do.call(pmax, unname(as.list(result[present])))
-  }
-
-  if (isTRUE(by_type)) {
-    all_type_keys <- sort(unique(c(names(flags_by_type$source), names(flags_by_type$standard))))
-    for (tkey in all_type_keys) {
-      rows_s <- flags_by_type$source[[tkey]] %||% integer(0)
-      rows_t <- flags_by_type$standard[[tkey]] %||% integer(0)
-      result[[tkey]] <- as.integer(base$row_id %in% union(rows_s, rows_t))
-    }
-  }
-
-  attr(result, "combination_flags") <- as.integer(combination_flags)
+  result <- .med_flag_columns(cb$result, base, specs, st, use_source, use_standard, filter_combo, by_type)
+  attr(result, "combination_flags") <- as.integer(st$combination_flags)
   if (isTRUE(return_audit)) {
     return(list(flags = result, audit = audit_medication_strategies(result, classes = names(specs),
                                                                    vocab_schema = vocab_schema, vocab_db = vocab_db, ...)))
