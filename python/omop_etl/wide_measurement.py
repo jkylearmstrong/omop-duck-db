@@ -24,6 +24,7 @@ import pandas as pd
 from omop_etl.datetime_utils import vectorized_strptime
 from omop_etl.paths import sql_path_literal
 from omop_etl._duckdb_compat import fetchone
+from omop_etl._log import get_logger as _debug_log
 
 __all__ = [
     "DEFAULT_VITAL_CONCEPT_MAPPING",
@@ -358,8 +359,8 @@ def load_wide_measurement(
     except Exception:
         try:
             con.execute("ROLLBACK")
-        except Exception:
-            pass
+        except Exception as _exc:
+            _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
         raise
     finally:
         if not keep_staged:

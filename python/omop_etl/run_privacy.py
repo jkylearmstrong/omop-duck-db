@@ -17,6 +17,7 @@ import re
 import zipfile
 from pathlib import Path
 from typing import Iterable, Sequence
+from omop_etl._log import get_logger as _debug_log
 
 __all__ = ["TEXT_SUFFIXES", "ZIP_SUFFIXES", "read_names_file", "scan", "scan_files", "docx_text", "pdf_text", "png_text"]
 
@@ -84,23 +85,23 @@ def pdf_text(path: str | Path) -> str:
     out += [f"{k} {v}" for k, v in meta.items()]
     try:
         out += [str(k) for k in (r.attachments or {})]
-    except Exception:  # an odd name tree should not stop the page-text scan
-        pass
+    except Exception as _exc:  # an odd name tree should not stop the page-text scan
+        _debug_log(__name__).debug("an odd name tree should not stop the page-text scan: %s: %s", type(_exc).__name__, _exc)
     try:
         out += [str(getattr(o, "title", "")) for o in r.outline if not isinstance(o, list)]
-    except Exception:
-        pass
+    except Exception as _exc:
+        _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
     if r.xmp_metadata is not None:
         try:
             out.append(r.xmp_metadata.stream.get_data().decode("utf-8", errors="ignore"))
-        except Exception:
-            pass
+        except Exception as _exc:
+            _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
     for p in r.pages:  # image alt text and annotation contents
         for a in p.get("/Annots") or []:
             try:
                 out.append(str(a.get_object().get("/Contents", "")))
-            except Exception:
-                pass
+            except Exception as _exc:
+                _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
     return "\n".join(out)
 
 

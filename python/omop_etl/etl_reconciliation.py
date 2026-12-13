@@ -21,6 +21,7 @@ from omop_etl._duckdb_compat import fetchone
 from omop_etl.sqlsafe import check_ident
 
 __all__ = ["PCORNET_SOURCES", "SourceSpec", "compare_table_hashes", "date_audit_from_manifest", "etl_reconciliation_report",
+           "visit_type_reconciliation",
            "table_hashes"]
 
 
@@ -164,3 +165,41 @@ def compare_table_hashes(a: Mapping[str, tuple[int, int]], b: Mapping[str, tuple
         rows.append({"table": t, "rows_a": ra[0] if ra else None, "rows_b": rb[0] if rb else None,
                      "same": ra is not None and ra == rb})
     return pd.DataFrame(rows)
+
+
+def visit_type_reconciliation(con: Any, *, min_cell: int | None = 11, **cohort_kwargs: Any) -> pd.DataFrame:
+    """How a cohort changes when ``visit_type="inpatient"`` gains Emergency Room and Inpatient Visit (262) in 0.50.0.
+
+    Builds :func:`omop_etl.cohort.define_study_cohort` twice with the same ``cohort_kwargs``: once with the pre-0.50.0
+    meaning (``visit_type`` and ``outcome_visit_type`` = ``"inpatient_only"``, 9201) and once with the new one
+    (``"inpatient"``, 9201 and 262). Returns one row per rule with the index stays, the patients, the stays with the
+    outcome, and the index stays by visit concept, plus a ``difference`` row. Counts only; a count below ``min_cell``
+    (default 11; ``None`` shows all) is shown as ``"<min_cell"``, and a difference computed from a hidden count is hidden too.
+    The study protocol (``PROTOCOL_COHORT_PARAMS``) already names 9201 and 262, so it is not affected; this is for
+    ``define_study_cohort(visit_type="inpatient")`` callers (the ``cohort define --type inpatient`` CLI, ``evaluate.py``).
+    """
+    from omop_etl.cohort import define_study_cohort
+
+    kw = {k: v for k, v in cohort_kwargs.items() if k not in ("visit_type", "outcome_visit_type")}
+    rows = []
+    for rule in ("inpatient_only", "inpatient"):
+        df = define_study_cohort(con, visit_type=rule, outcome_visit_type=rule, **kw)
+        by = df["visit_concept_id"].value_counts().to_dict() if len(df) else {}
+        rows.append({"rule": rule, "index_stays": len(df), "patients": int(df["subject_id"].nunique()) if len(df) else 0,
+                     "stays_with_outcome": int(df["outcome_flag"].fillna(0).sum()) if "outcome_flag" in df else 0,
+                     "index_9201": int(by.get(9201, 0)), "index_262": int(by.get(262, 0))})
+    out = pd.DataFrame(rows)
+    cols = [c for c in out.columns if c != "rule"]
+    diff = {"rule": "difference", **{c: int(out[c].iloc[1] - out[c].iloc[0]) for c in cols}}
+    out = pd.concat([out, pd.DataFrame([diff])], ignore_index=True)
+    if min_cell:
+        shown = out.astype(object)
+        for c in cols:
+            small = (out[c].iloc[:2] > 0) & (out[c].iloc[:2] < min_cell)
+            for i in range(2):
+                if small.iloc[i]:
+                    shown.loc[i, c] = f"<{min_cell}"
+            if small.any() or 0 < abs(out[c].iloc[2]) < min_cell:
+                shown.loc[2, c] = f"<{min_cell}" if not small.any() else "hidden"
+        out = shown
+    return out

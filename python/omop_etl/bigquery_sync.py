@@ -16,6 +16,7 @@ from typing import Any, Callable, Iterable, Iterator, Sequence
 
 import duckdb
 from omop_etl._duckdb_compat import fetchone
+from omop_etl._log import get_logger as _debug_log
 
 __all__ = ["VOCABULARY_TABLES", "read_bigquery_table", "sync_vocabulary_from_bigquery"]
 
@@ -52,8 +53,8 @@ def _bq_reader(billing_project: str | None, client: Any = None) -> Reader:
         try:
             from google.cloud import bigquery_storage
             storage = bigquery_storage.BigQueryReadClient()
-        except Exception:  # noqa: BLE001 - optional; falls back to the REST path (slow for large tables)
-            pass
+        except Exception as _exc:  # noqa: BLE001 - optional; falls back to the REST path (slow for large tables)
+            _debug_log(__name__).debug("noqa: BLE001 - optional; falls back to the REST path (slow for large tables): %s: %s", type(_exc).__name__, _exc)
         rows = client.list_rows(table_ref)
         yield from (rows.to_arrow_iterable(bqstorage_client=storage) if storage is not None else rows.to_arrow_iterable())
     return read

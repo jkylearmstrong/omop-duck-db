@@ -96,6 +96,11 @@ test_that("remap_cdm_table and remap_all update concept IDs and rebuild eras", {
     ) VALUES ('LOCAL-ASPIRIN', 0, 'RxNorm', 'Local Aspirin 81mg', 1112807, 'RxNorm', DATE '2020-01-01', DATE '2099-12-31');
   ")
 
+  # aspirin is an RxNorm ingredient: drug eras roll up to ingredients through concept_ancestor (0.50.0)
+  DBI::dbExecute(con, "INSERT INTO concept VALUES (1112807, 'aspirin', 'Drug', 'RxNorm', 'Ingredient', 'S', '1191',
+                       DATE '2000-01-01', DATE '2099-12-31', NULL)")
+  DBI::dbExecute(con, "INSERT INTO concept_ancestor VALUES (1112807, 1112807, 0, 0)")
+
   # Dry run
   dry_res <- remap_cdm_table(con, "drug_exposure", dry_run = TRUE)
   expect_equal(dry_res$eligible_for_remapping, 1)

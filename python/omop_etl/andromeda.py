@@ -15,6 +15,7 @@ from typing import Any, Sequence
 import duckdb
 import pandas as pd
 from omop_etl._duckdb_compat import fetchone
+from omop_etl._log import get_logger as _debug_log
 
 sqlite3.register_adapter(decimal.Decimal, float)
 
@@ -106,8 +107,8 @@ def export_to_andromeda(
                 try:
                     conn.execute("CREATE INDEX IF NOT EXISTS idx_covariates_row_id ON covariates(row_id);")
                     conn.commit()
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
         finally:
             conn.close()
 

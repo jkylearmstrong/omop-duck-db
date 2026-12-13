@@ -13,6 +13,13 @@
 #' @param keys Also apply the primary keys and indices (default `FALSE`: a primary key makes the bulk loads reject
 #'   duplicate ids, and DuckDB cannot apply the CDM foreign-key constraints). Re-running on an existing schema is a no-op.
 #' @return Invisibly, `db_path`.
+#' @examples
+#' db <- tempfile(fileext = ".duckdb")
+#' build_schema(db_path = db)
+#' con <- DBI::dbConnect(duckdb::duckdb(), dbdir = db, read_only = TRUE)
+#' head(DBI::dbListTables(con))
+#' DBI::dbDisconnect(con, shutdown = TRUE)
+#' unlink(db)
 #' @export
 build_schema <- function(db_path = "omop_cdm.duckdb", regenerate_ddl = FALSE, keys = FALSE) {
   extdata_dir <- system.file("extdata", package = "omopduckdb")

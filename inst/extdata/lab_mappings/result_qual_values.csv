@@ -1,0 +1,23 @@
+source_value,meas_value_name
+POSITIVE,Positive
+POS,Positive
+NEGATIVE,Negative
+NEG,Negative
+DETECTED,Detected
+NOT DETECTED,Not detected
+UNDETECTED,Not detected
+NONE DETECTED,Not detected
+INDETERMINATE,Indeterminate
+BORDERLINE,Borderline
+EQUIVOCAL,Equivocal
+ABNORMAL,Abnormal
+NORMAL,Normal
+HIGH,High
+LOW,Low
+REACTIVE,Reactive
+NONREACTIVE,Non-reactive
+NON-REACTIVE,Non-reactive
+NON REACTIVE,Non-reactive
+PRESENT,Present
+ABSENT,Absent
+TRACE,Trace

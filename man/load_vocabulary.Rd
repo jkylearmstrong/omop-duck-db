@@ -47,3 +47,14 @@ which violates the NOT NULL constraint on \code{concept.concept_name}.
 When \code{sanitize_cpt4 = TRUE}, CPT4 concept names are automatically
 sanitized to \code{'CPT4 ' || concept_code}.
 }
+\examples{
+\dontrun{
+# vocab_dir holds the Athena download (CONCEPT.csv, CONCEPT_RELATIONSHIP.csv, ... tab-separated)
+db <- "omop_cdm.duckdb"
+build_schema(db_path = db)
+ok <- load_vocabulary("path/to/athena_vocabulary", db_path = db)
+if (!ok) stop("the vocabulary is incomplete: see the warning for the tables that failed")
+# reload two tables only
+load_vocabulary("path/to/athena_vocabulary", db_path = db, tables = c("concept", "concept_relationship"))
+}
+}

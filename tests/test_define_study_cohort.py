@@ -377,9 +377,9 @@ def resolve_oracle_params(sc: dict) -> dict:
     auto_excl = {"none": True, "readmission": True, "post_discharge": True, "composite": True, "in_hospital": False,
                  "fixed_window": False}
     visit = sc["visit_type"]
-    names = {"inpatient": 9201, "emergency": 9203, "outpatient": 9202}
-    visit_ids = None if visit == "ANY" else {names[x] if x in names else int(x) for x in visit.split("|")}
-    outcome_ids = {names[x] if x in names else int(x) for x in sc["outcome_visit_type"].split("|")}
+    names = {"inpatient": {9201, 262}, "inpatient_only": {9201}, "emergency": {9203}, "outpatient": {9202}}
+    visit_ids = None if visit == "ANY" else set().union(*(names[x] if x in names else {int(x)} for x in visit.split("|")))
+    outcome_ids = set().union(*(names[x] if x in names else {int(x)} for x in sc["outcome_visit_type"].split("|")))
     window = int(sc["followup_days"]) if sc["followup_days"] != "" else None
     return dict(
         fam=fam, visit_ids=visit_ids, outcome_ids=outcome_ids,
@@ -542,7 +542,7 @@ def test_rfc_example_runs_verbatim_on_the_randomized_cdm(cdm):
     assert list(attrition.columns) == ["step_number", "step_name", "subjects_retained", "subjects_dropped",
                                        "percent_retained"]
     assert attrition.step_name.tolist() == [
-        "Index visit type in (9201)",
+        "Index visit type in (262, 9201)",
         "Index visit start between 2017-01-01 and 2020-12-31 (inclusive)",
         "Age >= 18 years at index",
         "Length of stay >= 1 day(s)",
@@ -799,14 +799,15 @@ def test_visit_types_inpatient_emergency_outpatient_custom_and_any():
     for pid, concept in [(1, 9201), (2, 9203), (3, 9202), (4, 9999), (5, 262)]:
         c.person(pid).visit(pid * 10, pid, "2021-01-01", "2021-01-03", concept=concept)
     kw = dict(target_outcome="none", **SIMPLE)
-    assert c.ids(visit_type="inpatient", **kw) == [1]
+    assert c.ids(visit_type="inpatient", **kw) == [1, 5]  # 262 (Emergency Room and Inpatient Visit) is an inpatient stay
+    assert c.ids(visit_type="inpatient_only", **kw) == [1]  # the pre-0.50.0 meaning of "inpatient"
     assert c.ids(visit_type="emergency", **kw) == [2]
     assert c.ids(visit_type="outpatient", **kw) == [3]
-    assert c.ids(visit_type=["inpatient", "emergency"], **kw) == [1, 2]
+    assert c.ids(visit_type=["inpatient", "emergency"], **kw) == [1, 2, 5]
     assert c.ids(visit_type=[9201, 9202], **kw) == [1, 3]
     assert c.ids(visit_type=9999, **kw) == [4]
     assert c.ids(visit_type=["emergency", 262, "9999"], **kw) == [2, 4, 5]
-    assert c.ids(visit_type=" Inpatient ", **kw) == [1]
+    assert c.ids(visit_type=" Inpatient ", **kw) == [1, 5]
     assert c.ids(visit_type=None, **kw) == [1, 2, 3, 4, 5]
     assert c.define(visit_type="emergency", **kw).visit_concept_id.tolist() == [9203]
 
@@ -814,7 +815,8 @@ def test_visit_types_inpatient_emergency_outpatient_custom_and_any():
 def test_standard_visit_type_concept_ids_are_the_documented_ones():
     from omop_etl.cohort import _VISIT_TYPE_CONCEPTS
 
-    assert _VISIT_TYPE_CONCEPTS == {"inpatient": (9201,), "emergency": (9203,), "outpatient": (9202,)}
+    assert _VISIT_TYPE_CONCEPTS == {"inpatient": (262, 9201), "inpatient_only": (9201,), "emergency": (9203,),
+                                    "outpatient": (9202,)}
 
 
 @pytest.mark.skipif(not os.environ.get("OMOP_VOCAB_DB"), reason="set OMOP_VOCAB_DB to an Athena-loaded DuckDB file")
@@ -1118,7 +1120,7 @@ def test_attrition_steps_follow_the_active_criteria_and_end_at_the_cohort_size(c
                              mortality_type="post_discharge", cohort_definition_id=5)
     steps = cohort_attrition(df)
     assert steps.step_name.tolist() == [
-        "Index visit type in (9201, 9203)",
+        "Index visit type in (262, 9201, 9203)",
         "Index visit start on or before 2019-12-31",
         "No in-hospital death at index stay",
         "Verified follow-up (evidence >= 30 days after discharge)",
@@ -1143,7 +1145,7 @@ def test_definition_attribute_records_the_resolved_settings():
     assert readm["death_discharge_concept_ids"] == [4216643] and readm["death_sources"] == ["death_table"]
     assert readm["followup_evidence"] == ["visit", "measurement", "condition", "drug"]
     assert readm["min_los_days"] == 1 and readm["exclude_in_hospital_death"] is True
-    assert readm["visit_concept_ids"] == [9201] and readm["outcome_visit_concept_ids"] == [9201]
+    assert readm["visit_concept_ids"] == [262, 9201] and readm["outcome_visit_concept_ids"] == [262, 9201]
 
 
 def test_all_cause_readmission_alias_must_agree_with_followup_days():

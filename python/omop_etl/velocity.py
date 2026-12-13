@@ -39,6 +39,7 @@ from typing import Any, Sequence
 import duckdb
 import numpy as np
 import pandas as pd
+from omop_etl._log import get_logger as _debug_log
 
 __all__ = ["NO_PRIOR_VISIT_DAYS", "VELOCITY_FEATURES", "VELOCITY_CONCEPTS", "REQUIRED_INPUTS",
            "engineer_clinical_features", "extract_velocity_features", "site_baseline_risk",
@@ -114,8 +115,8 @@ def engineer_clinical_features(df: pd.DataFrame, *, warn_missing: bool = True) -
                 num = pd.to_numeric(feat[col], errors="coerce")
                 if num.notna().sum() == feat[col].notna().sum():
                     feat[col] = num
-            except Exception:
-                pass
+            except Exception as _exc:
+                _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
     absent = [c for c in REQUIRED_INPUTS if c not in feat.columns]
     if absent:
         if warn_missing:

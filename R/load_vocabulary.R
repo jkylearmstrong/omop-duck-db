@@ -23,6 +23,16 @@
 #' @return `TRUE` if every matched table loaded successfully, `FALSE` if any
 #'   table failed and was rolled back; then a warning names the failed tables, so a caller that ignores the
 #'   return value still hears about a partial vocabulary.
+#' @examples
+#' \dontrun{
+#' # vocab_dir holds the Athena download (CONCEPT.csv, CONCEPT_RELATIONSHIP.csv, ... tab-separated)
+#' db <- "omop_cdm.duckdb"
+#' build_schema(db_path = db)
+#' ok <- load_vocabulary("path/to/athena_vocabulary", db_path = db)
+#' if (!ok) stop("the vocabulary is incomplete: see the warning for the tables that failed")
+#' # reload two tables only
+#' load_vocabulary("path/to/athena_vocabulary", db_path = db, tables = c("concept", "concept_relationship"))
+#' }
 #' @export
 load_vocabulary <- function(vocab_dir, db_path = "omop_cdm.duckdb", sanitize_cpt4 = TRUE, sanitize_all_null_names = FALSE,
                             tables = NULL, drop_indexes = FALSE) {

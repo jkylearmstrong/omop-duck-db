@@ -785,6 +785,27 @@ def _canonical_order(frames: Sequence[pd.DataFrame]) -> pd.DataFrame:
     return pooled
 
 
+MANUSCRIPT_EXTRA_HINT = "pip install 'omop-duck-db[manuscript]'"
+
+
+def require_manuscript_extra(pdf_scan: bool = True) -> None:
+    """Stop before any work when the manuscript document cannot be written or checked.
+
+    The manuscript text is a jinja2 template, its software citations come from grateful_py, and the privacy check reads
+    the PDF with pypdf. These are the ``manuscript`` extra, not core dependencies. Without pypdf the privacy check cannot
+    read the PDF, so the document would be withheld after the whole run; this check fails first and names the install.
+    ``pdf_scan=False`` (no PDF requested, or no privacy check) does not need pypdf.
+    """
+    import importlib.util
+
+    need = ["jinja2", "grateful_py"] + (["pypdf"] if pdf_scan else [])
+    missing = [m for m in need if importlib.util.find_spec(m) is None]
+    if missing:
+        raise ImportError(f"The study manuscript needs {', '.join(missing)} (the manuscript extra): {MANUSCRIPT_EXTRA_HINT}. "
+                          "Pass document=False (scripts/reproduce_study.py --no-document) to run the study without the manuscript document.",
+                          name=missing[0])
+
+
 def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], site_labels: Mapping[str, str] | str | Path | None = None, label_seed: int | None = None, labels_out: str | Path | None = None,
               start: str = "2017-01-01", end: str = "2022-09-30", cohort_params: Mapping[str, Any] | None = None, profile: str | None = "ederri",
               pinned_stays: str | Path | pd.DataFrame | None = None, ruca_crosswalk: str | Path | None = None, sdi_table: str | Path | None = None,
@@ -866,6 +887,8 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
     pooled stamp (``provenance``: versions, distinct vocabulary releases, one fingerprint over all sites, no site letter beside
     any value); the per-site stamps go to ``<prefix>_run_private.json``. Last, ``<prefix>_manifest.json`` hashes every shareable
     file under that stamp (:func:`write_output_manifest`)."""
+    if document and not check_only:
+        require_manuscript_extra(pdf_scan=privacy_check and "pdf" in [str(f).lower() for f in document_formats])
     from omop_etl.manuscript_tables import compare_workbooks, manuscript_workbook
     from omop_etl.study_report import build_study_tables
 

@@ -19,6 +19,7 @@ import pandas as pd
 from omop_etl.measurement_filter import DEFAULT_PHYSIOLOGIC_BOUNDS
 from omop_etl.sqlsafe import check_ident
 from omop_etl._duckdb_compat import fetchone
+from omop_etl._log import get_logger as _debug_log
 
 __all__ = [
     "audit_code_list_coverage",
@@ -464,8 +465,8 @@ def plausibility_report(
                         "flagged": True,
                         "reason": f"suspected_unit_mismatch_{r['suspected_unit']}_vs_{r['target_unit']}",
                     })
-        except Exception:
-            pass
+        except Exception as _exc:
+            _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
 
     out = pd.DataFrame(records)
     if out.empty:
@@ -962,8 +963,8 @@ def suggest_source_mappings(
             try:
                 if fetchone(con.execute("SELECT 1 FROM central_vocab.main.concept LIMIT 1")):
                     vocab_ref = "central_vocab.main.concept"
-            except Exception:
-                pass
+            except Exception as _exc:
+                _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
 
     # 3. Fuzzy matching query
     match_sql = f"""
@@ -1036,8 +1037,8 @@ def suggest_source_mappings(
     if isinstance(unmapped_table, pd.DataFrame):
         try:
             con.unregister("_tmp_unmapped_in")
-        except Exception:
-            pass
+        except Exception as _exc:
+            _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
 
     if output_table:
         con.register("_tmp_suggested_out", res_df)

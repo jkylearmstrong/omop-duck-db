@@ -71,6 +71,7 @@ import pandas as pd
 
 from omop_etl.extract import _load_mapping, _make_engine, _scrub
 from omop_etl._duckdb_compat import fetchone
+from omop_etl._log import get_logger as _debug_log
 
 __all__ = [
     "OracleColumn",
@@ -702,8 +703,8 @@ def mirror_oracle(url: str, out: str | os.PathLike, *, schema: str | None = None
         if raw is not None:
             try:
                 raw.close()
-            except Exception:
-                pass
+            except Exception as _exc:
+                _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
         if engine is not None:
             engine.dispose()
     fp_path = out.with_name(out.name + FINGERPRINT_SUFFIX)
