@@ -47,7 +47,10 @@ removes a limitation.
 
 - **HbA1c units in the diabetes phenotype** (`define_study_cohort(require_diabetes = TRUE)`): values are put on the NGSP % scale
   before `>= 6.5` (mmol/mol converted, other recorded units not used, unitless values read as % only up to 20). The unitless rule
-  keeps the legacy reading of the SAS extraction's codes and needs clinical review. The portable Circe/SQL diabetes definitions
+  keeps the legacy reading of the SAS extraction's codes and needs clinical review. The PCORnet null codes `NI` (no information)
+  and `UN` (unknown) in `unit_source_value` are read as no unit; `OT` (other) is read as no unit only for values up to 20, and a
+  larger `OT` value is not used. **The `OT` choice needs clinical review**: `OT` says a unit was recorded but not coded, and the
+  rule relies on no mmol/mol HbA1c being 20 or less. The portable Circe/SQL diabetes definitions
   still compare the raw value with 6.5.
 
 - No phenotype has had independent clinical review or reference-standard validation. Circe parity shows the compiler matches

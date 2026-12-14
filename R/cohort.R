@@ -799,10 +799,13 @@ get_cohort_summary <- function(con, cohort_id = NULL) {
 # HbA1c value on the NGSP % scale, or NULL when the unit cannot be trusted (review 2026-12-13, F4). Same rules as
 # omop_etl.cohort._hba1c_percent_sql: % as recorded; mmol/mol (9579 or that text) -> 0.09148 * x + 2.152 (IFCC-NGSP
 # master equation); any other recorded unit -> NULL; no unit: LOINC 59261-8 read as mmol/mol, other codes as % up to 20.
+# PCORnet null codes as unit text: NI and UN read as no unit; OT read as no unit only up to 20, NULL above (needs clinical review).
 # These rules need clinical review before the phenotype is approved.
 .HBA1C_IFCC_CONCEPT_IDS <- 40762352L
 .HBA1C_IFCC_LOINC <- "59261-8"
 .HBA1C_UNITLESS_MAX_PERCENT <- 20
+.HBA1C_NULL_UNIT_CODES <- c("ni", "un")
+.HBA1C_OTHER_UNIT_CODE <- "ot"
 
 #' @keywords internal
 #' @noRd
@@ -812,11 +815,14 @@ get_cohort_summary <- function(con, cohort_id = NULL) {
   ifcc_code <- sprintf("(%s.measurement_concept_id IN (%s) OR regexp_matches(COALESCE(%s.measurement_source_value, ''), '(%s)'))",
                        a, paste(.HBA1C_IFCC_CONCEPT_IDS, collapse = ", "), a, paste(.HBA1C_IFCC_LOINC, collapse = "|"))
   to_pct <- sprintf("(0.09148 * %s.value_as_number + 2.152)", a)
+  null_codes <- paste0("'", c(.HBA1C_NULL_UNIT_CODES, .HBA1C_OTHER_UNIT_CODE), "'", collapse = ", ")
   paste0(
     sprintf("CASE WHEN %s.value_as_number IS NULL THEN NULL ", a),
     sprintf("WHEN %s = 8554 OR left(%s, 1) = '%%' OR left(%s, 7) = 'percent' THEN %s.value_as_number ", ucid, unit_txt, unit_txt, a),
     sprintf("WHEN %s = 9579 OR %s = 'mmol/mol' THEN %s ", ucid, unit_txt, to_pct),
-    sprintf("WHEN %s <> 0 OR %s <> '' THEN NULL ", ucid, unit_txt),
+    sprintf("WHEN %s = '%s' AND %s.value_as_number > %s THEN NULL ", unit_txt, .HBA1C_OTHER_UNIT_CODE, a,
+            format(.HBA1C_UNITLESS_MAX_PERCENT, nsmall = 1)),
+    sprintf("WHEN %s NOT IN (%s) AND (%s <> 0 OR %s <> '') THEN NULL ", unit_txt, null_codes, ucid, unit_txt),
     sprintf("WHEN %s THEN %s ", ifcc_code, to_pct),
     sprintf("WHEN %s.value_as_number <= %s THEN %s.value_as_number ", a, format(.HBA1C_UNITLESS_MAX_PERCENT, nsmall = 1), a),
     "ELSE NULL END"

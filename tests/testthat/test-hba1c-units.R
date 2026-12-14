@@ -54,3 +54,23 @@ test_that("percent unit text variants", {
                list(3L, NGSP, 6.4, 0L, "%", NA))
   expect_equal(.hba1c_cohort(rows), c(1L, 2L))
 })
+
+# PCORnet null codes in unit_source_value (C500 follow-up to F4): NI and UN read as no unit; OT read as no unit only up to 20.
+test_that("NI and UN units are read as no unit", {
+  for (code in c("NI", "UN", "ni", " UN ")) {
+    rows <- list(list(1L, NGSP, 7, 0L, code, NA), list(2L, NGSP, 19.5, NA, code, NA), list(3L, NGSP, 6.4, 0L, code, NA),
+                 list(4L, NGSP, 48, 0L, code, NA), list(5L, IFCC, 53, 0L, code, NA))
+    expect_equal(.hba1c_cohort(rows), c(1L, 2L, 5L), info = code)
+  }
+})
+
+test_that("OT unit is read as no unit only up to 20", {
+  rows <- list(list(1L, NGSP, 6.5, 0L, "OT", NA), list(2L, NGSP, 20, 0L, "OT", NA), list(3L, NGSP, 20.5, 0L, "OT", NA),
+               list(4L, IFCC, 53, 0L, "OT", NA), list(5L, NGSP, 6.4, 0L, "OT", NA))
+  expect_equal(.hba1c_cohort(rows), c(1L, 2L))
+})
+
+test_that("null codes do not override a recorded % or mmol/mol unit", {
+  rows <- list(list(1L, NGSP, 7, PCT, "NI", NA), list(2L, IFCC, 53, MMOL_MOL, "OT", NA), list(3L, NGSP, 7, 0L, "NIL", NA))
+  expect_equal(.hba1c_cohort(rows), c(1L, 2L))
+})

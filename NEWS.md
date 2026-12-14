@@ -1,5 +1,15 @@
 # omopduckdb (development version)
 
+- **HbA1c with a PCORnet null code as its unit counts again in the diabetes phenotype (R and Python; behaviour fix to the 0.50.0
+  F4 rule).** The 0.50.0 rule put HbA1c on the NGSP % scale and dropped any value whose unit text it did not know. That included
+  the PCORnet null codes `NI` (no information), `UN` (unknown) and `OT` (other) in `unit_source_value`, which are not units, so
+  people whose only qualifying HbA1c (6.5 to 20) carried one of these codes left the `require_diabetes` cohort. `NI` and `UN` are now
+  read exactly like a blank unit (LOINC 59261-8 as mmol/mol, other codes as % up to 20). `OT` is read the same way only for values
+  of 20 or less; a larger `OT` value is still not used. A recorded % or mmol/mol unit concept still wins over the text. On data
+  with these codes this restores the 0.37.2 cohort for those people; everything else about the F4 rule is unchanged. The `OT`
+  choice needs clinical review (`validation/KNOWN_LIMITATIONS.md`). The portable Circe/SQL diabetes definitions compare the raw
+  value and are not affected.
+
 - **OMCP query server: who may connect (Python; condition C-3 of the external technical acceptance of 0.50.0).** New
   `omop_etl.omcp_server.serve_omcp()` and `python -m omop_etl.omcp_server DB`: stdio by default (no listener); HTTP transports bind to
   127.0.0.1 unless `allow_remote=True`, which refuses to start without a token. With `OMCP_AUTH_TOKEN` set (at least 32
