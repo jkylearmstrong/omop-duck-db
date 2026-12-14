@@ -280,10 +280,17 @@ EDERRI_MEDICATION_SPECS <- lapply(load_concept_sets("medications_ederri"), funct
 #' @param cohort data frame with `row_id`, `subject_id`, `cohort_start_date`, `cohort_end_date` (as built by
 #'   [extract_benchmark_features()]).
 #' @param lookback_days visit window in days (default 365).
+#' @param missing_principal_dx `"count_all"` (default, the rule before the null-code audit) or `"indicator"`: a stay with no
+#'   principal diagnosis recorded (PCORnet `PDX` `NI` / `UN` / `OT` / blank) has its principal code counted in `n_secondary_dx`;
+#'   `"indicator"` adds `principal_dx_missing` (1 for such a stay) and leaves the count unchanged. The number of such stays is
+#'   attribute `principal_dx_missing_n` either way.
 #' @return A data frame with one row per cohort row.
 #' @export
-extract_protocol_history_features <- function(con, cohort, lookback_days = 365) {
+extract_protocol_history_features <- function(con, cohort, lookback_days = 365, missing_principal_dx = "count_all") {
   if (lookback_days < 0) stop("lookback_days must be non-negative.", call. = FALSE)
+  if (!missing_principal_dx %in% c("indicator", "count_all")) {
+    stop("missing_principal_dx must be 'indicator' or 'count_all'.", call. = FALSE)
+  }
   lb <- as.integer(lookback_days)
   co_cols <- tolower(DBI::dbGetQuery(con, "DESCRIBE condition_occurrence")$column_name)
   by_visit <- "visit_occurrence_id" %in% names(cohort) && "visit_occurrence_id" %in% co_cols
@@ -318,6 +325,7 @@ extract_protocol_history_features <- function(con, cohort, lookback_days = 365) 
     SELECT c.row_id,
            COUNT(DISTINCT CASE WHEN ", in_stay, " THEN ", code, " END)
            - COUNT(DISTINCT CASE WHEN ", in_stay, " AND ", principal, " THEN ", code, " END) AS n_secondary_dx,
+           CASE WHEN COUNT(CASE WHEN ", in_stay, " AND ", principal, " THEN 1 END) = 0 THEN 1 ELSE 0 END AS principal_dx_missing,
            COUNT(DISTINCT CASE WHEN co.condition_start_date < CAST(c.cohort_start_date AS DATE) THEN co.condition_concept_id END) AS elix_pre_index_conditions_count,
            MAX(CASE WHEN ", tdx, " LIKE 'F17%' OR ", tdx, " LIKE 'Z720%' OR ", tdx, " LIKE '3051%' THEN co.condition_start_date END) AS tob_cur_dx,
            MAX(CASE WHEN ", tdx, " LIKE 'Z87891%' OR ", tdx, " LIKE 'V1582%' THEN co.condition_start_date END) AS tob_former_dx
@@ -344,8 +352,10 @@ extract_protocol_history_features <- function(con, cohort, lookback_days = 365) 
   hit <- function(x) !is.na(latest) & !is.na(x) & x == latest
   out <- util[, setdiff(names(util), "row_id"), drop = FALSE]
   out$n_secondary_dx <- dx$n_secondary_dx
+  if (identical(missing_principal_dx, "indicator")) out$principal_dx_missing <- as.integer(dx$principal_dx_missing)
   out$elix_pre_index_conditions_count <- dx$elix_pre_index_conditions_count
   out$tobacco <- ifelse(hit(cur_d), "Current user", ifelse(hit(for_d), "Former user", ifelse(hit(nev_d), "Never user", "Missing / Unknown")))
+  attr(out, "principal_dx_missing_n") <- as.integer(sum(dx$principal_dx_missing))
   out
 }
 
@@ -413,6 +423,10 @@ extract_protocol_history_features <- function(con, cohort, lookback_days = 365) 
 #'   `"indicator"` gives `female = 0` plus `sex_unknown = 1` and no eGFR (it needs a sex); `"male"` is the rule before the
 #'   null-code audit (`female = 0`, no indicator). Default `"indicator"`, `"male"` for `profile = "ederri"` until the real-data
 #'   count is reviewed. The count is in `attr(, "sex_unknown_n")`.
+#' @param missing_principal_dx `"indicator"` or `"count_all"`: with the protocol history columns, a stay with no principal
+#'   diagnosis recorded (PCORnet `PDX` `NI` / `UN` / `OT` / blank) has its principal code counted in `n_secondary_dx`;
+#'   `"indicator"` adds `principal_dx_missing` (count unchanged). Default `"count_all"` (the paper's rule) for
+#'   `profile = "ederri"` / `"both"`, else `"indicator"`. Attribute `principal_dx_missing_n` either way.
 #' @param hematocrit_fallback fill a missing hemoglobin with hematocrit / 3. Default: `TRUE` for `profile = "ederri"`.
 #' @param elixhauser_lookback_days history window of the Elixhauser flags; `"lookback_days"` (default) uses `lookback_days`,
 #'   `NULL` is all history (what `profile = "ederri"` uses).
@@ -455,7 +469,8 @@ extract_benchmark_features <- function(con, cohort_table = "cohort", cohort_id =
                                        ruca_crosswalk = NULL, sdi_table = NULL, sdi_cut_points = NULL,
                                        disposition_map = NULL, sdoh_fallback = "indicator", address_table = "auto", address_tie_break = "deterministic", address_undated = "last", impute = NULL,
                                        impute_values = NULL, bmi_fill = NULL, bmi_lookback_days = 365,
-                                       unit_conversions = "default", unknown_sex = NULL) {
+                                       unit_conversions = "default", unknown_sex = NULL,
+                                       missing_principal_dx = NULL) {
   if (lookback_days < 0 || lab_lookback_days < 0) stop("lookback_days and lab_lookback_days must be non-negative.", call. = FALSE)
   if (!is.null(profile) && !profile %in% c("ederri", "both")) stop("profile must be 'ederri', 'both' or NULL.", call. = FALSE)
   prof <- if (is.null(profile)) "none" else profile
@@ -465,6 +480,11 @@ extract_benchmark_features <- function(con, cohort_table = "cohort", cohort_id =
   if (is.null(hematocrit_fallback)) hematocrit_fallback <- identical(profile, "ederri")
   if (is.null(unknown_sex)) unknown_sex <- if (identical(profile, "ederri")) "male" else "indicator"
   if (!unknown_sex %in% c("indicator", "male")) stop("unknown_sex must be 'indicator' or 'male'.", call. = FALSE)
+  if (is.null(missing_principal_dx)) missing_principal_dx <- if (!is.null(profile) && profile %in% c("ederri", "both")) "count_all" else "indicator"
+  if (!missing_principal_dx %in% c("indicator", "count_all")) {
+    stop("missing_principal_dx must be 'indicator' or 'count_all'.", call. = FALSE)
+  }
+  principal_dx_missing_n <- NULL
   if (is.null(elixhauser_code_table)) elixhauser_code_table <- switch(prof, ederri = "ederri", both = "both", "quan")
   if (!elixhauser_code_table %in% c("quan", "ederri", "both")) stop("elixhauser_code_table must be 'quan', 'ederri' or 'both'.", call. = FALSE)
   if (!identical(elixhauser_lookback_days, "lookback_days") && !is.null(elixhauser_lookback_days) && elixhauser_lookback_days < 0) {
@@ -571,13 +591,17 @@ extract_benchmark_features <- function(con, cohort_table = "cohort", cohort_id =
     }
   }
   if (include_protocol_history) {
-    ph <- tryCatch(extract_protocol_history_features(con, cohort, lookback_days = lookback_days), error = function(e) {
+    ph <- tryCatch(extract_protocol_history_features(con, cohort, lookback_days = lookback_days,
+                                                     missing_principal_dx = missing_principal_dx), error = function(e) {
       if (grepl("Catalog Error|does not exist", conditionMessage(e))) {
         warning("protocol history columns skipped: ", strsplit(conditionMessage(e), "\n")[[1]][1], call. = FALSE)
         NULL
       } else stop(e)
     })
-    if (is.null(ph)) skipped <- c(skipped, "protocol_history") else add("protocol_history", ph)
+    if (is.null(ph)) skipped <- c(skipped, "protocol_history") else {
+      principal_dx_missing_n <- attr(ph, "principal_dx_missing_n")
+      add("protocol_history", ph)
+    }
   }
 
   if (include_vitals) {
@@ -698,6 +722,7 @@ extract_benchmark_features <- function(con, cohort_table = "cohort", cohort_id =
   attr(out, "imputation_values") <- imputation
   attr(out, "bmi_filled") <- bmi_filled
   attr(out, "sex_unknown_n") <- as.integer(sex_unknown_n)
+  attr(out, "principal_dx_missing_n") <- principal_dx_missing_n  # NULL when the protocol history columns were not made
   attr(out, "unit_converted") <- unit_converted
   out
 }

@@ -51,8 +51,15 @@
     - *Deaths with no usable date.* Still left out of the death table (OMOP needs a date) and no date is invented, but now a
       warning names how many, split into blank / null code and unreadable (`dropped_null_code_date`,
       `dropped_unreadable_date` in the date audit).
-    - *Principal diagnosis `NI`* and *discharge `OT`*: unchanged. `NI` / `UN` in `PDX` is counted by the release check before
-      the paper's `n_secondary_dx` definition is touched; `OT` stays a valid "other" disposition, apart from `NI` / `UN`.
+    - *Principal diagnosis `NI` / `UN`.* The release check found 3.7% of inpatient stays with no principal diagnosis
+      recorded (`PDX` `UN` far more often than `NI`). Such a stay has no code to leave out, so its principal diagnosis is in
+      `n_secondary_dx`. New `missing_principal_dx` (`extract_benchmark_features()` and `extract_protocol_history_features()`):
+      `"indicator"` keeps the count and adds `principal_dx_missing` (the missing-indicator method; any `PDX` that is not `P`
+      counts, so `NI`, `UN`, `OT` and blank are all covered); `"count_all"` is the old rule. Default `"count_all"` for
+      `profile = "ederri"` / `"both"` (the paper), `"indicator"` otherwise; the number of such stays is
+      `attrs["principal_dx_missing_n"]` either way.
+    - *Discharge `OT`*: unchanged by design. PCORnet `OT` is a recorded "other" disposition (0.6% of inpatient stays in the
+      release check), kept apart from `NI` / `UN` (missing).
     The stored-rule version for lab and procedure concepts is raised with the next version bump.
 
 - **OMCP query server: who may connect (Python; condition C-3 of the external technical acceptance of 0.50.0).** New

@@ -4,7 +4,12 @@
 \alias{extract_protocol_history_features}
 \title{The eDERRI protocol's history columns}
 \usage{
-extract_protocol_history_features(con, cohort, lookback_days = 365)
+extract_protocol_history_features(
+  con,
+  cohort,
+  lookback_days = 365,
+  missing_principal_dx = "count_all"
+)
 }
 \arguments{
 \item{con}{DuckDB connection to an OMOP CDM.}
@@ -13,6 +18,11 @@ extract_protocol_history_features(con, cohort, lookback_days = 365)
 \code{\link[=extract_benchmark_features]{extract_benchmark_features()}}).}
 
 \item{lookback_days}{visit window in days (default 365).}
+
+\item{missing_principal_dx}{\code{"count_all"} (default, the rule before the null-code audit) or \code{"indicator"}: a stay with no
+principal diagnosis recorded (PCORnet \code{PDX} \code{NI} / \code{UN} / \code{OT} / blank) has its principal code counted in \code{n_secondary_dx};
+\code{"indicator"} adds \code{principal_dx_missing} (1 for such a stay) and leaves the count unchanged. The number of such stays is
+attribute \code{principal_dx_missing_n} either way.}
 }
 \value{
 A data frame with one row per cohort row.
