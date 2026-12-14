@@ -110,8 +110,8 @@ test_that("unit harmonization reports NI and OT units as no_unit", {
   DBI::dbExecute(con, "INSERT INTO measurement VALUES (1, 1, 3004501, 100, 'NI', '2345-7'), (2, 1, 3004501, 5.5, 'mmol/L', '2345-7'),
                        (3, 1, 3004501, 90, NULL, '2345-7'), (4, 1, 3004501, 95, 'OT', '2345-7')")
   rep <- harmonize_measurement_units(con, list(glucose = "2345-7"))
-  st <- stats::setNames(rep$status, ifelse(is.na(rep$unit), "", rep$unit))
-  expect_equal(unname(st[c("NI", "OT", "", "mmol/L")]), c("no_unit", "no_unit", "no_unit", "scaled"))
+  st <- stats::setNames(rep$status, ifelse(is.na(rep$unit) | rep$unit == "", "(none)", rep$unit))  # x[""] never matches in R
+  expect_equal(unname(st[c("NI", "OT", "(none)", "mmol/L")]), c("no_unit", "no_unit", "no_unit", "scaled"))
 })
 
 test_that("the generic disposition reads concept 0 with NI, UN or no source value as missing, OT as other", {
