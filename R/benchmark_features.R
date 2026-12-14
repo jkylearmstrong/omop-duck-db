@@ -284,12 +284,20 @@ EDERRI_MEDICATION_SPECS <- lapply(load_concept_sets("medications_ederri"), funct
 #'   principal diagnosis recorded (PCORnet `PDX` `NI` / `UN` / `OT` / blank) has its principal code counted in `n_secondary_dx`;
 #'   `"indicator"` adds `principal_dx_missing` (1 for such a stay) and leaves the count unchanged. The number of such stays is
 #'   attribute `principal_dx_missing_n` either way.
+#' @param principal_dx_rule `"index_visit"` (default) or `"stay_dates"`: where `principal_dx_missing` looks for the principal
+#'   diagnosis. `"index_visit"`: one linked to the index visit counts whatever its date (a diagnosis with no visit id counts by
+#'   its date, admission to discharge). `"stay_dates"` reproduces 0.51.0 (C510), which also required the date to fall from
+#'   admission to discharge. `n_secondary_dx` does not move.
 #' @return A data frame with one row per cohort row.
 #' @export
-extract_protocol_history_features <- function(con, cohort, lookback_days = 365, missing_principal_dx = "count_all") {
+extract_protocol_history_features <- function(con, cohort, lookback_days = 365, missing_principal_dx = "count_all",
+                                              principal_dx_rule = "index_visit") {
   if (lookback_days < 0) stop("lookback_days must be non-negative.", call. = FALSE)
   if (!missing_principal_dx %in% c("indicator", "count_all")) {
     stop("missing_principal_dx must be 'indicator' or 'count_all'.", call. = FALSE)
+  }
+  if (!principal_dx_rule %in% c("index_visit", "stay_dates")) {
+    stop("principal_dx_rule must be 'index_visit' or 'stay_dates'.", call. = FALSE)
   }
   lb <- as.integer(lookback_days)
   co_cols <- tolower(DBI::dbGetQuery(con, "DESCRIBE condition_occurrence")$column_name)
@@ -333,6 +341,16 @@ extract_protocol_history_features <- function(con, cohort, lookback_days = 365, 
     LEFT JOIN condition_occurrence co ON co.person_id = c.subject_id
          AND co.condition_start_date <= CAST(c.cohort_end_date AS DATE)
     GROUP BY c.row_id ORDER BY c.row_id"))
+  if (identical(principal_dx_rule, "index_visit") && by_visit) {
+    # C510 review (2026-12-14): a principal diagnosis on the index visit counts whatever its date, as in Python
+    on_visit <- DBI::dbGetQuery(con, paste0("
+      SELECT c.row_id, COUNT(co.person_id) > 0 AS principal_on_visit
+      FROM _bf_ph c
+      LEFT JOIN condition_occurrence co ON co.person_id = c.subject_id
+           AND co.visit_occurrence_id = c.visit_occurrence_id AND ", principal, "
+      GROUP BY c.row_id ORDER BY c.row_id"))
+    dx$principal_dx_missing <- ifelse(as.logical(on_visit$principal_on_visit), 0L, as.integer(dx$principal_dx_missing))
+  }
   ocols <- tolower(DBI::dbGetQuery(con, "DESCRIBE observation")$column_name)
   obs <- DBI::dbGetQuery(con, paste0("
     SELECT c.row_id,
@@ -427,6 +445,8 @@ extract_protocol_history_features <- function(con, cohort, lookback_days = 365, 
 #'   diagnosis recorded (PCORnet `PDX` `NI` / `UN` / `OT` / blank) has its principal code counted in `n_secondary_dx`;
 #'   `"indicator"` adds `principal_dx_missing` (count unchanged). Default `"indicator"` for every profile (2026-12-14);
 #'   `"count_all"` reproduces an earlier run. Attribute `principal_dx_missing_n` either way.
+#' @param principal_dx_rule `"index_visit"` (default) or `"stay_dates"` (the 0.51.0 rule, C510): see
+#'   [extract_protocol_history_features()].
 #' @param hematocrit_fallback fill a missing hemoglobin with hematocrit / 3. Default: `TRUE` for `profile = "ederri"`.
 #' @param elixhauser_lookback_days history window of the Elixhauser flags; `"lookback_days"` (default) uses `lookback_days`,
 #'   `NULL` is all history (what `profile = "ederri"` uses).
@@ -470,7 +490,7 @@ extract_benchmark_features <- function(con, cohort_table = "cohort", cohort_id =
                                        disposition_map = NULL, sdoh_fallback = "indicator", address_table = "auto", address_tie_break = "deterministic", address_undated = "last", impute = NULL,
                                        impute_values = NULL, bmi_fill = NULL, bmi_lookback_days = 365,
                                        unit_conversions = "default", unknown_sex = NULL,
-                                       missing_principal_dx = NULL) {
+                                       missing_principal_dx = NULL, principal_dx_rule = "index_visit") {
   if (lookback_days < 0 || lab_lookback_days < 0) stop("lookback_days and lab_lookback_days must be non-negative.", call. = FALSE)
   if (!is.null(profile) && !profile %in% c("ederri", "both")) stop("profile must be 'ederri', 'both' or NULL.", call. = FALSE)
   prof <- if (is.null(profile)) "none" else profile
@@ -483,6 +503,9 @@ extract_benchmark_features <- function(con, cohort_table = "cohort", cohort_id =
   if (is.null(missing_principal_dx)) missing_principal_dx <- "indicator"
   if (!missing_principal_dx %in% c("indicator", "count_all")) {
     stop("missing_principal_dx must be 'indicator' or 'count_all'.", call. = FALSE)
+  }
+  if (!principal_dx_rule %in% c("index_visit", "stay_dates")) {
+    stop("principal_dx_rule must be 'index_visit' or 'stay_dates'.", call. = FALSE)
   }
   principal_dx_missing_n <- NULL
   if (is.null(elixhauser_code_table)) elixhauser_code_table <- switch(prof, ederri = "ederri", both = "both", "quan")
@@ -592,7 +615,8 @@ extract_benchmark_features <- function(con, cohort_table = "cohort", cohort_id =
   }
   if (include_protocol_history) {
     ph <- tryCatch(extract_protocol_history_features(con, cohort, lookback_days = lookback_days,
-                                                     missing_principal_dx = missing_principal_dx), error = function(e) {
+                                                     missing_principal_dx = missing_principal_dx,
+                                                     principal_dx_rule = principal_dx_rule), error = function(e) {
       if (grepl("Catalog Error|does not exist", conditionMessage(e))) {
         warning("protocol history columns skipped: ", strsplit(conditionMessage(e), "\n")[[1]][1], call. = FALSE)
         NULL

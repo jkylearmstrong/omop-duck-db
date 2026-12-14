@@ -69,6 +69,14 @@ class DatabaseBuildWarning(UserWarning):
     """The database was built under older stored rules than the running package uses, or its build is unknown."""
 
 
+class DatabaseBuildNote(DatabaseBuildWarning):
+    """The database has no omop-duck-db build stamp (another builder, such as a site's own ETL, or a package build before
+    0.50.1). Informational: the package cannot tell which stored rules it holds, which is expected for a database it did not
+    build. A study run records it as check ``database_build``, severity ``info``, cause ``intentional`` (expected), so it does
+    not count as an unexpected data finding (C510 review, 2026-12-14). A stale or newer build stays a plain
+    :class:`DatabaseBuildWarning`."""
+
+
 def _version_tuple(v: Any) -> tuple[int, ...]:
     out = []
     for part in str(v or "0").split("+")[0].split("-")[0].split("."):
@@ -198,7 +206,7 @@ def warn_if_stale(con) -> dict[str, Any] | None:
                "its stored rules may be ones this version does not know.")
     if msg:
         _WARNED.add(id(con))
-        warnings.warn(msg, DatabaseBuildWarning, stacklevel=3)
+        warnings.warn(msg, DatabaseBuildNote if res["status"] == "unstamped" else DatabaseBuildWarning, stacklevel=3)
     return res
 
 

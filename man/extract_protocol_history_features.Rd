@@ -8,7 +8,8 @@ extract_protocol_history_features(
   con,
   cohort,
   lookback_days = 365,
-  missing_principal_dx = "count_all"
+  missing_principal_dx = "count_all",
+  principal_dx_rule = "index_visit"
 )
 }
 \arguments{
@@ -23,6 +24,11 @@ extract_protocol_history_features(
 principal diagnosis recorded (PCORnet \code{PDX} \code{NI} / \code{UN} / \code{OT} / blank) has its principal code counted in \code{n_secondary_dx};
 \code{"indicator"} adds \code{principal_dx_missing} (1 for such a stay) and leaves the count unchanged. The number of such stays is
 attribute \code{principal_dx_missing_n} either way.}
+
+\item{principal_dx_rule}{\code{"index_visit"} (default) or \code{"stay_dates"}: where \code{principal_dx_missing} looks for the principal
+diagnosis. \code{"index_visit"}: one linked to the index visit counts whatever its date (a diagnosis with no visit id counts by
+its date, admission to discharge). \code{"stay_dates"} reproduces 0.51.0 (C510), which also required the date to fall from
+admission to discharge. \code{n_secondary_dx} does not move.}
 }
 \value{
 A data frame with one row per cohort row.

@@ -30,7 +30,9 @@ from omop_etl.concept_sets import CONCEPT_SET_VERSION, LEGACY_CONCEPT_SETS  # no
 #: Version of the package's default feature rules, saved with every site's features. Bumped when a default changes what the same
 #: database gives (0.35.0: combination drugs count for each ingredient's class, SI-unit labs are converted), so --reuse-features
 #: refuses features saved under older rules (stale_features) instead of reusing them silently.
-FEATURE_RULES_VERSION = "0.35.0"
+#: 0.51.1 (C510 review): principal_dx_missing counts a principal diagnosis on the index visit whatever its date, and the
+#: 0.51.0 defaults unknown_sex / missing_principal_dx = "indicator" added sex_unknown / principal_dx_missing.
+FEATURE_RULES_VERSION = "0.51.1"
 
 # Every choice that moves the published numbers, with the options and what each does. Nothing is hard-wired: each can be set on
 # run_study (or on reproduce_study.py) and the values used are written to <prefix>_run.json.
@@ -599,6 +601,7 @@ def _caught_findings(caught: Sequence[Any], label: str, scrub: Mapping[str, str]
     import warnings
 
     from omop_etl.data_gaps import ConceptSetExclusionWarning, DataGapWarning, mask_counts, sanitize
+    from omop_etl.db_build import DatabaseBuildNote
 
     out: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
@@ -608,6 +611,12 @@ def _caught_findings(caught: Sequence[Any], label: str, scrub: Mapping[str, str]
             # an intentional concept-set exclusion: listed once per study by run_study, not once per site (0.35.0)
             out.append({"site": label, "check": "concept_set_exclusion", "severity": "info", "column": w.message.column,
                         "codes": list(w.message.codes), "message": mask_counts(msg)})
+            continue
+        if isinstance(w.message, DatabaseBuildNote):
+            # a site database built outside the package has no build stamp: expected, not an unexplained warning (C510 review)
+            if ("database_build", msg) not in seen:
+                seen.add(("database_build", msg))
+                out.append(_build_note_finding(label, msg))
             continue
         if not isinstance(w.message, DataGapWarning):
             # library warnings were not written for a shareable record and can carry row counts ("33 of 61,204 periods"):
@@ -626,6 +635,16 @@ def _caught_findings(caught: Sequence[Any], label: str, scrub: Mapping[str, str]
         else:  # deprecations and the like: show them as before
             warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
     return out
+
+
+def _build_note_finding(label: str, msg: str) -> dict[str, Any]:
+    """The finding of an unstamped site database (:class:`omop_etl.db_build.DatabaseBuildNote`): severity info, cause intentional (expected)."""
+    return {"site": label, "check": "database_build", "severity": "info", "cause": "intentional", "message": msg}
+
+
+def _is_build_note(x: Mapping[str, Any]) -> bool:
+    """A saved finding of 0.51.0 or earlier that recorded the unstamped-database note as a plain, unexplained ``warning``."""
+    return x.get("check") == "warning" and "has no omop-duck-db build stamp" in str(x.get("message", ""))
 
 
 def _with_coverage(raised: list[dict[str, Any]], frame: pd.DataFrame, meta: Mapping[str, Any], label: str, threshold: float) -> list[dict[str, Any]]:
@@ -954,7 +973,8 @@ def _reuse_site_features(site: str, *, db: Path, out: Path, priv: Path, label: s
     df = pd.read_parquet(f).assign(site_anon=label)  # the current labels, even if the saved run used others
     meta = json.loads(m.read_text(encoding="utf-8")) if m.exists() else {"address_table": "unknown (reused features from before 0.29.0)"}
     # the cohort build's own period-end warning, saved by 0.35.0 runs before the fix: it repeats the observation_period finding
-    saved = [dict(x, site=label) for x in meta.get("raised", [])
+    saved = [_build_note_finding(label, str(x.get("message", ""))) if _is_build_note(x) else dict(x, site=label)
+             for x in meta.get("raised", [])
              if not (x.get("check") == "warning" and " observation periods end on " in str(x.get("message", "")))]
     if "settings" not in meta:
         saved.append({"site": label, "check": "stale_features", "severity": "warning",

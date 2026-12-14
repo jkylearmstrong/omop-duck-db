@@ -909,10 +909,11 @@ __all__ += [
 ]
 
 from omop_etl.db_build import (  # noqa: E402
+    DatabaseBuildNote,
     DatabaseBuildWarning,
     check_database_build,
     migrate_database,
     read_build_history,
 )
 
-__all__ += ["DatabaseBuildWarning", "check_database_build", "migrate_database", "read_build_history"]
+__all__ += ["DatabaseBuildNote", "DatabaseBuildWarning", "check_database_build", "migrate_database", "read_build_history"]

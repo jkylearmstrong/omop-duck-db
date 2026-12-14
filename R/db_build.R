@@ -137,7 +137,8 @@ migrate_database <- function(db_path, dry_run = TRUE, assume_builder = NULL, dat
 
 .build_warned <- new.env(parent = emptyenv())
 
-# Warn once per database (by its file path) when its build is stale, unknown or newer. Never stops a study.
+# Warn once per database (by its file path) when its build is stale or newer; a database with no build stamp gets a message
+# (informational) instead. Never stops a study.
 .warn_if_stale <- function(con) {
   key <- tryCatch(as.character(con@driver@dbdir), error = function(e) "")
   if (!nzchar(key)) key <- "<connection>"
@@ -154,7 +155,14 @@ migrate_database <- function(db_path, dry_run = TRUE, assume_builder = NULL, dat
     NULL)
   if (!is.null(msg)) {
     assign(key, TRUE, envir = .build_warned)
-    warning(msg, call. = FALSE)
+    if (identical(res$status, "unstamped")) {
+      # informational (C510 review, 2026-12-14): a database built outside the package carries no stamp, which is expected; a
+      # message of class "omopduckdb_build_note", as Python's DatabaseBuildNote, not a warning. Stale or newer stay warnings.
+      message(structure(class = c("omopduckdb_build_note", "message", "condition"),
+                        list(message = paste0(msg, "\n"), call = NULL)))
+    } else {
+      warning(msg, call. = FALSE)
+    }
   }
   invisible(res)
 }

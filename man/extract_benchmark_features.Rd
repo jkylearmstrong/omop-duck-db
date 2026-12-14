@@ -46,7 +46,8 @@ extract_benchmark_features(
   bmi_lookback_days = 365,
   unit_conversions = "default",
   unknown_sex = NULL,
-  missing_principal_dx = NULL
+  missing_principal_dx = NULL,
+  principal_dx_rule = "index_visit"
 )
 }
 \arguments{
@@ -94,6 +95,9 @@ reproduces an earlier run. The count is in \code{attr(, "sex_unknown_n")}.}
 diagnosis recorded (PCORnet \code{PDX} \code{NI} / \code{UN} / \code{OT} / blank) has its principal code counted in \code{n_secondary_dx};
 \code{"indicator"} adds \code{principal_dx_missing} (count unchanged). Default \code{"indicator"} for every profile (2026-12-14);
 \code{"count_all"} reproduces an earlier run. Attribute \code{principal_dx_missing_n} either way.}
+
+\item{principal_dx_rule}{\code{"index_visit"} (default) or \code{"stay_dates"} (the 0.51.0 rule, C510): see
+\code{\link[=extract_protocol_history_features]{extract_protocol_history_features()}}.}
 
 \item{hematocrit_fallback}{fill a missing hemoglobin with hematocrit / 3. Default: \code{TRUE} for \code{profile = "ederri"}.}
 

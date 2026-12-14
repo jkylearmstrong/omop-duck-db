@@ -25,8 +25,11 @@ test_that("an unstamped or stale database is reported, and define_study_cohort w
   withr::defer(DBI::dbDisconnect(con, shutdown = TRUE))
   expect_equal(check_database_build(con)$status, "unstamped")
   rm(list = ls(omopduckdb:::.build_warned), envir = omopduckdb:::.build_warned)
-  expect_warning(omopduckdb:::.warn_if_stale(con), "no omop-duck-db build stamp")
-  expect_no_warning(omopduckdb:::.warn_if_stale(con))  # once per database
+  # informational, not a warning (C510 review): a database built outside the package is expected to have no stamp
+  expect_message(omopduckdb:::.warn_if_stale(con), "no omop-duck-db build stamp", class = "omopduckdb_build_note")
+  rm(list = ls(omopduckdb:::.build_warned), envir = omopduckdb:::.build_warned)
+  expect_no_warning(suppressMessages(omopduckdb:::.warn_if_stale(con)))
+  expect_no_message(omopduckdb:::.warn_if_stale(con))  # once per database
   omopduckdb:::.record_build(con)
   DBI::dbExecute(con, "UPDATE omop_duck_db_build SET rules = '{\"drug_era_by_ingredient\": \"0.49.0\"}'")
   res <- check_database_build(con)
