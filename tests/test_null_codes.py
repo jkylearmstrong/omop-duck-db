@@ -224,11 +224,13 @@ def test_unknown_sex_is_its_own_category_not_male():
     assert f["female"].tolist() == [0, 1, 0, 0, 0]
     assert f["sex_unknown"].tolist() == [0, 0, 1, 1, 1]          # before: no indicator, all three read as male
     assert f.attrs["sex_unknown_n"] == 3
-    # the eDERRI profile keeps the paper's rule until Kyle has seen the real-data count
-    e = extract_benchmark_features(con, "cohort_t", profile="ederri", **_DEMOGRAPHICS_ONLY_KW).sort_values("visit_occurrence_id")
-    assert "sex_unknown" not in e.columns and e["female"].tolist() == [0, 1, 0, 0, 0] and e.attrs["sex_unknown_n"] == 3
-    e2 = extract_benchmark_features(con, "cohort_t", profile="ederri", unknown_sex="indicator", **_DEMOGRAPHICS_ONLY_KW)
-    assert int(e2["sex_unknown"].sum()) == 3
+    # the eDERRI profile (the paper) uses the indicator too since Kyle's decision of 2026-12-14
+    e = extract_benchmark_features(con, "cohort_t", profile="ederri", **_DEMOGRAPHICS_ONLY_KW)
+    assert int(e["sex_unknown"].sum()) == 3
+    # the old rule, to reproduce an earlier run
+    old = extract_benchmark_features(con, "cohort_t", profile="ederri", unknown_sex="male", **_DEMOGRAPHICS_ONLY_KW)
+    old = old.sort_values("visit_occurrence_id")
+    assert "sex_unknown" not in old.columns and old["female"].tolist() == [0, 1, 0, 0, 0] and old.attrs["sex_unknown_n"] == 3
     with pytest.raises(ValueError, match="unknown_sex"):
         extract_benchmark_features(con, "cohort_t", unknown_sex="drop", **_DEMOGRAPHICS_ONLY_KW)
     con.close()
@@ -289,3 +291,64 @@ def test_migrated_dispensing_rule_matches_a_fresh_build():
     got = con.execute("SELECT drug_exposure_id, days_supply, CAST(drug_exposure_end_date AS VARCHAR) FROM drug_exposure ORDER BY 1").fetchall()
     assert got == [(1, 30, "2024-02-08"), (2, None, "2024-01-10"), (3, None, "2024-01-10")]
     con.close()
+
+
+def _pdx_con():
+    con = duckdb.connect()
+    con.execute("CREATE TABLE visit_occurrence (visit_occurrence_id BIGINT, person_id BIGINT, visit_concept_id INT, visit_start_date DATE, "
+                "visit_end_date DATE)")
+    con.execute("INSERT INTO visit_occurrence VALUES (100, 1, 9201, DATE '2020-01-10', DATE '2020-01-15'), "
+                "(200, 2, 9201, DATE '2020-01-10', DATE '2020-01-15')")
+    con.execute("CREATE TABLE condition_occurrence (person_id BIGINT, condition_concept_id INT, condition_start_date DATE, "
+                "condition_source_value VARCHAR, visit_occurrence_id BIGINT, condition_status_source_value VARCHAR)")
+    con.execute("""INSERT INTO condition_occurrence VALUES
+        (1, 1, DATE '2020-01-10', 'I50.9', 100, 'P'), (1, 2, DATE '2020-01-10', 'E11.9', 100, 'S'),
+        (2, 1, DATE '2020-01-10', 'I50.9', 200, 'UN'), (2, 2, DATE '2020-01-10', 'E11.9', 200, 'NI')""")
+    con.execute("CREATE TABLE observation (person_id BIGINT, observation_concept_id INT, observation_date DATE)")
+    cohort = pd.DataFrame({"row_id": [0, 1], "subject_id": [1, 2], "cohort_start_date": pd.to_datetime(["2020-01-10"] * 2),
+                           "cohort_end_date": pd.to_datetime(["2020-01-15"] * 2), "visit_occurrence_id": [100, 200]})
+    return con, cohort
+
+
+def test_stay_with_no_principal_diagnosis_gets_an_indicator_and_the_count_is_unchanged():
+    from omop_etl.benchmark_features import extract_protocol_history_features
+
+    con, cohort = _pdx_con()
+    old = extract_protocol_history_features(con, cohort)                       # the paper's rule: no flag
+    assert old["n_secondary_dx"].tolist() == [1, 2] and "principal_dx_missing" not in old.columns
+    assert old.attrs["principal_dx_missing_n"] == 1                            # PDX UN / NI: counted either way
+    new = extract_protocol_history_features(con, cohort, missing_principal_dx="indicator")
+    assert new["n_secondary_dx"].tolist() == [1, 2]                            # the count itself does not move
+    assert new["principal_dx_missing"].tolist() == [0, 1]
+    with pytest.raises(ValueError, match="missing_principal_dx"):
+        extract_protocol_history_features(con, cohort, missing_principal_dx="drop")
+    con.close()
+
+
+def test_missing_principal_dx_indicator_is_the_default_for_every_profile():
+    from omop_etl.benchmark_features import extract_benchmark_features
+
+    con, cohort = _pdx_con()
+    con.execute("CREATE TABLE person (person_id BIGINT, year_of_birth INT, month_of_birth INT, day_of_birth INT, gender_concept_id INT, "
+                "race_concept_id INT, ethnicity_concept_id INT)")
+    con.execute("INSERT INTO person VALUES (1, 1960, 1, 1, 8507, 0, 0), (2, 1960, 1, 1, 8532, 0, 0)")
+    con.execute("CREATE TABLE cohort_t AS SELECT * EXCLUDE (row_id), 0 AS outcome_flag FROM cohort")
+    kw = dict(_DEMOGRAPHICS_ONLY_KW, include_protocol_history=True)
+    generic = extract_benchmark_features(con, "cohort_t", **kw)
+    assert generic["principal_dx_missing"].tolist() == [0, 1] and generic.attrs["principal_dx_missing_n"] == 1
+    paper = extract_benchmark_features(con, "cohort_t", profile="ederri", **kw)          # switched 2026-12-14 (Kyle)
+    assert paper["principal_dx_missing"].tolist() == [0, 1]
+    old = extract_benchmark_features(con, "cohort_t", profile="ederri", missing_principal_dx="count_all", **kw)
+    assert "principal_dx_missing" not in old.columns and old.attrs["principal_dx_missing_n"] == 1
+    assert old["n_secondary_dx"].tolist() == paper["n_secondary_dx"].tolist() == [1, 2]
+    con.close()
+
+
+def test_table1_and_regression_show_stays_with_no_principal_diagnosis():
+    from omop_etl.manuscript_tables import manuscript_table1
+
+    df = pd.DataFrame({"n_secondary_dx": [3, 5, 2, 4], "principal_dx_missing": [0, 1, 0, 0], "readmitted_30d": [0, 1, 0, 1]})
+    labels = manuscript_table1(df, min_cell=None).iloc[:, 0].astype(str).tolist()
+    assert "No Principal Diagnosis Recorded" in labels
+    assert "No Principal Diagnosis Recorded" not in manuscript_table1(df.drop(columns="principal_dx_missing"),
+                                                                      min_cell=None).iloc[:, 0].astype(str).tolist()

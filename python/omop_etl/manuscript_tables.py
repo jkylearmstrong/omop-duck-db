@@ -95,6 +95,7 @@ FEATURE_LABELS = {
     "prior_ip_os_ed_count": "Prior Inpatient / Obs / ED Count", "prior_encounters_all_count": "Prior Encounters (All Types)",
     "prior_ip_count": "Prior Inpatient Stays (12 Months)", "prior_ed_count": "Prior ED Visits (12 Months)", "n_prior_ed": "Prior ED Visits (12 Months)",
     "prior_ip_los_days": "Prior Inpatient Length of Stay (days)", "n_secondary_dx_ccs": "Number of Secondary Diagnosis CCS Categories", "n_secondary_dx": "Secondary Diagnosis Count (Index Stay)",
+    "principal_dx_missing": "No Principal Diagnosis Recorded (Index Stay)", "sex_unknown": "Sex: Unknown",
     "prior_outpatient_count": "Prior Outpatient Visits (12 Months)",
     "days_since_prior_encounter": "Days Since Prior Encounter", "days_since_prior_ip_ed": "Days Since Prior Inpatient / Obs / ED Encounter",
     "readmission_count_twelve_months": "Prior Readmissions in Past 12 Months",
@@ -298,6 +299,8 @@ def manuscript_table1(df: pd.DataFrame, *, label_col: str = "readmitted_30d", mi
         cont("Secondary Diagnosis Count (Index Stay)", _col(m, "n_secondary_dx"))
     else:
         cont("Secondary Diagnosis Count (CCS Categories)", _col(m, "n_secondary_dx_ccs"))
+    if _col(m, "principal_dx_missing") is not None:  # 2026-12-14: PCORnet PDX NI / UN / OT / blank on every row of the stay
+        cat("No Principal Diagnosis Recorded", _col(m, "principal_dx_missing"), 1)
     cont("Index Admission Length of Stay (Days)", _col(m, "index_los_days", "los_days"))
     cont("Days Since Prior Encounter", _col(m, "days_since_prior_encounter"))
     cont("Days Since Prior Inpatient / Observation / ED Encounter", _col(m, "days_since_prior_ip_ed"))
@@ -653,6 +656,8 @@ def manuscript_regression(df: pd.DataFrame, *, label_col: str = "readmitted_30d"
         num(g, "Secondary Diagnosis Count (Index Stay)", _col(m, "n_secondary_dx"))
     else:
         num(g, "Number of Secondary Diagnosis CCS Categories", _col(m, "n_secondary_dx_ccs"))
+    if _col(m, "principal_dx_missing") is not None:
+        flag(g, "No Principal Diagnosis Recorded", _col(m, "principal_dx_missing") == 1)
     num(g, "Index Admission Length of Stay (days)", _col(m, "index_los_days", "los_days"))
     num(g, "Days Since Prior Encounter", _col(m, "days_since_prior_encounter"))
     num(g, "Days Since Prior Inpatient / Obs / ED Encounter", _col(m, "days_since_prior_ip_ed"))

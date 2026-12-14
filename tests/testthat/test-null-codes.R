@@ -136,7 +136,7 @@ test_that("the generic disposition reads concept 0 with NI, UN or no source valu
 
 # ---- Kyle's answers to the five open questions (2026-12-14): OMOP / PCORnet / data-science standards ----
 
-test_that("unknown sex is its own category, not male (eDERRI profile keeps the paper rule until sized)", {
+test_that("unknown sex is its own category, not male, in every profile", {
   con <- DBI::dbConnect(duckdb::duckdb())
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
   DBI::dbExecute(con, "CREATE TABLE person (person_id BIGINT, year_of_birth INT, month_of_birth INT, day_of_birth INT, gender_concept_id INT,
@@ -156,10 +156,10 @@ test_that("unknown sex is its own category, not male (eDERRI profile keeps the p
   expect_equal(as.numeric(f$female), c(0, 1, 0, 0, 0))
   expect_equal(as.integer(f$sex_unknown), c(0L, 0L, 1L, 1L, 1L))
   expect_equal(attr(f, "sex_unknown_n"), 3L)
-  e <- run(profile = "ederri")
+  expect_equal(sum(run(profile = "ederri")$sex_unknown), 3)  # the paper switched 2026-12-14 (Kyle)
+  e <- run(profile = "ederri", unknown_sex = "male")           # the old rule, to reproduce an earlier run
   expect_false("sex_unknown" %in% names(e))
   expect_equal(as.numeric(e$female), c(0, 1, 0, 0, 0))
-  expect_equal(sum(run(profile = "ederri", unknown_sex = "indicator")$sex_unknown), 3)
   expect_error(run(unknown_sex = "drop"), "unknown_sex")
 })
 
@@ -188,4 +188,50 @@ test_that("deaths without a usable date are counted and warned, never given an i
   expect_equal(as.numeric(nc_query(b$db, "SELECT count(*) AS n FROM death")$n), 1)
   d <- Filter(function(a) identical(a$source, "DEATH"), b$audit)[[1]]
   expect_equal(c(d$dropped_undated, d$dropped_null_code_date, d$dropped_unreadable_date), c(2L, 1L, 1L))
+})
+
+test_that("a stay with no principal diagnosis gets an indicator in every profile; the count does not move", {
+  con <- DBI::dbConnect(duckdb::duckdb())
+  on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
+  DBI::dbExecute(con, "CREATE TABLE visit_occurrence (visit_occurrence_id BIGINT, person_id BIGINT, visit_concept_id INT,
+                       visit_start_date DATE, visit_end_date DATE)")
+  DBI::dbExecute(con, "INSERT INTO visit_occurrence VALUES (100, 1, 9201, DATE '2020-01-10', DATE '2020-01-15'),
+                       (200, 2, 9201, DATE '2020-01-10', DATE '2020-01-15')")
+  DBI::dbExecute(con, "CREATE TABLE condition_occurrence (person_id BIGINT, condition_concept_id INT, condition_start_date DATE,
+                       condition_source_value VARCHAR, visit_occurrence_id BIGINT, condition_status_source_value VARCHAR)")
+  DBI::dbExecute(con, "INSERT INTO condition_occurrence VALUES
+                       (1, 1, DATE '2020-01-10', 'I50.9', 100, 'P'), (1, 2, DATE '2020-01-10', 'E11.9', 100, 'S'),
+                       (2, 1, DATE '2020-01-10', 'I50.9', 200, 'UN'), (2, 2, DATE '2020-01-10', 'E11.9', 200, 'NI')")
+  DBI::dbExecute(con, "CREATE TABLE observation (person_id BIGINT, observation_concept_id INT, observation_date DATE)")
+  cohort <- data.frame(row_id = 0:1, subject_id = 1:2, cohort_start_date = as.Date("2020-01-10"),
+                       cohort_end_date = as.Date("2020-01-15"), visit_occurrence_id = c(100, 200))
+  old <- extract_protocol_history_features(con, cohort)
+  expect_equal(as.numeric(old$n_secondary_dx), c(1, 2))
+  expect_false("principal_dx_missing" %in% names(old))
+  expect_equal(attr(old, "principal_dx_missing_n"), 1L)
+  new <- extract_protocol_history_features(con, cohort, missing_principal_dx = "indicator")
+  expect_equal(as.numeric(new$n_secondary_dx), c(1, 2))
+  expect_equal(new$principal_dx_missing, c(0L, 1L))
+  expect_error(extract_protocol_history_features(con, cohort, missing_principal_dx = "drop"), "missing_principal_dx")
+
+  DBI::dbExecute(con, "CREATE TABLE person (person_id BIGINT, year_of_birth INT, month_of_birth INT, day_of_birth INT,
+                       gender_concept_id INT, race_concept_id INT, ethnicity_concept_id INT)")
+  DBI::dbExecute(con, "INSERT INTO person VALUES (1, 1960, 1, 1, 8507, 0, 0), (2, 1960, 1, 1, 8532, 0, 0)")
+  DBI::dbExecute(con, "CREATE TABLE cohort_t AS SELECT 1 AS subject_id, DATE '2020-01-10' AS cohort_start_date,
+                       DATE '2020-01-15' AS cohort_end_date, 100 AS visit_occurrence_id, 0 AS outcome_flag
+                       UNION ALL SELECT 2, DATE '2020-01-10', DATE '2020-01-15', 200, 0")
+  run <- function(...) {
+    f <- suppressWarnings(extract_benchmark_features(con, "cohort_t", include_disposition = FALSE, include_labs = FALSE,
+                                                     include_vitals = FALSE, include_medications = FALSE,
+                                                     include_elixhauser = FALSE, include_utilization = FALSE,
+                                                     include_protocol_history = TRUE, ...))
+    f[order(f$visit_occurrence_id), ]
+  }
+  g <- run()
+  expect_equal(as.integer(g$principal_dx_missing), c(0L, 1L))
+  expect_equal(as.integer(run(profile = "ederri")$principal_dx_missing), c(0L, 1L))
+  p <- run(profile = "ederri", missing_principal_dx = "count_all")
+  expect_false("principal_dx_missing" %in% names(p))
+  expect_equal(attr(p, "principal_dx_missing_n"), 1L)
+  expect_equal(as.numeric(p$n_secondary_dx), c(1, 2))
 })

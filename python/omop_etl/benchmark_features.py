@@ -96,6 +96,10 @@ _UNIT_NORM_SQL = "replace(replace(replace(lower(trim(m.unit_source_value)), ' ',
 #: Gender concepts read as a known sex (OMOP MALE, FEMALE). Anything else, including 8551 UNKNOWN, 8521 OTHER and 0, is unknown.
 KNOWN_SEX_CONCEPTS: tuple[int, ...] = (8507, 8532)
 UNKNOWN_SEX_OPTIONS: tuple[str, ...] = ("indicator", "male")
+#: How ``n_secondary_dx`` treats an index stay with no principal diagnosis recorded (PCORnet ``PDX`` ``NI``, ``UN``, ``OT`` or
+#: blank on every row): ``"count_all"`` counts every code as secondary (the rule until 2026-12-14, the paper's), ``"indicator"``
+#: keeps that count and adds ``principal_dx_missing`` (missing-indicator method), so a model can tell the two kinds of stay apart.
+MISSING_PRINCIPAL_DX_OPTIONS: tuple[str, ...] = ("indicator", "count_all")
 
 #: Medication classes of the eDERRI protocol: the ATC class concepts, flag ``med_<name>``. Differs from the generic defaults
 #: (``antihypertensives`` is ATC C02 only, ``lipid_modifying`` is all of C10, ``biguanides`` is A10BA); use it with
@@ -511,6 +515,7 @@ def extract_benchmark_features(
     bmi_lookback_days: int = 365,
     unit_conversions: Mapping[str, Sequence[Sequence[Any]]] | str | None = "default",
     unknown_sex: str | None = None,
+    missing_principal_dx: str | None = None,
 ) -> pd.DataFrame:
     """Leakage-free modelling table, one row per cohort row, in cohort order.
 
@@ -593,9 +598,15 @@ def extract_benchmark_features(
         A person whose ``gender_concept_id`` is neither 8507 (male) nor 8532 (female): unknown, other, ambiguous or concept 0
         (PCORnet ``NI``, ``UN``, ``OT``, ``A``). ``"indicator"`` (OMOP convention: unknown is not imputed) gives ``female = 0``
         plus ``sex_unknown = 1``, and the CKD-EPI eGFR, which needs a sex, is left empty for that person. ``"male"`` is the rule
-        before the null-code audit: ``female = 0`` with no indicator, eGFR computed as male. Default: ``"indicator"``, except
-        ``"male"`` with ``profile="ederri"`` until the real-data count (release check) has been reviewed, so the shallow-models
-        paper does not change. Kept in ``attrs["sex_unknown_n"]`` either way.
+        before the null-code audit: ``female = 0`` with no indicator, eGFR computed as male; pass it to reproduce a run made
+        before 2026-12-14. Default ``"indicator"`` for every profile, ``"ederri"`` included (Kyle, 2026-12-14: the paper
+        switches at its next rerun; about 1 in 6,000 people). Kept in ``attrs["sex_unknown_n"]`` either way.
+    missing_principal_dx : {"indicator", "count_all", None}
+        With the protocol history columns: an index stay where no diagnosis is marked principal (PCORnet ``PDX`` ``NI`` /
+        ``UN`` / ``OT`` / blank) has its principal code counted in ``n_secondary_dx``. ``"indicator"`` adds
+        ``principal_dx_missing = 1`` for such a stay (the count is unchanged); ``"count_all"`` is the rule before the null-code
+        audit, with no flag (pass it to reproduce a run made before 2026-12-14). Default ``"indicator"`` for every profile,
+        ``"ederri"`` included (Kyle, 2026-12-14; 3.7% of inpatient stays in the release check). The number of such stays is kept in ``attrs["principal_dx_missing_n"]`` either way.
     hematocrit_fallback : bool or None
         Fill a missing hemoglobin with hematocrit / 3. Default: off, on with ``profile="ederri"``.
     elixhauser_lookback_days : int, None or "lookback_days"
@@ -641,9 +652,13 @@ def extract_benchmark_features(
     if hematocrit_fallback is None:
         hematocrit_fallback = profile == "ederri"
     if unknown_sex is None:
-        unknown_sex = "male" if profile == "ederri" else "indicator"
+        unknown_sex = "indicator"   # every profile since Kyle's decision of 2026-12-14 (switch the paper at the next rerun)
     if unknown_sex not in UNKNOWN_SEX_OPTIONS:
         raise ValueError(f"unknown_sex must be one of {UNKNOWN_SEX_OPTIONS}, got {unknown_sex!r}.")
+    if missing_principal_dx is None:
+        missing_principal_dx = "indicator"   # every profile, as unknown_sex
+    if missing_principal_dx not in MISSING_PRINCIPAL_DX_OPTIONS:
+        raise ValueError(f"missing_principal_dx must be one of {MISSING_PRINCIPAL_DX_OPTIONS}, got {missing_principal_dx!r}.")
     if bmi_fill is None:
         bmi_fill = "derive_lookback" if profile in ("ederri", "both") else "derive"
     if bmi_fill not in BMI_FILL_OPTIONS:
@@ -703,6 +718,7 @@ def extract_benchmark_features(
 
     age = female = None
     sex_unknown_n = 0
+    principal_dx_missing_n = None
     if include_demographics or (include_labs and derive_labs):
         con.register("_bf_c", cohort[["row_id", "subject_id", "cohort_start_date"]])
         try:
@@ -781,7 +797,10 @@ def extract_benchmark_features(
                 add("medications" if not prefix else "medications_ederri", _align(cohort, med, prefix=prefix + "med_", only=list(specs)))
         if include_protocol_history:
             try:
-                add("protocol_history", extract_protocol_history_features(con, cohort, lookback_days=lookback_days))
+                ph = extract_protocol_history_features(con, cohort, lookback_days=lookback_days,
+                                                       missing_principal_dx=missing_principal_dx)
+                principal_dx_missing_n = ph.attrs.get("principal_dx_missing_n")
+                add("protocol_history", ph)
             except duckdb.CatalogException as exc:     # a CDM without visit_occurrence / condition_occurrence / observation
                 warnings.warn(DataGapWarning(f"protocol history columns skipped: {str(exc).splitlines()[0]}", "group_skipped"), stacklevel=2)
                 skipped.append("protocol_history")
@@ -925,6 +944,7 @@ def extract_benchmark_features(
     out.attrs["imputation_values"] = imputation
     out.attrs["bmi_filled"] = bmi_filled
     out.attrs["sex_unknown_n"] = sex_unknown_n
+    out.attrs["principal_dx_missing_n"] = principal_dx_missing_n   # None when the protocol history columns were not made
     out.attrs["unit_converted"] = unit_converted
     out.attrs["combination_flags"] = combination_flags   # per med column: stays flagged only through a combination / brand concept
     out.attrs["address_table"] = address_used
@@ -955,7 +975,8 @@ def _smoking_is(codes: Mapping[str, int], cols: set[str] | None = None) -> str:
             f"AND lpad(trim(COALESCE({vs}, '')), 2, '0') IN ({pc}))))")
 
 
-def extract_protocol_history_features(con: duckdb.DuckDBPyConnection, cohort: pd.DataFrame, *, lookback_days: int = 365) -> pd.DataFrame:
+def extract_protocol_history_features(con: duckdb.DuckDBPyConnection, cohort: pd.DataFrame, *, lookback_days: int = 365,
+                                      missing_principal_dx: str = "count_all") -> pd.DataFrame:
     """The eDERRI protocol's history columns, one row per cohort row in cohort order (what the study's pipeline computed).
 
     ``cohort`` is the frame :func:`extract_benchmark_features` builds (``row_id``, ``subject_id``, ``cohort_start_date``,
@@ -976,7 +997,9 @@ def extract_protocol_history_features(con: duckdb.DuckDBPyConnection, cohort: pd
       on the index visit count, and a diagnosis with no visit id counts by its date (0.34.2; before, a diagnosis of another
       visit dated inside the stay counted too: 1 to 9% of the counted codes per site in the C15 close-out). Until 0.33.7 the
       column was ``n_secondary_dx_ccs`` and counted distinct standard concepts with the principal diagnosis, so one ICD code that
-      maps to two SNOMED concepts counted twice;
+      maps to two SNOMED concepts counted twice. A stay with no principal diagnosis recorded (PCORnet ``PDX`` ``NI`` / ``UN`` /
+      ``OT`` / blank) has no code to leave out; ``missing_principal_dx="indicator"`` adds ``principal_dx_missing`` (1 for such a
+      stay) and leaves the count as it is; the number of such stays is in ``attrs["principal_dx_missing_n"]``;
     * ``elix_pre_index_conditions_count`` - distinct condition concepts dated before the admission (all history);
     * ``tobacco`` - the level of the latest tobacco record on or before discharge (0.34.2; until 0.34.1 any current-use record
       ever made the stay "Current user"; a same-day tie goes to the higher level): ``"Current user"`` (tobacco observation concepts
@@ -987,6 +1010,8 @@ def extract_protocol_history_features(con: duckdb.DuckDBPyConnection, cohort: pd
     """
     if lookback_days < 0:
         raise ValueError("lookback_days must be non-negative.")
+    if missing_principal_dx not in MISSING_PRINCIPAL_DX_OPTIONS:
+        raise ValueError(f"missing_principal_dx must be one of {MISSING_PRINCIPAL_DX_OPTIONS}, got {missing_principal_dx!r}.")
     lb = int(lookback_days)
     by_visit = "visit_occurrence_id" in cohort and "visit_occurrence_id" in {
         r[0].lower() for r in con.execute("DESCRIBE condition_occurrence").fetchall()}
@@ -1016,6 +1041,7 @@ def extract_protocol_history_features(con: duckdb.DuckDBPyConnection, cohort: pd
             SELECT c.row_id,
                    COUNT(DISTINCT CASE WHEN {in_stay} THEN {_DX_CODE_SQL} END)
                    - COUNT(DISTINCT CASE WHEN {in_stay} AND {principal} THEN {_DX_CODE_SQL} END) AS n_secondary_dx,
+                   CASE WHEN COUNT(CASE WHEN {in_stay} AND {principal} THEN 1 END) = 0 THEN 1 ELSE 0 END AS principal_dx_missing,
                    COUNT(DISTINCT CASE WHEN co.condition_start_date < CAST(c.cohort_start_date AS DATE) THEN co.condition_concept_id END)
                        AS elix_pre_index_conditions_count,
                    MAX(CASE WHEN {_TOB_DX} LIKE 'F17%' OR {_TOB_DX} LIKE 'Z720%' OR {_TOB_DX} LIKE '3051%' THEN co.condition_start_date END)
@@ -1042,8 +1068,11 @@ def extract_protocol_history_features(con: duckdb.DuckDBPyConnection, cohort: pd
     out_tob = _latest_tobacco(dx, obs)
     out = util.drop(columns=["row_id"]).copy()
     out["n_secondary_dx"] = dx["n_secondary_dx"].to_numpy()
+    if missing_principal_dx == "indicator":
+        out["principal_dx_missing"] = dx["principal_dx_missing"].astype("int8").to_numpy()
     out["elix_pre_index_conditions_count"] = dx["elix_pre_index_conditions_count"].to_numpy()
     out["tobacco"] = out_tob
+    out.attrs["principal_dx_missing_n"] = int(dx["principal_dx_missing"].sum())
     return out
 
 
