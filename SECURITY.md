@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Security updates are applied to the latest release on `main` (currently the `0.50.x` line).
+Security updates are applied to the latest release on `main` (currently the `0.51.x` line).
 
 ## Reporting a Vulnerability
 

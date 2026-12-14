@@ -24,14 +24,14 @@ bundles in section 5. Sections 6 and 7 are for a hub that holds every site's dat
 [releases page](https://github.com/jkylearmstrong/omop-duck-db/releases) first. If the version the hub names is not there yet, use the latest released
 tag or the commit the hub names, and install from source at that commit. The hub's version check (section 5) refuses a site that ran another version.
 
-**Recommended runtime:** pull the release container (`docker pull ghcr.io/jkylearmstrong/omop-duck-db:0.50.0`), which pins Python 3.13.17, R 4.6.1, DuckDB 2.0.1, Quarto, and CPU PyTorch together. For source installs, base `omopduckdb` needs **R >= 4.1**, while only optional `PatientLevelPrediction` / `DeepPatientLevelPrediction` (`Suggests`) need **R >= 4.5**.
+**Recommended runtime:** pull the release container (`docker pull ghcr.io/jkylearmstrong/omop-duck-db:0.51.0`), which pins Python 3.13.17, R 4.6.1, DuckDB 2.0.1, Quarto, and CPU PyTorch together. For source installs, base `omopduckdb` needs **R >= 4.1**, while only optional `PatientLevelPrediction` / `DeepPatientLevelPrediction` (`Suggests`) need **R >= 4.5**.
 
 Verify Python, DuckDB, pandas, PyArrow, scikit-learn, XGBoost, NumPy, R, and Quarto against the checked-in reference (`config/reference_env.json`):
 
 ```bash
 python scripts/check_env.py
 # Inside a release container:
-python scripts/check_env.py --image ghcr.io/jkylearmstrong/omop-duck-db:0.50.0 --policy pinned
+python scripts/check_env.py --image ghcr.io/jkylearmstrong/omop-duck-db:0.51.0 --policy pinned
 ```
 
 ## 2. Raw PCORnet tables read by `etl_pcornet()` vs. post-build backfills
@@ -78,7 +78,7 @@ con.close()
 ### Upgrading a database built by an earlier release
 
 Some changes of a release live in stored tables, so a database built by an earlier release keeps the old rule until it is
-rewritten. Since 0.50.1 every package build writes a stamp to the table `omop_duck_db_build`: the package version and the
+rewritten. Since 0.51.0 every package build writes a stamp to the table `omop_duck_db_build`: the package version and the
 version of each stored rule it applied. `check_database_build(con)` (R and Python) compares it with the running package, and
 `define_study_cohort()` warns once per database when it is stale or has no stamp.
 
@@ -89,6 +89,9 @@ version of each stored rule it applied. `check_database_build(con)` (R and Pytho
 | 0.50.0 | Lab unit and qualitative-result concepts | `measurement` | migrate (from the stored source values; see the limit below), or rebuild |
 | 0.50.0 | Observation periods also use observations, devices and death | `observation_period` | migrate (enrolment spans kept), or rebuild |
 | 0.50.0 | Drug eras per RxNorm ingredient with `gap_days` | `drug_era` | migrate, or rebuild |
+| 0.51.0 | A days supply of 0 or less, or above 365, is missing (exposure ends on the dispensing day) | `drug_exposure` | migrate, or rebuild |
+| 0.51.0 | A blank or null-code `RESULT_QUAL` takes its concept from `RAW_RESULT` | `measurement` | migrate, or rebuild |
+| 0.51.0 | PCORnet `CH` procedures looked up as CPT4 / HCPCS; trimmed `SEX`, `HISPANIC`, `ENC_TYPE`, padded `RACE` | `procedure_occurrence`, `person`, `visit_occurrence` | rebuild (no migration step) |
 
 Read-time changes (`visit_type = "inpatient"` with 262, the HbA1c NGSP scale, the readmission estimand, SMDs) need nothing:
 an old database gets them when the new package reads it.
