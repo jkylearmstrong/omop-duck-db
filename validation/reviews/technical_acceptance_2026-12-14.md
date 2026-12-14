@@ -13,7 +13,12 @@ not reviewed* until a named statistician records them.
 
 Each concrete claim was checked against the code at `44f4d27`. The reviewer's own scripts (`scripts/verify_v050_findings.py`,
 `scripts/omop_e2e_v050.py`) are not in the repository, so its hands-on E2E and DQD results (8/8 checks, DQD 97/97) were not re-run
-here; they match what CI already shows on the same fixtures.
+here.
+
+> **Correction (2026-12-14, at 0.51.0).** This record first said those results "match what CI already shows on the same
+> fixtures". That was not measured. The reviewer has since retracted its DQD 97/97 figure (it was carried forward from the
+> 2026-12-13 baseline, not re-measured); no single check count describes a release, because the full catalog's total depends on
+> which tables hold rows. See [`technical_acceptance_0.51.0_2026-12-14.md`](technical_acceptance_0.51.0_2026-12-14.md).
 
 ## Verdicts on the concrete claims
 

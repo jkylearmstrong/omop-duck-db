@@ -10,7 +10,8 @@ An external technical acceptance report on the same tag (dated 2026-12-14, from 
 [`reviews/technical_acceptance_2026-12-14.md`](reviews/technical_acceptance_2026-12-14.md). It is an external technical review: it
 fills no reviewer role below and accepts no row. Its conditions C-1 (met) and C-4 (fixed) are closed there; C-2 is row G2-09; C-3
 (MCP access: local by default, opt-in token, marked experimental) is done for the next release, so it is not evidence in this
-matrix.
+matrix. Its DQD figure for 0.50.0 (97 checks, 97 passed) was retracted by the reviewer at 0.51.0; the next release's matrix is
+[`ACCEPTANCE_MATRIX_0.51.0.md`](ACCEPTANCE_MATRIX_0.51.0.md).
 
 - **Release:** 0.50.0, tag `v0.50.0` at `44f4d27`. Evidence added after that commit counts for the next release's matrix, not this one.
 - **Live-testing items** (`LT-xx`) refer to [`LIVE_TESTING_ACCEPTANCE.md`](LIVE_TESTING_ACCEPTANCE.md); register IDs (`SV-`, `CR-`,

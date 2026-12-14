@@ -10,6 +10,12 @@ window and keep the earliest stay, the canonical cohort a random one, so a stay-
 The canonical settings are the run's ``cohort_params`` from ``Study_run.json``, with its ``observation_period_cap`` and
 ``transfer_source_values`` applied as read-time views, exactly as the study run reads the database.
 
+What this does not show: the same patients can be selected with different index stays, index dates and therefore 30-day
+outcomes (portable: earliest stay, index = discharge date; canonical: a seeded random stay, index = admission). Patient-level
+agreement is not outcome equivalence. If the portable files are ever meant to reproduce the study's outcome analysis, add a
+stay-level comparison (canonical with ``sampling_rule="first"``, matched to the portable entry on person and discharge date,
+then the outcome flag); until then no such equivalence is claimed (``validation/phenotypes/readmission_study_cohort.md``).
+
 1. Target cohort (CO-07). The canonical cohort is relaxed one documented rule at a time, in this order, towards the portable
    definition (``validation/phenotypes/readmission_study_cohort.md`` section 3): diabetes rule; length of stay; wash-in;
    transfer and "SH" exclusions; age (year difference); follow-up (observation period or a death). At each step the patient

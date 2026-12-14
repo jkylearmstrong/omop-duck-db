@@ -115,6 +115,19 @@ number and a result word keeps `value_as_concept_id = 0` where a fresh build map
 builder (no stamp) is never migrated: use the backfills above or rebuild it. Keep the default rule only where a paper must
 reproduce an earlier run; then pin that earlier release instead of migrating.
 
+**What `migrate_database()` does not change.** Migration rewrites only the stored rules in the table above. It does not bring
+every change of a release into an old database:
+
+| Your database | What migration does | What else you need for 0.51.0 |
+| --- | --- | --- |
+| Built by the package, stamp says `"stale"` | Reapplies the stale stored rules (in 0.51.0: lab result words from `RAW_RESULT`, days supply outside 1-365 read as missing) | Rebuild to get PCORnet `CH` procedures as CPT4 / HCPCS concepts and the trimmed `SEX`, `HISPANIC`, `ENC_TYPE` and padded `RACE` codes. If your central vocabulary was loaded from a separate `CONCEPT_CPT4.csv` before 0.51.0, reload it first, then rebuild: with keys off (the default) that load failed with only a warning, leaving CPT4 procedures at concept 0 |
+| Built by a package release before 0.51.0 (no stamp yet) | Nothing until you pass `assume_builder = "omop-duck-db"`; then every stored rule is reapplied | As above |
+| Built by another builder (no stamp), including a site's own ETL | Refused: it is never migrated | The package's ETL changes do not reach it. Apply the backfills above, or rebuild with the package |
+
+After a migration `check_database_build()` reports `"current"`, because every stored rule is up to date. That status covers only
+the stored rules: `built_with` still names the release of the last full build (empty for a build from before stamps). If it is
+earlier than 0.51.0 or empty, the rebuild-only changes above are not in the database.
+
 ## 2b. Get the vocabulary and check its release
 
 Sign in to [Athena](https://athena.ohdsi.org/), download the vocabularies the hub names, and unpack and load them once:

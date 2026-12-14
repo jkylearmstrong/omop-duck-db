@@ -22,7 +22,11 @@ To be completed by the clinical owner.
 With `s` the admission date and `e` the discharge date of a stay:
 
 - **Index stays:** visits with `visit_concept_id` 9201 (inpatient) or 262 (emergency room and inpatient), with `e - s >= 1` day.
-- **Age:** 18 or over in completed years on the admission date (missing birth month or day count as 1).
+- **Age:** 18 or over in completed years on the admission date (missing birth month or day count as 1). A missing month or day
+  therefore takes the earliest possible birth date, which gives the oldest possible age: the convention can only admit a person
+  at the limit, never exclude one. A person with no birth year has no age and is not eligible. A day recorded without a month
+  counts as no month. Size on real data: `scripts/validation/age_birth_date_boundary.sql` counts the stays whose verdict would
+  change if the latest possible date were used (CO-11); the convention needs clinical approval (section 5).
 - **Wash-in:** an observation period that starts on or before `s - 365` and covers `s`; without observation periods, another visit
   on or before `s - 365`.
 - **Diabetes (patient-level, on or before admission):** a condition with ICD-9-CM 249/250 or ICD-10-CM E08–E13 source codes or one
@@ -70,10 +74,17 @@ To be completed by the clinical owner. Points the implementation raises for revi
 - The diabetes rule uses listed concept ids and drug-name text, not vocabulary hierarchies; HbA1c is put on the NGSP % scale (section 3), but the unitless rule and the portable Circe/SQL diabetes definition (unit-blind) need review.
 - Patients who die within 30 days of discharge without another record leave the cohort (KNOWN_LIMITATIONS).
 - A readmission on the discharge day (transfer, overlapping record) is not counted.
+- Partial birth dates (section 3, Age): approve the earliest-date convention or name another (latest date, mid-point, or
+  exclude stays whose verdict depends on it). The count query gives the number of stays at stake; with full PCORnet `BIRTH_DATE`
+  values it is expected to be zero, but that is to be confirmed on the site databases.
+- Portable definitions and outcomes: the live-testing comparison of the canonical and portable cohorts (LT-04b, C502) compares
+  patients, not index stays. Two definitions can select the same patients with different index stays, index dates and so
+  different 30-day outcomes. That comparison does not show outcome equivalence, and none is claimed (canonical definition note
+  above).
 
 ## 6. Tests and evidence
 
-Register rows CO-03 (expected membership, 25 cases with these settings apart from the diabetes rules and the random draw), and the
+Register rows CO-11 (partial birth dates at the age limit), CO-03 (expected membership, 25 cases with these settings apart from the diabetes rules and the random draw), and the
 `define_study_cohort` golden and oracle tests (`tests/test_define_study_cohort.py`). Diabetes pathways: `tests/test_circe_definitions.py`.
 
 ## 7. Validation plan and acceptance criteria
@@ -85,3 +96,4 @@ To be completed by the clinical owner.
 | Date | Version | Change | By |
 | --- | --- | --- | --- |
 | 2026-12-13 | draft | Definition sections filled from the code | Package maintainer (draft) |
+| 2026-12-14 | draft | Age with a partial birth date spelled out, boundary count (CO-11); patient-level limit of LT-04b noted | Package maintainer (draft) |
