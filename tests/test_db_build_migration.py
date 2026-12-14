@@ -22,6 +22,7 @@ from omop_etl.db_build import (
     _WARNED,
     BUILD_TABLE,
     STORED_RULES,
+    DatabaseBuildNote,
     DatabaseBuildWarning,
     warn_if_stale,
 )
@@ -114,17 +115,17 @@ def test_the_049_fixture_really_holds_the_old_rules(builds):
         assert _table(old, t) != _table(fresh, t), t
 
 
-def test_unstamped_and_stale_databases_warn_once_per_connection(builds, tmp_path):
+def test_unstamped_and_stale_databases_warn_once_per_database(builds, tmp_path):
     _, old = builds
     c = duckdb.connect(str(old), read_only=True)
-    _WARNED.discard(id(c))
-    with pytest.warns(DatabaseBuildWarning, match="no omop-duck-db build stamp"):
+    _WARNED.clear()
+    with pytest.warns(DatabaseBuildNote, match="no omop-duck-db build stamp"):  # informational (C510 review)
         assert warn_if_stale(c)["status"] == "unstamped"
     import warnings
 
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        warn_if_stale(c)  # once per connection
+        warn_if_stale(c)  # once per database
     c.close()
     stale = tmp_path / "stale.duckdb"
     shutil.copy(old, stale)
@@ -132,9 +133,10 @@ def test_unstamped_and_stale_databases_warn_once_per_connection(builds, tmp_path
         from omop_etl.db_build import record_build
 
         record_build(c, "build", rules={**STORED_RULES, "drug_era_by_ingredient": "0.49.0"})
-        _WARNED.discard(id(c))
-        with pytest.warns(DatabaseBuildWarning, match="drug eras per RxNorm ingredient"):
+        _WARNED.clear()
+        with pytest.warns(DatabaseBuildWarning, match="drug eras per RxNorm ingredient") as rec:
             assert warn_if_stale(c)["stale_rules"] == ["drug_era_by_ingredient"]
+        assert not any(issubclass(w.category, DatabaseBuildNote) for w in rec)  # stale is a real warning, not a note
 
 
 def test_define_study_cohort_names_an_unknown_build(builds):
@@ -142,7 +144,7 @@ def test_define_study_cohort_names_an_unknown_build(builds):
 
     _, old = builds
     with duckdb.connect(str(old), read_only=True) as c:
-        _WARNED.discard(id(c))
+        _WARNED.clear()
         with pytest.warns(DatabaseBuildWarning):
             define_study_cohort(c, materialise=False, target_outcome="none", min_los_days=0, washin_days=None,
                                 followup_days=None, require_verified_followup=False)
@@ -204,3 +206,28 @@ def test_r_and_python_stamp_the_same_stored_rules():
     block = block[:block.index(")\n")]
     r_rules = dict(re.findall(r'(\w+) = "([0-9.]+)"', block))
     assert r_rules == STORED_RULES
+
+
+def test_an_unstamped_site_database_is_an_expected_finding_in_a_study_run():
+    """C510 review (2026-12-14): a site database from a private builder has no stamp. The run record lists that as check
+    database_build, severity info, cause intentional, expected, so data_checks.n_unexpected stays 0; a stale build does not."""
+    import warnings
+
+    from omop_etl.data_gaps import assess, classify_findings
+    from omop_etl.study_run import _caught_findings, _is_build_note
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        warnings.warn("this database has no omop-duck-db build stamp (another builder)", DatabaseBuildNote)
+        warnings.warn("this database has no omop-duck-db build stamp (another builder)", DatabaseBuildNote)
+        warnings.warn("this database was built by omop-duck-db 0.49.0 under older stored rules", DatabaseBuildWarning)
+    found = classify_findings(_caught_findings(caught, "Site A", {}))
+    note, stale = found
+    assert len(found) == 2                                                            # once per site
+    assert (note["check"], note["severity"], note["cause"], note["expected"]) == ("database_build", "info", "intentional", True)
+    assert (stale["check"], stale["cause"], stale["expected"]) == ("warning", "unexplained", False)
+    assert sum(1 for f in found if not f["expected"]) == 1
+    assess(found)                                                                     # an info finding never fails a run
+    # features saved by 0.51.0 recorded the note as a plain warning: --reuse-features reads it as the note
+    assert _is_build_note({"check": "warning", "message": "this database has no omop-duck-db build stamp (another builder)"})
+    assert not _is_build_note({"check": "warning", "message": "something else"})

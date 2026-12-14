@@ -100,6 +100,11 @@ UNKNOWN_SEX_OPTIONS: tuple[str, ...] = ("indicator", "male")
 #: blank on every row): ``"count_all"`` counts every code as secondary (the rule until 2026-12-14, the paper's), ``"indicator"``
 #: keeps that count and adds ``principal_dx_missing`` (missing-indicator method), so a model can tell the two kinds of stay apart.
 MISSING_PRINCIPAL_DX_OPTIONS: tuple[str, ...] = ("indicator", "count_all")
+#: Where ``principal_dx_missing`` looks for the principal diagnosis of the index stay. ``"index_visit"`` (default since the C510
+#: review, 2026-12-14): a principal diagnosis linked to the index visit counts whatever its date (a diagnosis with no visit id still
+#: counts by its date, admission to discharge); ``"stay_dates"``: only one dated from admission to discharge (the 0.51.0 rule, which
+#: flagged a stay whose principal diagnosis is on the index visit but dated before the admission, as C510 found).
+PRINCIPAL_DX_RULE_OPTIONS: tuple[str, ...] = ("index_visit", "stay_dates")
 
 #: Medication classes of the eDERRI protocol: the ATC class concepts, flag ``med_<name>``. Differs from the generic defaults
 #: (``antihypertensives`` is ATC C02 only, ``lipid_modifying`` is all of C10, ``biguanides`` is A10BA); use it with
@@ -516,6 +521,7 @@ def extract_benchmark_features(
     unit_conversions: Mapping[str, Sequence[Sequence[Any]]] | str | None = "default",
     unknown_sex: str | None = None,
     missing_principal_dx: str | None = None,
+    principal_dx_rule: str = "index_visit",
 ) -> pd.DataFrame:
     """Leakage-free modelling table, one row per cohort row, in cohort order.
 
@@ -607,6 +613,10 @@ def extract_benchmark_features(
         ``principal_dx_missing = 1`` for such a stay (the count is unchanged); ``"count_all"`` is the rule before the null-code
         audit, with no flag (pass it to reproduce a run made before 2026-12-14). Default ``"indicator"`` for every profile,
         ``"ederri"`` included (Kyle, 2026-12-14; 3.7% of inpatient stays in the release check). The number of such stays is kept in ``attrs["principal_dx_missing_n"]`` either way.
+    principal_dx_rule : {"index_visit", "stay_dates"}
+        Where a principal diagnosis is looked for (:data:`PRINCIPAL_DX_RULE_OPTIONS`). ``"index_visit"`` (default): one linked to
+        the index visit counts whatever its date; ``"stay_dates"`` reproduces 0.51.0 (C510), which also required the date to fall
+        from admission to discharge. Only ``principal_dx_missing`` and its count move; ``n_secondary_dx`` does not.
     hematocrit_fallback : bool or None
         Fill a missing hemoglobin with hematocrit / 3. Default: off, on with ``profile="ederri"``.
     elixhauser_lookback_days : int, None or "lookback_days"
@@ -659,6 +669,8 @@ def extract_benchmark_features(
         missing_principal_dx = "indicator"   # every profile, as unknown_sex
     if missing_principal_dx not in MISSING_PRINCIPAL_DX_OPTIONS:
         raise ValueError(f"missing_principal_dx must be one of {MISSING_PRINCIPAL_DX_OPTIONS}, got {missing_principal_dx!r}.")
+    if principal_dx_rule not in PRINCIPAL_DX_RULE_OPTIONS:
+        raise ValueError(f"principal_dx_rule must be one of {PRINCIPAL_DX_RULE_OPTIONS}, got {principal_dx_rule!r}.")
     if bmi_fill is None:
         bmi_fill = "derive_lookback" if profile in ("ederri", "both") else "derive"
     if bmi_fill not in BMI_FILL_OPTIONS:
@@ -798,7 +810,8 @@ def extract_benchmark_features(
         if include_protocol_history:
             try:
                 ph = extract_protocol_history_features(con, cohort, lookback_days=lookback_days,
-                                                       missing_principal_dx=missing_principal_dx)
+                                                       missing_principal_dx=missing_principal_dx,
+                                                       principal_dx_rule=principal_dx_rule)
                 principal_dx_missing_n = ph.attrs.get("principal_dx_missing_n")
                 add("protocol_history", ph)
             except duckdb.CatalogException as exc:     # a CDM without visit_occurrence / condition_occurrence / observation
@@ -976,7 +989,7 @@ def _smoking_is(codes: Mapping[str, int], cols: set[str] | None = None) -> str:
 
 
 def extract_protocol_history_features(con: duckdb.DuckDBPyConnection, cohort: pd.DataFrame, *, lookback_days: int = 365,
-                                      missing_principal_dx: str = "count_all") -> pd.DataFrame:
+                                      missing_principal_dx: str = "count_all", principal_dx_rule: str = "index_visit") -> pd.DataFrame:
     """The eDERRI protocol's history columns, one row per cohort row in cohort order (what the study's pipeline computed).
 
     ``cohort`` is the frame :func:`extract_benchmark_features` builds (``row_id``, ``subject_id``, ``cohort_start_date``,
@@ -999,7 +1012,10 @@ def extract_protocol_history_features(con: duckdb.DuckDBPyConnection, cohort: pd
       column was ``n_secondary_dx_ccs`` and counted distinct standard concepts with the principal diagnosis, so one ICD code that
       maps to two SNOMED concepts counted twice. A stay with no principal diagnosis recorded (PCORnet ``PDX`` ``NI`` / ``UN`` /
       ``OT`` / blank) has no code to leave out; ``missing_principal_dx="indicator"`` adds ``principal_dx_missing`` (1 for such a
-      stay) and leaves the count as it is; the number of such stays is in ``attrs["principal_dx_missing_n"]``;
+      stay) and leaves the count as it is; the number of such stays is in ``attrs["principal_dx_missing_n"]``. With
+      ``principal_dx_rule="index_visit"`` (default) a principal diagnosis linked to the index visit counts whatever its date
+      (PCORnet often dates the principal diagnosis before the admission: an ED arrival, a pre-admission order); with
+      ``"stay_dates"`` it must be dated from admission to discharge, the 0.51.0 rule (C510);
     * ``elix_pre_index_conditions_count`` - distinct condition concepts dated before the admission (all history);
     * ``tobacco`` - the level of the latest tobacco record on or before discharge (0.34.2; until 0.34.1 any current-use record
       ever made the stay "Current user"; a same-day tie goes to the higher level): ``"Current user"`` (tobacco observation concepts
@@ -1012,6 +1028,8 @@ def extract_protocol_history_features(con: duckdb.DuckDBPyConnection, cohort: pd
         raise ValueError("lookback_days must be non-negative.")
     if missing_principal_dx not in MISSING_PRINCIPAL_DX_OPTIONS:
         raise ValueError(f"missing_principal_dx must be one of {MISSING_PRINCIPAL_DX_OPTIONS}, got {missing_principal_dx!r}.")
+    if principal_dx_rule not in PRINCIPAL_DX_RULE_OPTIONS:
+        raise ValueError(f"principal_dx_rule must be one of {PRINCIPAL_DX_RULE_OPTIONS}, got {principal_dx_rule!r}.")
     lb = int(lookback_days)
     by_visit = "visit_occurrence_id" in cohort and "visit_occurrence_id" in {
         r[0].lower() for r in con.execute("DESCRIBE condition_occurrence").fetchall()}
@@ -1051,6 +1069,17 @@ def extract_protocol_history_features(con: duckdb.DuckDBPyConnection, cohort: pd
             LEFT JOIN condition_occurrence co ON co.person_id = c.subject_id
                  AND co.condition_start_date <= CAST(c.cohort_end_date AS DATE)
             GROUP BY c.row_id ORDER BY c.row_id""").df()
+        if principal_dx_rule == "index_visit" and by_visit:
+            # C510 review (2026-12-14): a principal diagnosis on the index visit counts whatever its date, as n_secondary_dx is
+            # tied to the index visit; the query above only sees diagnoses dated up to discharge, inside the stay
+            on_visit = con.execute(f"""
+                SELECT c.row_id, COUNT(co.person_id) > 0 AS principal_on_visit
+                FROM _bf_ph c
+                LEFT JOIN condition_occurrence co ON co.person_id = c.subject_id
+                     AND co.visit_occurrence_id = c.visit_occurrence_id AND {principal}
+                GROUP BY c.row_id ORDER BY c.row_id""").df()
+            dx["principal_dx_missing"] = np.where(on_visit["principal_on_visit"].to_numpy(dtype=bool), 0,
+                                                  dx["principal_dx_missing"].to_numpy())
         ocols = {r[0].lower() for r in con.execute("DESCRIBE observation").fetchall()}
         obs = con.execute(f"""
             SELECT c.row_id,

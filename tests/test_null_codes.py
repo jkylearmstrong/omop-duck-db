@@ -352,3 +352,66 @@ def test_table1_and_regression_show_stays_with_no_principal_diagnosis():
     assert "No Principal Diagnosis Recorded" in labels
     assert "No Principal Diagnosis Recorded" not in manuscript_table1(df.drop(columns="principal_dx_missing"),
                                                                       min_cell=None).iloc[:, 0].astype(str).tolist()
+
+
+def _pdx_dated_before_admission_con():
+    """Stay 1: its principal diagnosis is on the index visit but dated the day before admission (an ED arrival); stay 2: a
+    principal diagnosis dated before admission with no visit id; stay 3: a principal diagnosis on another visit, dated inside
+    the stay; stay 4: a principal diagnosis on the index visit dated after discharge (C510 review, 2026-12-14)."""
+    con = duckdb.connect()
+    con.execute("CREATE TABLE visit_occurrence (visit_occurrence_id BIGINT, person_id BIGINT, visit_concept_id INT, "
+                "visit_start_date DATE, visit_end_date DATE)")
+    con.execute("INSERT INTO visit_occurrence VALUES " + ", ".join(
+        f"({100 * p}, {p}, 9201, DATE '2020-01-10', DATE '2020-01-15')" for p in (1, 2, 3, 4)) + ", (301, 3, 9202, DATE '2020-01-12', DATE '2020-01-12')")
+    con.execute("CREATE TABLE condition_occurrence (person_id BIGINT, condition_concept_id INT, condition_start_date DATE, "
+                "condition_source_value VARCHAR, visit_occurrence_id BIGINT, condition_status_source_value VARCHAR)")
+    con.execute("""INSERT INTO condition_occurrence VALUES
+        (1, 1, DATE '2020-01-09', 'I50.9', 100, 'P'), (1, 2, DATE '2020-01-10', 'E11.9', 100, 'S'),
+        (2, 1, DATE '2020-01-09', 'I50.9', NULL, 'P'), (2, 2, DATE '2020-01-10', 'E11.9', 200, 'S'),
+        (3, 1, DATE '2020-01-12', 'I50.9', 301, 'P'), (3, 2, DATE '2020-01-10', 'E11.9', 300, 'S'),
+        (4, 1, DATE '2020-01-16', 'I50.9', 400, 'P'), (4, 2, DATE '2020-01-10', 'E11.9', 400, 'S')""")
+    con.execute("CREATE TABLE observation (person_id BIGINT, observation_concept_id INT, observation_date DATE)")
+    cohort = pd.DataFrame({"row_id": [0, 1, 2, 3], "subject_id": [1, 2, 3, 4],
+                           "cohort_start_date": pd.to_datetime(["2020-01-10"] * 4),
+                           "cohort_end_date": pd.to_datetime(["2020-01-15"] * 4), "visit_occurrence_id": [100, 200, 300, 400]})
+    return con, cohort
+
+
+def test_principal_diagnosis_on_the_index_visit_counts_whatever_its_date():
+    from omop_etl.benchmark_features import extract_protocol_history_features
+
+    con, cohort = _pdx_dated_before_admission_con()
+    new = extract_protocol_history_features(con, cohort, missing_principal_dx="indicator")
+    # on the index visit (before admission, after discharge): found; no visit id and before admission, or another visit: not
+    assert new["principal_dx_missing"].tolist() == [0, 1, 1, 0]
+    assert new.attrs["principal_dx_missing_n"] == 2
+    old = extract_protocol_history_features(con, cohort, missing_principal_dx="indicator", principal_dx_rule="stay_dates")
+    assert old["principal_dx_missing"].tolist() == [1, 1, 1, 1]                 # the 0.51.0 rule (C510)
+    assert old.attrs["principal_dx_missing_n"] == 4
+    assert new["n_secondary_dx"].tolist() == old["n_secondary_dx"].tolist()     # the count does not move
+    plain = extract_protocol_history_features(con, cohort)                       # count_all: no column, the count follows the rule
+    assert "principal_dx_missing" not in plain.columns and plain.attrs["principal_dx_missing_n"] == 2
+    with pytest.raises(ValueError, match="principal_dx_rule"):
+        extract_protocol_history_features(con, cohort, principal_dx_rule="any_date")
+    # without visit ids on the cohort there is no index visit to look at: the dates decide, as before
+    by_date = extract_protocol_history_features(con, cohort.drop(columns="visit_occurrence_id"), missing_principal_dx="indicator")
+    assert by_date["principal_dx_missing"].tolist() == [1, 1, 0, 1]
+    con.close()
+
+
+def test_principal_dx_rule_reaches_extract_benchmark_features():
+    from omop_etl.benchmark_features import extract_benchmark_features
+
+    con, cohort = _pdx_dated_before_admission_con()
+    con.execute("CREATE TABLE person (person_id BIGINT, year_of_birth INT, month_of_birth INT, day_of_birth INT, gender_concept_id INT, "
+                "race_concept_id INT, ethnicity_concept_id INT)")
+    con.execute("INSERT INTO person VALUES " + ", ".join(f"({p}, 1960, 1, 1, 8507, 0, 0)" for p in (1, 2, 3, 4)))
+    con.execute("CREATE TABLE cohort_t AS SELECT * EXCLUDE (row_id), 0 AS outcome_flag FROM cohort")
+    kw = dict(_DEMOGRAPHICS_ONLY_KW, include_protocol_history=True, profile="ederri")
+    paper = extract_benchmark_features(con, "cohort_t", **kw).sort_values("visit_occurrence_id")
+    assert paper["principal_dx_missing"].tolist() == [0, 1, 1, 0]
+    old = extract_benchmark_features(con, "cohort_t", principal_dx_rule="stay_dates", **kw).sort_values("visit_occurrence_id")
+    assert old["principal_dx_missing"].tolist() == [1, 1, 1, 1]
+    with pytest.raises(ValueError, match="principal_dx_rule"):
+        extract_benchmark_features(con, "cohort_t", principal_dx_rule="x", **kw)
+    con.close()

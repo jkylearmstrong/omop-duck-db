@@ -1,10 +1,46 @@
 # omopduckdb (development version)
 
+- **C510 review: the principal-diagnosis flag and the build-stamp note (R and Python).** `principal_dx_missing` now counts a
+  principal diagnosis linked to the index visit whatever its date. PCORnet often dates the principal diagnosis before the
+  admission (an ED arrival or a pre-admission order), and 0.51.0 required the date to fall from admission to discharge, so
+  C510 flagged such stays as having none. A diagnosis with no visit id still counts by its date. New argument
+  `principal_dx_rule` (`extract_benchmark_features()`, `extract_protocol_history_features()`): `"index_visit"` (default) or
+  `"stay_dates"`, which reproduces 0.51.0 / C510. `n_secondary_dx` does not move. A site database with no omop-duck-db build
+  stamp (built by a site's own ETL) is now an informational note, not a warning: Python raises `DatabaseBuildNote` (a
+  subclass of `DatabaseBuildWarning`), R a message of class `omopduckdb_build_note`, and `run_study()` records it as check
+  `database_build`, severity `info`, cause `intentional` (the site chose its own builder), expected, so `data_checks.n_unexpected` no longer counts it;
+  features reused from 0.51.0 runs are read the same way. A stale or newer build is still a warning. `FEATURE_RULES_VERSION`
+  is 0.51.1, so `--reuse-features` rebuilds features saved under the old flag.
+
 - **Manuscript template v0.51.0 (draft wording for Kyle and Dr. Rubin).** Section 2.2 of the shallow-models manuscript describes the
   two 0.51.0 indicators: how sex is read and that unknown sex (PCORnet `A` / `OT` / `UN` / `NI` / blank) is its own category, compared
   with female in the odds-ratio table; that eGFR is left missing when sex is unknown; and that a stay with no principal diagnosis
   counts all its codes as secondary and is flagged "No Principal Diagnosis Recorded". Each sentence prints only when the run's Table 1
   or odds-ratio table has that row, so C372 and other runs made with the earlier rules render as with v0.37.1. No number changes.
+
+Reviewer running-list items 53-57 (2026-12-14). No reported number changes: these touch vocabulary loading, the build stamp,
+its warning and live-testing pooling, not the cohort or models.
+
+- **Vocabulary: a `CONCEPT_CPT4.csv` row given twice loads once (item 53, R and Python).** Without keys (the default) a
+  repeated row loaded the concept twice, which doubled every join on it; with keys the whole file failed. One row per
+  `concept_id` is now kept (a named row before an unnamed one, then the latest validity), and the loader says how many
+  repeats it dropped.
+- **Live-testing pooling stops when no site recorded a version (item 54).** `scripts/validation` pooling
+  (`check_poolable()`, used by the LT-01 / LT-04(b) / LT-06 `pool` steps) refused versions that differ, but passed when every
+  site left `package_version`, `git_commit`, `duckdb_version` or `vocabulary_version` empty (or `Unknown`), since nothing then
+  differed. It now stops, as the package's `check_pooling_compatibility()` already did (decision 2026-12-12);
+  `--allow-mixed` still pools and prints the problem.
+- **Build stamp: the R ETL records the commit (item 55).** The 0.51.0 notes said every build stamps its git commit, but the
+  R ETL always wrote `NA`. R now writes the `RemoteSha` an install from GitHub records, or the checkout's `HEAD` when the
+  package is loaded from its own checkout, else `NA`. Python writes its own checkout's `HEAD`, else the commit a pip install
+  from git recorded (`direct_url.json`), else nothing. Neither reads the working directory's repository any more (Python's
+  stamp could record the commit of a repository the package merely sat inside).
+- **The stale-build warning is once per database file (item 56, Python).** Python keyed "once" by `id(con)`: a second
+  connection to the same file warned again, and a new connection that reused a closed one's id did not warn. It is now
+  keyed by the database file (resolved path), as R was; an in-memory database is named once per connection in both
+  languages (R no longer treats every in-memory database as the same one).
+- **Wording (item 57):** the unstamped-database warning says "a package build before 0.51.0" (stamps shipped in 0.51.0),
+  not "before 0.50.1".
 
 # omopduckdb 0.51.0
 

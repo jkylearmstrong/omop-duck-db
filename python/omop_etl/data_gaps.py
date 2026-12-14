@@ -75,11 +75,12 @@ class ConceptSetExclusionWarning(UserWarning):
 
 #: Why a finding is there (0.35.0, issue 106). ``source_gap``: a gap in the source extract that the study team has confirmed
 #: (listed in the known-source-gaps file; expected); ``intentional``: a design choice such as a concept set that leaves codes out on
-#: purpose (expected); ``etl_mapping``: rows that exist but were not mapped or read (vocabulary, concept-set coverage, unmapped
+#: purpose, or a site database built outside the package (no build stamp, check ``database_build``; C510 review) (expected); ``etl_mapping``: rows that exist but were not mapped or read (vocabulary, concept-set coverage, unmapped
 #: discharge status, a feature with no concept: fix the ETL); ``unexplained``: anything else, to be looked at.
 GAP_CAUSES: dict[str, str] = {
     "source_gap": "confirmed gap in the source extract (listed in the known-source-gaps file)",
-    "intentional": "a deliberate design choice (a concept set leaves these codes out on purpose)",
+    "intentional": "a deliberate design choice (a concept set leaves these codes out on purpose; a site database built by the "
+                   "site's own ETL, so it has no omop-duck-db build stamp)",
     "etl_mapping": "rows exist but were not mapped or not read: an ETL or vocabulary gap to fix",
     "unexplained": "not explained yet: look at it",
 }

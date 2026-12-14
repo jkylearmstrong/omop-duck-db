@@ -6,7 +6,9 @@
 #'
 #' `check_database_build()` compares that stamp with the running package: `status` is `"current"`, `"stale"` (see
 #' `stale_rules`), `"unstamped"` (another builder, or a package build made before stamps) or `"newer"`.
-#' [define_study_cohort()] warns once per database when the status is not `"current"`.
+#' [define_study_cohort()] warns once per database file (once per connection for an in-memory database) when the status
+#' is not `"current"`. The stamp's `git_commit` is the commit the package was installed from (`RemoteSha`) or the git
+#' checkout it is loaded from, and `NA` otherwise.
 #'
 #' `migrate_database()` rewrites the stale stored rules of a package-built database in place: rows of patients
 #' missing from DEMOGRAPHIC, dispensing end dates, lab unit and qualitative-result concepts, observation periods
@@ -129,19 +131,55 @@ migrate_database <- function(db_path, dry_run = TRUE, assume_builder = NULL, dat
   DBI::dbExecute(con, sprintf("INSERT INTO %s VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", .build_table),
                  params = list(as.integer(nid), event, "omop-duck-db", "R",
                                tryCatch(as.character(utils::packageVersion("omopduckdb")), error = function(e) NA_character_),
-                               NA_character_, format(Sys.time(), "%Y-%m-%dT%H:%M:%S+00:00", tz = "UTC"),
+                               .build_commit(), format(Sys.time(), "%Y-%m-%dT%H:%M:%S+00:00", tz = "UTC"),
                                as.character(jsonlite::toJSON(rules, auto_unbox = TRUE)),
                                as.character(jsonlite::toJSON(detail, auto_unbox = TRUE, null = "null"))))
   invisible(nid)
 }
 
+# The commit the running package was built from, or NA: the `RemoteSha` an install from GitHub records (pak, remotes), or
+# the checkout's HEAD when the package is loaded from its own git checkout (pkgload::load_all). Never a guess: the commit of
+# another repository, or of a checkout the installed package may not match, would be a wrong stamp. Python follows the
+# same rule (omop_etl.db_build._build_commit: its checkout, else the commit a pip install from git recorded).
+.build_commit <- function() {
+  sha <- tryCatch(utils::packageDescription("omopduckdb")[["RemoteSha"]], error = function(e) NULL)
+  if (is.character(sha) && length(sha) == 1L && grepl("^[0-9a-f]{40}$", sha)) return(sha)
+  dir <- tryCatch(system.file(package = "omopduckdb"), error = function(e) "")
+  if (nzchar(dir) && file.exists(file.path(dir, ".git")) && file.exists(file.path(dir, "DESCRIPTION"))) {
+    out <- .git_commit(dir)
+    if (!is.null(out)) return(out)
+  }
+  NA_character_
+}
+
 .build_warned <- new.env(parent = emptyenv())
 
-# Warn once per database (by its file path) when its build is stale, unknown or newer. Never stops a study.
+# What "once" is counted by: the file of the database behind `con` (normalised, so two connections to one file share it),
+# or NULL for an in-memory database, which is marked on its connection instead (.warned_here / .mark_warned_here): a
+# pointer address can be reused by the next connection, so it cannot be the key.
+.warn_key <- function(con) {
+  path <- tryCatch(DBI::dbGetQuery(con, "SELECT path FROM duckdb_databases() WHERE database_name = current_database()")$path[[1]],
+                   error = function(e) NA_character_)
+  if (length(path) == 1L && !is.na(path) && nzchar(path) && path != ":memory:") {
+    return(paste0("file:", normalizePath(path, winslash = "/", mustWork = FALSE)))
+  }
+  NULL
+}
+
+.warned_here <- function(con) {
+  isTRUE(tryCatch(DBI::dbGetQuery(con, "SELECT getvariable('omopduckdb_build_warned') AS w")$w[[1]], error = function(e) FALSE))
+}
+
+.mark_warned_here <- function(con) {
+  tryCatch(DBI::dbExecute(con, "SET VARIABLE omopduckdb_build_warned = true"), error = function(e) NULL)
+  invisible(NULL)
+}
+
+# Warn once per database file (once per connection for an in-memory database) when its build is stale, unknown or newer.
+# Never stops a study.
 .warn_if_stale <- function(con) {
-  key <- tryCatch(as.character(con@driver@dbdir), error = function(e) "")
-  if (!nzchar(key)) key <- "<connection>"
-  if (exists(key, envir = .build_warned, inherits = FALSE)) return(invisible(NULL))
+  key <- .warn_key(con)
+  if (if (is.null(key)) .warned_here(con) else exists(key, envir = .build_warned, inherits = FALSE)) return(invisible(NULL))
   res <- tryCatch(check_database_build(con), error = function(e) NULL)
   if (is.null(res)) return(invisible(NULL))
   guide <- 'vignette("sister_site_guide"), section "Upgrading a database built by an earlier release"'
@@ -149,12 +187,19 @@ migrate_database <- function(db_path, dry_run = TRUE, assume_builder = NULL, dat
     stale = sprintf("this database was built by %s %s under older stored rules: %s. migrate_database(db_path, dry_run = TRUE) shows what it would change; or rebuild. See %s.",
                     res$builder %||% "omop-duck-db", res$built_with %||% "?",
                     paste(.stored_rule_text[res$stale_rules], collapse = "; "), guide),
-    unstamped = sprintf("this database has no omop-duck-db build stamp (another builder, or a package build before 0.50.1), so the package cannot tell which stored rules it holds (observation periods, drug eras, dispensing end dates, lab unit concepts, orphan rows). See %s.", guide),
+    unstamped = sprintf("this database has no omop-duck-db build stamp (another builder, or a package build before 0.51.0), so the package cannot tell which stored rules it holds (observation periods, drug eras, dispensing end dates, lab unit concepts, orphan rows). See %s.", guide),
     newer = sprintf("this database was built by a newer omop-duck-db than the one running (%s); its stored rules may be ones this version does not know.", res$running),
     NULL)
   if (!is.null(msg)) {
-    assign(key, TRUE, envir = .build_warned)
-    warning(msg, call. = FALSE)
+    if (is.null(key)) .mark_warned_here(con) else assign(key, TRUE, envir = .build_warned)
+    if (identical(res$status, "unstamped")) {
+      # informational (C510 review, 2026-12-14): a database built outside the package carries no stamp, which is expected; a
+      # message of class "omopduckdb_build_note", as Python's DatabaseBuildNote, not a warning. Stale or newer stay warnings.
+      message(structure(class = c("omopduckdb_build_note", "message", "condition"),
+                        list(message = paste0(msg, "\n"), call = NULL)))
+    } else {
+      warning(msg, call. = FALSE)
+    }
   }
   invisible(res)
 }

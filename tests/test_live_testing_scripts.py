@@ -225,7 +225,9 @@ def test_dqd_headline_is_not_clean_when_coverage_was_incomplete(tmp_path):
     def write(name, site, fp, vocab, concept):
         res = {"kind": "site_dqd", "version": 2, "vocab_attached": vocab, "tables_not_exposed": [], "n_checks": 5, "n_failed": 0,
                "failed_by_check_name": {}, "concept_level_checks": concept, "check_results": [{"check_name": "isRequired"}],
-               "provenance": {"run_label": "T1", "site": site, "database_fingerprint": fp, "params_sha256": "sha256:1"}}
+               "provenance": {"run_label": "T1", "site": site, "database_fingerprint": fp, "params_sha256": "sha256:1",
+                              "package_version": "0.51.0", "git_commit": "abc", "duckdb_version": "1.5.6",
+                              "vocabulary_version": "v5"}}
         (tmp_path / name).write_text(json.dumps(res))
         return tmp_path / name
 

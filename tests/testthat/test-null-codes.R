@@ -235,3 +235,33 @@ test_that("a stay with no principal diagnosis gets an indicator in every profile
   expect_equal(attr(p, "principal_dx_missing_n"), 1L)
   expect_equal(as.numeric(p$n_secondary_dx), c(1, 2))
 })
+
+test_that("a principal diagnosis on the index visit counts whatever its date; 'stay_dates' gives the 0.51.0 rule", {
+  # C510 review (2026-12-14), as tests/test_null_codes.py::test_principal_diagnosis_on_the_index_visit_counts_whatever_its_date
+  con <- DBI::dbConnect(duckdb::duckdb())
+  on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
+  DBI::dbExecute(con, "CREATE TABLE visit_occurrence (visit_occurrence_id BIGINT, person_id BIGINT, visit_concept_id INT,
+                       visit_start_date DATE, visit_end_date DATE)")
+  DBI::dbExecute(con, "INSERT INTO visit_occurrence VALUES (100, 1, 9201, DATE '2020-01-10', DATE '2020-01-15'),
+                       (200, 2, 9201, DATE '2020-01-10', DATE '2020-01-15'), (300, 3, 9201, DATE '2020-01-10', DATE '2020-01-15'),
+                       (400, 4, 9201, DATE '2020-01-10', DATE '2020-01-15'), (301, 3, 9202, DATE '2020-01-12', DATE '2020-01-12')")
+  DBI::dbExecute(con, "CREATE TABLE condition_occurrence (person_id BIGINT, condition_concept_id INT, condition_start_date DATE,
+                       condition_source_value VARCHAR, visit_occurrence_id BIGINT, condition_status_source_value VARCHAR)")
+  DBI::dbExecute(con, "INSERT INTO condition_occurrence VALUES
+                       (1, 1, DATE '2020-01-09', 'I50.9', 100, 'P'), (1, 2, DATE '2020-01-10', 'E11.9', 100, 'S'),
+                       (2, 1, DATE '2020-01-09', 'I50.9', NULL, 'P'), (2, 2, DATE '2020-01-10', 'E11.9', 200, 'S'),
+                       (3, 1, DATE '2020-01-12', 'I50.9', 301, 'P'), (3, 2, DATE '2020-01-10', 'E11.9', 300, 'S'),
+                       (4, 1, DATE '2020-01-16', 'I50.9', 400, 'P'), (4, 2, DATE '2020-01-10', 'E11.9', 400, 'S')")
+  DBI::dbExecute(con, "CREATE TABLE observation (person_id BIGINT, observation_concept_id INT, observation_date DATE)")
+  cohort <- data.frame(row_id = 0:3, subject_id = 1:4, cohort_start_date = as.Date("2020-01-10"),
+                       cohort_end_date = as.Date("2020-01-15"), visit_occurrence_id = c(100, 200, 300, 400))
+  new <- extract_protocol_history_features(con, cohort, missing_principal_dx = "indicator")
+  expect_equal(new$principal_dx_missing, c(0L, 1L, 1L, 0L))
+  expect_equal(attr(new, "principal_dx_missing_n"), 2L)
+  old <- extract_protocol_history_features(con, cohort, missing_principal_dx = "indicator", principal_dx_rule = "stay_dates")
+  expect_equal(old$principal_dx_missing, c(1L, 1L, 1L, 1L))
+  expect_equal(as.numeric(new$n_secondary_dx), as.numeric(old$n_secondary_dx))
+  expect_error(extract_protocol_history_features(con, cohort, principal_dx_rule = "any_date"), "principal_dx_rule")
+  by_date <- extract_protocol_history_features(con, cohort[, 1:4], missing_principal_dx = "indicator")
+  expect_equal(by_date$principal_dx_missing, c(1L, 1L, 0L, 1L))
+})
