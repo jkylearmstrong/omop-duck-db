@@ -41,8 +41,8 @@
     - *Sex.* The ETL maps PCORnet `SEX` `M` / `F` as before and everything else (`A`, `NI`, `UN`, `OT`, blank) to gender
       concept 0, the OMOP convention for an unknown gender (8551 and 8521 are non-standard). `extract_benchmark_features()`
       gains `unknown_sex = "indicator"` (default): a gender other than 8507 / 8532 gives `female = 0` plus a new
-      `sex_unknown = 1` column, and no sex-specific eGFR; nobody is excluded. `unknown_sex = "male"` is the old rule and stays
-      the default with `profile = "ederri"` until the count is seen. The count is kept as `sex_unknown_n` either way. Table 1
+      `sex_unknown = 1` column, and no sex-specific eGFR; nobody is excluded. `unknown_sex = "male"` is the old rule, kept
+      to reproduce an earlier run. The count is kept as `sex_unknown_n` either way. Table 1
       and the regression table show a "Sex: Unknown" row whenever the indicator marks anyone.
     - *Days supply.* A dispensing days supply of 0 or less, or above 365 (the OHDSI DQD plausible range), is read as missing:
       `days_supply` empty and the exposure ends on the dispensing day, the OMOP default when the supply is unknown. Counted as
@@ -55,9 +55,14 @@
       recorded (`PDX` `UN` far more often than `NI`). Such a stay has no code to leave out, so its principal diagnosis is in
       `n_secondary_dx`. New `missing_principal_dx` (`extract_benchmark_features()` and `extract_protocol_history_features()`):
       `"indicator"` keeps the count and adds `principal_dx_missing` (the missing-indicator method; any `PDX` that is not `P`
-      counts, so `NI`, `UN`, `OT` and blank are all covered); `"count_all"` is the old rule. Default `"count_all"` for
-      `profile = "ederri"` / `"both"` (the paper), `"indicator"` otherwise; the number of such stays is
-      `attrs["principal_dx_missing_n"]` either way.
+      counts, so `NI`, `UN`, `OT` and blank are all covered); `"count_all"` is the old rule, kept to reproduce an earlier run.
+      The number of such stays is `attrs["principal_dx_missing_n"]` either way. Table 1 and the odds-ratio table show a
+      "No Principal Diagnosis Recorded" row when the column is there.
+    - **Paper-affecting (Kyle, 2026-12-14): `profile = "ederri"` / `"both"` now default to both indicators**
+      (`unknown_sex = "indicator"`, `missing_principal_dx = "indicator"`). The next shallow-models rerun gains the
+      `sex_unknown` and `principal_dx_missing` features, a "Sex: Unknown" and a "No Principal Diagnosis Recorded" row; every
+      model, the Table 1 count of Male, and the odds ratios are regenerated (small shifts expected: about 1 in 6,000 people,
+      3.7% of stays in the release check). Pass the old values to reproduce C372 / C500.
     - *Discharge `OT`*: unchanged by design. PCORnet `OT` is a recorded "other" disposition (0.6% of inpatient stays in the
       release check), kept apart from `NI` / `UN` (missing).
     The stored-rule version for lab and procedure concepts is raised with the next version bump.
