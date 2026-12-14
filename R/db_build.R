@@ -91,9 +91,9 @@ migrate_database <- function(db_path, dry_run = TRUE, assume_builder = NULL, dat
 
 # stored rule -> the package release that last changed it (same as Python omop_etl.db_build.STORED_RULES)
 .stored_rules <- list(
-  dispensing_end_date = "0.50.0",
+  dispensing_end_date = "0.51.0",
   drug_era_by_ingredient = "0.50.0",
-  lab_unit_and_result_concepts = "0.50.0",
+  lab_unit_and_result_concepts = "0.51.0",
   observation_period_domains = "0.50.0",
   orphan_rows_dropped = "0.50.0"
 )
