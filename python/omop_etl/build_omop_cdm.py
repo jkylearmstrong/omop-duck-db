@@ -634,7 +634,7 @@ def _audit_person(con):
                count(*) FILTER (WHERE bd > CURRENT_DATE),
                count(*) FILTER (WHERE bad_sex), count(*) FILTER (WHERE bad_race), count(*) FILTER (WHERE bad_hisp)
         FROM (SELECT min(parse_omop_date(BIRTH_DATE)) AS bd,
-                     bool_or(upper(trim(SEX)) NOT IN ('M', 'F', 'OT', 'UN', 'NI', '')) AS bad_sex,
+                     bool_or(upper(trim(SEX)) NOT IN ('M', 'F', 'A', 'OT', 'UN', 'NI', '')) AS bad_sex,
                      bool_or(CASE WHEN trim(RACE) = '' THEN '' ELSE lpad(upper(trim(RACE)), 2, '0') END NOT IN ('01', '02', '03', '04', '05', '06', '07', 'OT', 'UN', 'NI', '')) AS bad_race,
                      bool_or(upper(trim(HISPANIC)) NOT IN ('Y', 'N', 'R', 'OT', 'UN', 'NI', '')) AS bad_hisp
               FROM _temp_demographic WHERE PATID IS NOT NULL GROUP BY PATID)
@@ -685,9 +685,8 @@ def load_person(con, source_dir, site_id=None, disambiguate_patids=False):
             CASE UPPER(TRIM(src.SEX))
                 WHEN 'M' THEN 8507  -- Male
                 WHEN 'F' THEN 8532  -- Female
-                WHEN 'OT' THEN 8521 -- Other
-                WHEN 'UN' THEN 8551 -- Unknown
-                WHEN 'NI' THEN 8551 -- No information
+                -- A (ambiguous), OT, UN, NI and anything else: 0. OMOP convention (THEMIS): an unknown or other sex is concept 0 with the
+                -- source value kept; 8551 UNKNOWN and 8521 OTHER are not standard concepts (null-code audit, 2026-12-14)
                 ELSE 0
             END AS gender_concept_id,
             YEAR(parse_omop_date(src.BIRTH_DATE)) AS year_of_birth,
@@ -2715,7 +2714,7 @@ def load_drug_exposure(con, source_dir, site_id=None, disambiguate_patids=False)
                 NULL AS stop_reason,
                 NULL AS refills,
                 TRY_CAST(src.DISPENSING_AMT AS DOUBLE) AS quantity,
-                TRY_CAST(src.DISPENSING_SUP AS INTEGER) AS days_supply,
+                {DISPENSING_SUPPLY_SQL} AS days_supply,
                 NULL AS sig,
                 0 AS route_concept_id,
                 NULL AS lot_number,
@@ -2757,10 +2756,19 @@ def load_drug_exposure(con, source_dir, site_id=None, disambiguate_patids=False)
               AND parse_omop_date(src.DISPENSING_DATE) IS NOT NULL
             QUALIFY ROW_NUMBER() OVER (PARTITION BY src.DISPENSINGID ORDER BY CAST(src AS VARCHAR)) = 1;
         """)
-        audits.append(_audit_source_dates(
+        disp_audit = _audit_source_dates(
             con, "DISPENSING", "drug_exposure", "_temp_dispensing", "DISPENSINGID",
             "parse_omop_date(src.DISPENSING_DATE)",
-        ))
+        )
+        # a recorded supply outside 1..MAX_DAYS_SUPPLY is read as missing (null-code audit): counted, never silent
+        n_bad = int(fetchone(con.execute(f"""SELECT count(*) FROM _temp_dispensing src
+            WHERE TRY_CAST(src.DISPENSING_SUP AS INTEGER) IS NOT NULL
+              AND NOT TRY_CAST(src.DISPENSING_SUP AS INTEGER) BETWEEN 1 AND {MAX_DAYS_SUPPLY}"""))[0])
+        disp_audit["days_supply_implausible"] = n_bad
+        if n_bad:
+            log.info(f"  -> [DISPENSING] {n_bad} row(s) have a days supply outside 1-{MAX_DAYS_SUPPLY}: read as missing "
+                     "(days_supply empty, exposure ends on the dispensing day)")
+        audits.append(disp_audit)
         con.execute("DROP VIEW IF EXISTS _temp_dispensing;")
 
     if not loaded_any:
@@ -2814,16 +2822,29 @@ def load_death(con, source_dir, site_id=None, disambiguate_patids=False):
           AND parse_omop_date(src.DEATH_DATE) IS NOT NULL
         QUALIFY ROW_NUMBER() OVER (PARTITION BY {patid_expr} ORDER BY parse_omop_date(src.DEATH_DATE) DESC) = 1;
     """)
-    d_drop = int(fetchone(con.execute(f"""
-        SELECT COUNT(*) FILTER (WHERE max_d IS NULL) FROM (
-            SELECT MAX(parse_omop_date(src.DEATH_DATE)) AS max_d
+    # A death record needs a date in OMOP, so a person whose every DEATH_DATE is
+    # blank, a PCORnet null code or unreadable is left out of the death table. No
+    # date is invented; the count is reported (and warned) so these deaths are
+    # visible instead of silently read as "alive".
+    d_drop, d_null, d_bad = (int(v or 0) for v in fetchone(con.execute(f"""
+        SELECT COUNT(*) FILTER (WHERE max_d IS NULL),
+               COUNT(*) FILTER (WHERE max_d IS NULL AND n_text = 0),
+               COUNT(*) FILTER (WHERE max_d IS NULL AND n_text > 0)
+        FROM (
+            SELECT MAX(parse_omop_date(src.DEATH_DATE)) AS max_d,
+                   COUNT(*) FILTER (WHERE NULLIF(upper(trim(CAST(src.DEATH_DATE AS VARCHAR))), '')
+                                    NOT IN ('NI', 'UN', 'OT')) AS n_text
             FROM _temp_death src WHERE src.PATID IS NOT NULL GROUP BY {patid_expr}
         )
-    """))[0])
+    """)))
     if d_drop:
-        log.info(f"  -> [DEATH] date audit: 0 dated by fallback, {d_drop} dropped (no date)")
+        log.warning(
+            f"  -> [DEATH] {d_drop} person(s) with a death record but no usable date were left out of "
+            f"the death table ({d_null} blank/NI/UN/OT, {d_bad} unreadable); no date was invented"
+        )
     con.execute("DROP VIEW IF EXISTS _temp_death;")
-    return {"source": "DEATH", "cdm_table": "death", "dated_by_fallback": 0, "fallback_by_column": {}, "dropped_undated": d_drop}
+    return {"source": "DEATH", "cdm_table": "death", "dated_by_fallback": 0, "fallback_by_column": {},
+            "dropped_undated": d_drop, "dropped_null_code_date": d_null, "dropped_unreadable_date": d_bad}
 
 
 def _iso_date(value, name):
@@ -3061,8 +3082,14 @@ def build_observation_period(con, min_date="1900-01-02", max_date="auto", use_en
 #: A dispensing's last day of supply (0.50.0): DISPENSING_DATE + DISPENSING_SUP - 1, so the dispensing day counts and a
 #: 1-day supply ends on the day it was dispensed (OHDSI THEMIS: end = start + days_supply - 1). A missing, zero, negative or
 #: non-numeric supply gives a 1-day exposure (end = start). Before 0.50.0 every dispensing ended on its dispensing day.
-DISPENSING_END_DATE_SQL = """CASE WHEN TRY_CAST(src.DISPENSING_SUP AS INTEGER) > 0
-                     THEN CAST(parse_omop_date(src.DISPENSING_DATE) AS DATE) + (TRY_CAST(src.DISPENSING_SUP AS INTEGER) - 1)
+#: Since the null-code audit (2026-12-14) a supply above :data:`MAX_DAYS_SUPPLY` (the OHDSI DQD plausible range of
+#: ``drug_exposure.days_supply`` is 0 to 365; 999 and 9999 are placeholders) is treated as missing too: ``days_supply`` is
+#: stored empty, the exposure ends on its dispensing day, and the ETL counts the rows. Nothing is capped or guessed.
+MAX_DAYS_SUPPLY = 365
+DISPENSING_SUPPLY_SQL = f"""CASE WHEN TRY_CAST(src.DISPENSING_SUP AS INTEGER) BETWEEN 1 AND {MAX_DAYS_SUPPLY}
+                     THEN TRY_CAST(src.DISPENSING_SUP AS INTEGER) END"""
+DISPENSING_END_DATE_SQL = f"""CASE WHEN ({DISPENSING_SUPPLY_SQL}) IS NOT NULL
+                     THEN CAST(parse_omop_date(src.DISPENSING_DATE) AS DATE) + (({DISPENSING_SUPPLY_SQL}) - 1)
                      ELSE CAST(parse_omop_date(src.DISPENSING_DATE) AS DATE) END"""
 
 
@@ -3077,7 +3104,7 @@ DRUG_ERA_INGREDIENT_SQL = """
     WITH src AS (
         SELECT de.person_id, ca.ancestor_concept_id AS drug_concept_id, de.drug_exposure_start_date AS s,
                COALESCE(de.drug_exposure_end_date,
-                        CASE WHEN de.days_supply > 0 THEN de.drug_exposure_start_date + (CAST(de.days_supply AS INTEGER) - 1) END,
+                        CASE WHEN de.days_supply BETWEEN 1 AND 365 THEN de.drug_exposure_start_date + (CAST(de.days_supply AS INTEGER) - 1) END,
                         de.drug_exposure_start_date) AS e
         FROM drug_exposure de
         JOIN concept_ancestor ca ON ca.descendant_concept_id = de.drug_concept_id

@@ -122,7 +122,7 @@ def test_demographic_and_encounter_codes_are_trimmed_and_padded(tmp_path):
     p = {r[0]: r[1:] for r in _rows(db, "SELECT person_source_value, gender_concept_id, race_concept_id, ethnicity_concept_id FROM person")}
     assert p["FAKE-P001"] == (8507, 8527, 38003564)
     assert p["FAKE-P002"] == (8532, 8516, 38003563)
-    assert p["FAKE-P003"] == (8551, 0, 0)
+    assert p["FAKE-P003"] == (0, 0, 0)
     assert p["FAKE-P004"] == (8532, 0, 38003564)
     v = dict(_rows(db, "SELECT visit_source_value, visit_concept_id FROM visit_occurrence"))
     assert v == {"FAKE-E001": 9201, "FAKE-E002": 262, "FAKE-E003": 0}
@@ -195,4 +195,97 @@ def test_sop_99_and_9999_are_no_payer(tmp_path):
     got = extract_encounter_fields(con, pd.DataFrame({"visit_occurrence_id": [1, 2, 3, 4]}))["payer_group"].tolist()
     # before: 9999 and 99 were the "other" group (first digit 9); 98 "other specified" is a real other payer
     assert got[:2] == [None, None] and got[2:] == ["other", "medicare"]
+    con.close()
+
+
+# ---- Kyle's answers to the five open questions (2026-12-14): OMOP / PCORnet / data-science standards ----
+
+def _gender_concept_con():
+    con = duckdb.connect()
+    con.execute("CREATE TABLE person (person_id BIGINT, year_of_birth INT, month_of_birth INT, day_of_birth INT, gender_concept_id INT, "
+                "race_concept_id INT, ethnicity_concept_id INT)")
+    # male, female, concept 0 (PCORnet NI / UN / OT / A), 8551 UNKNOWN, 8521 OTHER (older builds)
+    con.execute("INSERT INTO person VALUES (1, 1960, 1, 1, 8507, 0, 0), (2, 1960, 1, 1, 8532, 0, 0), (3, 1960, 1, 1, 0, 0, 0), "
+                "(4, 1960, 1, 1, 8551, 0, 0), (5, 1960, 1, 1, 8521, 0, 0)")
+    con.execute("CREATE TABLE cohort_t AS SELECT i AS subject_id, DATE '2020-01-10' AS cohort_start_date, DATE '2020-01-15' AS cohort_end_date, "
+                "100 + i AS visit_occurrence_id, 0 AS outcome_flag FROM range(1, 6) t(i)")
+    return con
+
+
+_DEMOGRAPHICS_ONLY_KW = dict(include_disposition=False, include_labs=False, include_vitals=False, include_medications=False, include_elixhauser=False,
+               include_utilization=False, include_protocol_history=False, vocabulary_db=None)
+
+
+def test_unknown_sex_is_its_own_category_not_male():
+    from omop_etl.benchmark_features import extract_benchmark_features
+
+    con = _gender_concept_con()
+    f = extract_benchmark_features(con, "cohort_t", **_DEMOGRAPHICS_ONLY_KW).sort_values("visit_occurrence_id")
+    assert f["female"].tolist() == [0, 1, 0, 0, 0]
+    assert f["sex_unknown"].tolist() == [0, 0, 1, 1, 1]          # before: no indicator, all three read as male
+    assert f.attrs["sex_unknown_n"] == 3
+    # the eDERRI profile keeps the paper's rule until Kyle has seen the real-data count
+    e = extract_benchmark_features(con, "cohort_t", profile="ederri", **_DEMOGRAPHICS_ONLY_KW).sort_values("visit_occurrence_id")
+    assert "sex_unknown" not in e.columns and e["female"].tolist() == [0, 1, 0, 0, 0] and e.attrs["sex_unknown_n"] == 3
+    e2 = extract_benchmark_features(con, "cohort_t", profile="ederri", unknown_sex="indicator", **_DEMOGRAPHICS_ONLY_KW)
+    assert int(e2["sex_unknown"].sum()) == 3
+    with pytest.raises(ValueError, match="unknown_sex"):
+        extract_benchmark_features(con, "cohort_t", unknown_sex="drop", **_DEMOGRAPHICS_ONLY_KW)
+    con.close()
+
+
+def test_table1_and_regression_show_unknown_sex_apart_from_male():
+    from omop_etl.manuscript_tables import manuscript_frame, manuscript_table1
+
+    df = pd.DataFrame({"female": [0, 1, 0, 0, 1, 0], "sex_unknown": [0, 0, 1, 0, 0, 0], "readmitted_30d": [0, 1, 0, 1, 0, 0]})
+    assert manuscript_frame(df)["m_sex"].tolist() == ["Male", "Female", "Unknown", "Male", "Female", "Male"]
+    t1 = manuscript_table1(df, min_cell=None)
+    labels = t1.iloc[:, 0].astype(str).tolist()
+    assert "Sex: Unknown" in labels
+    # without the indicator (the eDERRI rule) the table is as before: no Unknown row
+    labels_old = manuscript_table1(df.drop(columns="sex_unknown"), min_cell=None).iloc[:, 0].astype(str).tolist()
+    assert "Sex: Unknown" not in labels_old
+
+
+def test_implausible_days_supply_is_missing_and_counted(tmp_path):
+    disp = ("DISPENSINGID,PATID,DISPENSING_DATE,RAW_RX_NDC,DISPENSING_SUP,DISPENSING_TYPE\n"
+            "FAKE-D1,FAKE-P001,2024-01-10,00000000001,30,RX\n"      # kept: ends day 30
+            "FAKE-D2,FAKE-P001,2024-01-10,00000000001,999,RX\n"     # was: 999-day exposure
+            "FAKE-D3,FAKE-P001,2024-01-10,00000000001,0,RX\n"
+            "FAKE-D4,FAKE-P001,2024-01-10,00000000001,-5,RX\n"
+            "FAKE-D5,FAKE-P001,2024-01-10,00000000001,365,RX\n"     # the DQD upper limit itself is plausible
+            "FAKE-D6,FAKE-P001,2024-01-10,00000000001,NI,RX\n")     # not a number: missing, as before, not counted
+    db, audits = _build(tmp_path, {"dispensing.csv": disp})
+    ends = sorted(_rows(db, "SELECT days_supply, CAST(drug_exposure_end_date AS VARCHAR) FROM drug_exposure "
+                            "WHERE drug_type_concept_id = 38000175"), key=lambda r: (r[0] is None, r[0] or 0, r[1]))
+    assert ends == [(30, "2024-02-08"), (365, "2025-01-08"), (None, "2024-01-10"), (None, "2024-01-10"),
+                    (None, "2024-01-10"), (None, "2024-01-10")]
+    disp_audit = next(a for a in audits if a["source"] == "DISPENSING")
+    assert disp_audit["days_supply_implausible"] == 3
+
+
+def test_deaths_without_a_usable_date_are_counted_not_dated(tmp_path, capsys):
+    death = ("PATID,DEATH_DATE,DEATH_SOURCE\n"
+             "FAKE-P001,2024-12-01,L\n"
+             "FAKE-P002,NI,L\n"
+             "FAKE-P003,not a date,L\n")
+    db, audits = _build(tmp_path, {"death.csv": death})
+    assert _rows(db, "SELECT count(*) FROM death")[0][0] == 1        # no date is invented
+    d = next(a for a in audits if a["source"] == "DEATH")
+    assert (d["dropped_undated"], d["dropped_null_code_date"], d["dropped_unreadable_date"]) == (2, 1, 1)
+    out = capsys.readouterr()
+    assert "no usable date" in out.out + out.err
+
+
+def test_migrated_dispensing_rule_matches_a_fresh_build():
+    from omop_etl.db_build import _step_dispensing
+
+    con = duckdb.connect()
+    con.execute("CREATE TABLE drug_exposure (drug_exposure_id BIGINT, drug_type_concept_id INT, drug_exposure_start_date DATE, "
+                "drug_exposure_end_date DATE, drug_exposure_end_datetime TIMESTAMP, days_supply INT)")
+    con.execute("INSERT INTO drug_exposure VALUES (1, 38000175, DATE '2024-01-10', DATE '2024-02-08', NULL, 30), "
+                "(2, 38000175, DATE '2024-01-10', DATE '2026-10-04', NULL, 999), (3, 38000175, DATE '2024-01-10', DATE '2024-01-10', NULL, 0)")
+    assert _step_dispensing(con)["rows_changed"] == 2
+    got = con.execute("SELECT drug_exposure_id, days_supply, CAST(drug_exposure_end_date AS VARCHAR) FROM drug_exposure ORDER BY 1").fetchall()
+    assert got == [(1, 30, "2024-02-08"), (2, None, "2024-01-10"), (3, None, "2024-01-10")]
     con.close()

@@ -409,6 +409,10 @@ extract_protocol_history_features <- function(con, cohort, lookback_days = 365) 
 #'   hematocrit / 3 and its history columns) or `"both"` (the generic columns plus the protocol's Elixhauser flags and medication
 #'   classes as `ederri_elix_*` / `ederri_med_*`, and its history columns). Any single choice can be set with the arguments
 #'   below; an explicit argument wins over the profile.
+#' @param unknown_sex `"indicator"` or `"male"`: a person whose gender concept is not 8507 or 8532 (unknown, other, ambiguous, 0).
+#'   `"indicator"` gives `female = 0` plus `sex_unknown = 1` and no eGFR (it needs a sex); `"male"` is the rule before the
+#'   null-code audit (`female = 0`, no indicator). Default `"indicator"`, `"male"` for `profile = "ederri"` until the real-data
+#'   count is reviewed. The count is in `attr(, "sex_unknown_n")`.
 #' @param hematocrit_fallback fill a missing hemoglobin with hematocrit / 3. Default: `TRUE` for `profile = "ederri"`.
 #' @param elixhauser_lookback_days history window of the Elixhauser flags; `"lookback_days"` (default) uses `lookback_days`,
 #'   `NULL` is all history (what `profile = "ederri"` uses).
@@ -451,7 +455,7 @@ extract_benchmark_features <- function(con, cohort_table = "cohort", cohort_id =
                                        ruca_crosswalk = NULL, sdi_table = NULL, sdi_cut_points = NULL,
                                        disposition_map = NULL, sdoh_fallback = "indicator", address_table = "auto", address_tie_break = "deterministic", address_undated = "last", impute = NULL,
                                        impute_values = NULL, bmi_fill = NULL, bmi_lookback_days = 365,
-                                       unit_conversions = "default") {
+                                       unit_conversions = "default", unknown_sex = NULL) {
   if (lookback_days < 0 || lab_lookback_days < 0) stop("lookback_days and lab_lookback_days must be non-negative.", call. = FALSE)
   if (!is.null(profile) && !profile %in% c("ederri", "both")) stop("profile must be 'ederri', 'both' or NULL.", call. = FALSE)
   prof <- if (is.null(profile)) "none" else profile
@@ -459,6 +463,8 @@ extract_benchmark_features <- function(con, cohort_table = "cohort", cohort_id =
   if (!medication_set %in% c("generic", "ederri", "both")) stop("medication_set must be 'generic', 'ederri' or 'both'.", call. = FALSE)
   if (is.null(medication_window)) medication_window <- if (medication_set == "ederri") "pre_discharge" else "pre_admission"
   if (is.null(hematocrit_fallback)) hematocrit_fallback <- identical(profile, "ederri")
+  if (is.null(unknown_sex)) unknown_sex <- if (identical(profile, "ederri")) "male" else "indicator"
+  if (!unknown_sex %in% c("indicator", "male")) stop("unknown_sex must be 'indicator' or 'male'.", call. = FALSE)
   if (is.null(elixhauser_code_table)) elixhauser_code_table <- switch(prof, ederri = "ederri", both = "both", "quan")
   if (!elixhauser_code_table %in% c("quan", "ederri", "both")) stop("elixhauser_code_table must be 'quan', 'ederri' or 'both'.", call. = FALSE)
   if (!identical(elixhauser_lookback_days, "lookback_days") && !is.null(elixhauser_lookback_days) && elixhauser_lookback_days < 0) {
@@ -498,7 +504,7 @@ extract_benchmark_features <- function(con, cohort_table = "cohort", cohort_id =
     groups[[group]] <<- c(groups[[group]], names(frame))
   }
 
-  age <- rep(NA_real_, n); female <- rep(NA_real_, n)
+  age <- rep(NA_real_, n); female <- rep(NA_real_, n); sex_unknown_n <- 0L
   if (include_demographics || (include_labs && derive_labs)) {
     duckdb::duckdb_register(con, "_bf_c", cohort[, c("row_id", "subject_id", "cohort_start_date")])
     demo <- tryCatch(DBI::dbGetQuery(con, "
@@ -508,10 +514,17 @@ extract_benchmark_features <- function(con, cohort_table = "cohort", cohort_id =
       FROM _bf_c c LEFT JOIN person p ON p.person_id = c.subject_id ORDER BY c.row_id"),
       finally = duckdb::duckdb_unregister(con, "_bf_c"))
     age <- as.numeric(demo$age_at_index)
+    known <- !is.na(demo$gender_concept_id) & demo$gender_concept_id %in% c(8507, 8532)
+    sex_unknown_n <- sum(!known)
     female <- ifelse(is.na(demo$gender_concept_id), NA_real_, as.numeric(demo$gender_concept_id == 8532))
+    # unknown_sex = "indicator" (OMOP: unknown is not imputed): female 0 plus sex_unknown 1, eGFR (needs a sex) left empty
+    if (identical(unknown_sex, "indicator")) female <- ifelse(known, as.numeric(demo$gender_concept_id == 8532), NA_real_)
     if (include_demographics) {
-      add("demographics", data.frame(age_at_index = age, female = female, race_concept_id = demo$race_concept_id,
-                                     ethnicity_concept_id = demo$ethnicity_concept_id))
+      dm <- data.frame(age_at_index = age, female = if (identical(unknown_sex, "indicator")) ifelse(is.na(female), 0, female) else female)
+      if (identical(unknown_sex, "indicator")) dm$sex_unknown <- as.integer(!known)
+      dm$race_concept_id <- demo$race_concept_id
+      dm$ethnicity_concept_id <- demo$ethnicity_concept_id
+      add("demographics", dm)
     }
   }
 
@@ -684,6 +697,7 @@ extract_benchmark_features <- function(con, cohort_table = "cohort", cohort_id =
   attr(out, "key_columns") <- keys
   attr(out, "imputation_values") <- imputation
   attr(out, "bmi_filled") <- bmi_filled
+  attr(out, "sex_unknown_n") <- as.integer(sex_unknown_n)
   attr(out, "unit_converted") <- unit_converted
   out
 }

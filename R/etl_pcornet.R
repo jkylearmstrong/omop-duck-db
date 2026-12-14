@@ -471,7 +471,7 @@ load_care_site <- function(con, source_dir, site_id = NULL, site_anon = NULL, si
                count(*) FILTER (WHERE bd > %s),
                count(*) FILTER (WHERE bad_sex), count(*) FILTER (WHERE bad_race), count(*) FILTER (WHERE bad_hisp)
         FROM (SELECT min(parse_omop_date(BIRTH_DATE)) AS bd,
-                     bool_or(upper(trim(SEX)) NOT IN ('M', 'F', 'OT', 'UN', 'NI', '')) AS bad_sex,
+                     bool_or(upper(trim(SEX)) NOT IN ('M', 'F', 'A', 'OT', 'UN', 'NI', '')) AS bad_sex,
                      bool_or(CASE WHEN trim(RACE) = '' THEN '' ELSE lpad(upper(trim(RACE)), 2, '0') END NOT IN ('01', '02', '03', '04', '05', '06', '07', 'OT', 'UN', 'NI', '')) AS bad_race,
                      bool_or(upper(trim(HISPANIC)) NOT IN ('Y', 'N', 'R', 'OT', 'UN', 'NI', '')) AS bad_hisp
               FROM _temp_demographic WHERE PATID IS NOT NULL GROUP BY PATID)
@@ -522,9 +522,8 @@ load_care_site <- function(con, source_dir, site_id = NULL, site_anon = NULL, si
         CASE UPPER(TRIM(src.SEX))
             WHEN 'M' THEN 8507  -- Male
             WHEN 'F' THEN 8532  -- Female
-            WHEN 'OT' THEN 8521 -- Other
-            WHEN 'UN' THEN 8551 -- Unknown
-            WHEN 'NI' THEN 8551 -- No information
+            -- A (ambiguous), OT, UN, NI and anything else: 0. OMOP convention (THEMIS): an unknown or other sex is concept 0 with the
+            -- source value kept; 8551 UNKNOWN and 8521 OTHER are not standard concepts (null-code audit, 2026-12-14)
             ELSE 0
         END AS gender_concept_id,
         YEAR(parse_omop_date(src.BIRTH_DATE)) AS year_of_birth,
@@ -1572,7 +1571,8 @@ load_vital <- function(con, source_dir, site_id = NULL, disambiguate_patids = FA
           ) AS drug_concept_id,
           parse_omop_date(src.DISPENSING_DATE) AS drug_exposure_start_date,
           parse_omop_datetime(src.DISPENSING_DATE, NULL) AS drug_exposure_start_datetime,
-          CASE WHEN TRY_CAST(src.DISPENSING_SUP AS INTEGER) > 0
+          -- a supply outside 1..365 (OHDSI DQD plausible range; 999 / 9999 are placeholders) is missing: end = dispensing day
+          CASE WHEN TRY_CAST(src.DISPENSING_SUP AS INTEGER) BETWEEN 1 AND 365
                THEN CAST(parse_omop_date(src.DISPENSING_DATE) AS DATE) + (TRY_CAST(src.DISPENSING_SUP AS INTEGER) - 1)
                ELSE CAST(parse_omop_date(src.DISPENSING_DATE) AS DATE) END AS drug_exposure_end_date,
           NULL AS drug_exposure_end_datetime,
@@ -1581,7 +1581,7 @@ load_vital <- function(con, source_dir, site_id = NULL, disambiguate_patids = FA
           NULL AS stop_reason,
           NULL AS refills,
           TRY_CAST(src.DISPENSING_AMT AS DOUBLE) AS quantity,
-          TRY_CAST(src.DISPENSING_SUP AS INTEGER) AS days_supply,
+          CASE WHEN TRY_CAST(src.DISPENSING_SUP AS INTEGER) BETWEEN 1 AND 365 THEN TRY_CAST(src.DISPENSING_SUP AS INTEGER) END AS days_supply,
           NULL AS sig,
           0 AS route_concept_id,
           NULL AS lot_number,
@@ -1623,10 +1623,20 @@ load_vital <- function(con, source_dir, site_id = NULL, disambiguate_patids = FA
         AND parse_omop_date(src.DISPENSING_DATE) IS NOT NULL
       QUALIFY ROW_NUMBER() OVER (PARTITION BY src.DISPENSINGID ORDER BY CAST(src AS VARCHAR)) = 1;
     ", patid_expr, .TYPE_CONCEPT_DISPENSING, patid_expr, .today_iso()))
-    audits[[length(audits) + 1L]] <- .audit_source_dates(
+    disp_audit <- .audit_source_dates(
       con, "DISPENSING", "drug_exposure", "_temp_dispensing", "DISPENSINGID",
       "parse_omop_date(src.DISPENSING_DATE)"
     )
+    # a recorded supply outside 1..365 is read as missing (null-code audit): counted, never silent
+    n_bad <- as.integer(DBI::dbGetQuery(con, "SELECT count(*) AS n FROM _temp_dispensing src
+      WHERE TRY_CAST(src.DISPENSING_SUP AS INTEGER) IS NOT NULL
+        AND NOT TRY_CAST(src.DISPENSING_SUP AS INTEGER) BETWEEN 1 AND 365")$n[[1]])
+    disp_audit$days_supply_implausible <- n_bad
+    if (n_bad > 0L) {
+      cat(sprintf(paste0("  -> [DISPENSING] %d row(s) have a days supply outside 1-365: read as missing ",
+                         "(days_supply empty, exposure ends on the dispensing day)\n"), n_bad))
+    }
+    audits[[length(audits) + 1L]] <- disp_audit
     DBI::dbExecute(con, "DROP VIEW IF EXISTS _temp_dispensing;")
   }
 
@@ -1827,17 +1837,31 @@ load_drug_exposure <- function(con, source_dir, site_id = NULL, disambiguate_pat
       AND parse_omop_date(src.DEATH_DATE) IS NOT NULL
     QUALIFY ROW_NUMBER() OVER (PARTITION BY src.PATID ORDER BY parse_omop_date(src.DEATH_DATE) DESC) = 1;
   ", patid_expr, .TYPE_CONCEPT_EHR_DEATH, patid_expr))
-  d_drop <- as.integer(DBI::dbGetQuery(con, sprintf("
-    SELECT COUNT(*) FILTER (WHERE max_d IS NULL) AS n FROM (
-      SELECT MAX(parse_omop_date(src.DEATH_DATE)) AS max_d
+  # A death record needs a date in OMOP: a person whose every DEATH_DATE is blank,
+  # a PCORnet null code or unreadable is left out, no date is invented, and the
+  # count is reported so these deaths are visible rather than read as alive.
+  dd <- DBI::dbGetQuery(con, sprintf("
+    SELECT COUNT(*) FILTER (WHERE max_d IS NULL) AS n,
+           COUNT(*) FILTER (WHERE max_d IS NULL AND n_text = 0) AS n_null,
+           COUNT(*) FILTER (WHERE max_d IS NULL AND n_text > 0) AS n_bad
+    FROM (
+      SELECT MAX(parse_omop_date(src.DEATH_DATE)) AS max_d,
+             COUNT(*) FILTER (WHERE NULLIF(upper(trim(CAST(src.DEATH_DATE AS VARCHAR))), '')
+                              NOT IN ('NI', 'UN', 'OT')) AS n_text
       FROM _temp_death src WHERE src.PATID IS NOT NULL GROUP BY %s
     )
-  ", patid_expr))$n[[1]])
+  ", patid_expr))
+  d_drop <- as.integer(dd$n[[1]])
+  d_null <- as.integer(dd$n_null[[1]])
+  d_bad <- as.integer(dd$n_bad[[1]])
   if (d_drop > 0L) {
-    cat(sprintf("  -> [DEATH] date audit: 0 dated by fallback, %d dropped (no date)\n", d_drop))
+    warning(sprintf(paste0(
+      "[DEATH] %d person(s) with a death record but no usable date were left out of the death table ",
+      "(%d blank/NI/UN/OT, %d unreadable); no date was invented"), d_drop, d_null, d_bad), call. = FALSE)
   }
   DBI::dbExecute(con, "DROP VIEW IF EXISTS _temp_death;")
-  invisible(list(source = "DEATH", cdm_table = "death", dated_by_fallback = 0L, fallback_by_column = list(), dropped_undated = d_drop))
+  invisible(list(source = "DEATH", cdm_table = "death", dated_by_fallback = 0L, fallback_by_column = list(),
+                 dropped_undated = d_drop, dropped_null_code_date = d_null, dropped_unreadable_date = d_bad))
 }
 
 # Today's date as a SQL literal, taken from R. DuckDB's CURRENT_DATE lives in the icu extension, which the R duckdb
@@ -2092,7 +2116,7 @@ load_enrollment_spans <- function(con, source_dir, site_id = NULL, disambiguate_
     WITH src AS (
         SELECT de.person_id, ca.ancestor_concept_id AS drug_concept_id, de.drug_exposure_start_date AS s,
                COALESCE(de.drug_exposure_end_date,
-                        CASE WHEN de.days_supply > 0 THEN de.drug_exposure_start_date + (CAST(de.days_supply AS INTEGER) - 1) END,
+                        CASE WHEN de.days_supply BETWEEN 1 AND 365 THEN de.drug_exposure_start_date + (CAST(de.days_supply AS INTEGER) - 1) END,
                         de.drug_exposure_start_date) AS e
         FROM drug_exposure de
         JOIN concept_ancestor ca ON ca.descendant_concept_id = de.drug_concept_id

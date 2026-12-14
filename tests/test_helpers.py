@@ -292,7 +292,7 @@ def test_python_extended_enc_type_and_sex_mappings():
         load_visit_occurrence(con, str(src_dir))
 
         genders = con.execute("SELECT person_source_value, gender_concept_id FROM person ORDER BY person_source_value").fetchall()
-        assert genders == [("P1", 8521), ("P2", 8551), ("P3", 8551)]
+        assert genders == [("P1", 0), ("P2", 0), ("P3", 0)]  # OT, UN, NI: OMOP unknown sex is concept 0 (null-code audit)
 
         visits = con.execute("SELECT visit_source_value, visit_concept_id FROM visit_occurrence ORDER BY visit_source_value").fetchall()
         assert visits == [("E1", 5083), ("E2", 581385), ("E3", 0)]  # OT: unknown type, not outpatient (0.34.0)

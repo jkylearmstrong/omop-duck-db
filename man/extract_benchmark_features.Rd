@@ -44,7 +44,8 @@ extract_benchmark_features(
   impute_values = NULL,
   bmi_fill = NULL,
   bmi_lookback_days = 365,
-  unit_conversions = "default"
+  unit_conversions = "default",
+  unknown_sex = NULL
 )
 }
 \arguments{
@@ -82,6 +83,11 @@ latest value are taken; WBC counts per uL are rescaled first (\code{DEFAULT_RESC
 hematocrit / 3 and its history columns) or \code{"both"} (the generic columns plus the protocol's Elixhauser flags and medication
 classes as \verb{ederri_elix_*} / \verb{ederri_med_*}, and its history columns). Any single choice can be set with the arguments
 below; an explicit argument wins over the profile.}
+
+\item{unknown_sex}{\code{"indicator"} or \code{"male"}: a person whose gender concept is not 8507 or 8532 (unknown, other, ambiguous, 0).
+\code{"indicator"} gives \code{female = 0} plus \code{sex_unknown = 1} and no eGFR (it needs a sex); \code{"male"} is the rule before the
+null-code audit (\code{female = 0}, no indicator). Default \code{"indicator"}, \code{"male"} for \code{profile = "ederri"} until the real-data
+count is reviewed. The count is in \code{attr(, "sex_unknown_n")}.}
 
 \item{hematocrit_fallback}{fill a missing hemoglobin with hematocrit / 3. Default: \code{TRUE} for \code{profile = "ederri"}.}
 

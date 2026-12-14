@@ -36,9 +36,24 @@
   - `run_study(transfer_source_values = )` compares trimmed source values (a padded `" IP"` was not a transfer; the CBE check
     counts padded discharge statuses), and `backfill_discharge_status()` also treats `UNKNOWN` as no status. New
     `omop_etl.pcornet_codes` holds the shared null-code lists.
-  - Not changed, left for a decision (`release/check-null-codes-cbe.md` counts how many rows each one touches): unknown or other sex
-    read as male; implausible dispensing days supply; deaths with no usable date dropped; a site whose `PDX` is `NI`; discharge `OT`
-    read as "other". The stored-rule version for lab and procedure concepts is raised with the next version bump.
+  - **The five open questions, settled by OMOP / PCORnet / data-science standards (Kyle, 2026-12-14).** No paper number moves
+    until the real-data count (`release/check-null-codes-cbe.md`) has been reviewed:
+    - *Sex.* The ETL maps PCORnet `SEX` `M` / `F` as before and everything else (`A`, `NI`, `UN`, `OT`, blank) to gender
+      concept 0, the OMOP convention for an unknown gender (8551 and 8521 are non-standard). `extract_benchmark_features()`
+      gains `unknown_sex = "indicator"` (default): a gender other than 8507 / 8532 gives `female = 0` plus a new
+      `sex_unknown = 1` column, and no sex-specific eGFR; nobody is excluded. `unknown_sex = "male"` is the old rule and stays
+      the default with `profile = "ederri"` until the count is seen. The count is kept as `sex_unknown_n` either way. Table 1
+      and the regression table show a "Sex: Unknown" row whenever the indicator marks anyone.
+    - *Days supply.* A dispensing days supply of 0 or less, or above 365 (the OHDSI DQD plausible range), is read as missing:
+      `days_supply` empty and the exposure ends on the dispensing day, the OMOP default when the supply is unknown. Counted as
+      `days_supply_implausible` in the dispensing audit; no value is capped. The drug-era fallback and `migrate_database()`
+      use the same rule.
+    - *Deaths with no usable date.* Still left out of the death table (OMOP needs a date) and no date is invented, but now a
+      warning names how many, split into blank / null code and unreadable (`dropped_null_code_date`,
+      `dropped_unreadable_date` in the date audit).
+    - *Principal diagnosis `NI`* and *discharge `OT`*: unchanged. `NI` / `UN` in `PDX` is counted by the release check before
+      the paper's `n_secondary_dx` definition is touched; `OT` stays a valid "other" disposition, apart from `NI` / `UN`.
+    The stored-rule version for lab and procedure concepts is raised with the next version bump.
 
 - **OMCP query server: who may connect (Python; condition C-3 of the external technical acceptance of 0.50.0).** New
   `omop_etl.omcp_server.serve_omcp()` and `python -m omop_etl.omcp_server DB`: stdio by default (no listener); HTTP transports bind to
