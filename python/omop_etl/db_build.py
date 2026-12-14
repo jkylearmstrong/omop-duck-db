@@ -231,7 +231,7 @@ def _step_dispensing(con) -> dict[str, Any]:
 
 def _step_labs(con) -> dict[str, Any]:
     from omop_etl.build_omop_cdm import (
-        LAB_QUAL_JOIN_SQL,
+        LAB_QUAL_JOIN_TEMPLATE,
         LAB_UNIT_CONCEPT_SQL,
         LAB_UNIT_JOIN_SQL,
         _load_lab_mapping_tables,
@@ -256,7 +256,7 @@ def _step_labs(con) -> dict[str, Any]:
         FROM (SELECT DISTINCT value_source_value AS RESULT_QUAL FROM measurement
               WHERE {lab} AND value_as_concept_id = 0 AND value_as_number IS NULL
                 AND NULLIF(trim(value_source_value), '') IS NOT NULL) src
-        {LAB_QUAL_JOIN_SQL}""")
+        {LAB_QUAL_JOIN_TEMPLATE.format(key="upper(trim(src.RESULT_QUAL))")}""")
     n_qual = _count(con, f"SELECT count(*) FROM measurement m JOIN _mig_qual x ON x.v = m.value_source_value "
                          f"WHERE m.{lab} AND m.value_as_concept_id = 0 AND m.value_as_number IS NULL AND x.cid <> 0")
     con.execute(f"""UPDATE measurement SET value_as_concept_id = x.cid FROM _mig_qual x

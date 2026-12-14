@@ -217,6 +217,11 @@ def filter_bounds(
     return df
 
 
+#: Unit texts (normalized) that are PCORnet null codes, not units: reported as ``no_unit``, not ``unrecognized`` (null-code
+#: audit, 2026-12-14). The values are scaled exactly as a blank unit.
+_NULL_UNIT_TEXTS = frozenset({"ni", "un", "ot"})
+
+
 def _norm_unit(u: Any) -> str:
     if u is None or (isinstance(u, float) and pd.isna(u)):
         return ""
@@ -293,8 +298,8 @@ def harmonize_measurement_units(
             nu = _norm_unit(r.unit)
             code_str = str(r.code).strip()
             factor, intercept, status = None, 0.0, "unrecognized"
-            if nu == "":
-                # Automatic LOINC-based scaling when unit string is omitted in EHR:
+            if nu == "" or nu in _NULL_UNIT_TEXTS:
+                # Automatic LOINC-based scaling when unit string is omitted in EHR (a PCORnet NI / UN / OT unit is no unit):
                 if code_str == "59260-0" and r.feature == "hemoglobin":
                     factor, intercept, status = 1.611, 0.0, "scaled"
                 elif code_str == "59261-8" and r.feature == "hba1c":

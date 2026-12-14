@@ -471,9 +471,9 @@ load_care_site <- function(con, source_dir, site_id = NULL, site_anon = NULL, si
                count(*) FILTER (WHERE bd > %s),
                count(*) FILTER (WHERE bad_sex), count(*) FILTER (WHERE bad_race), count(*) FILTER (WHERE bad_hisp)
         FROM (SELECT min(parse_omop_date(BIRTH_DATE)) AS bd,
-                     bool_or(upper(SEX) NOT IN ('M', 'F', 'OT', 'UN', 'NI', '')) AS bad_sex,
-                     bool_or(upper(RACE) NOT IN ('01', '02', '03', '04', '05', '06', '07', 'OT', 'UN', 'NI', '')) AS bad_race,
-                     bool_or(upper(HISPANIC) NOT IN ('Y', 'N', 'R', 'OT', 'UN', 'NI', '')) AS bad_hisp
+                     bool_or(upper(trim(SEX)) NOT IN ('M', 'F', 'OT', 'UN', 'NI', '')) AS bad_sex,
+                     bool_or(CASE WHEN trim(RACE) = '' THEN '' ELSE lpad(upper(trim(RACE)), 2, '0') END NOT IN ('01', '02', '03', '04', '05', '06', '07', 'OT', 'UN', 'NI', '')) AS bad_race,
+                     bool_or(upper(trim(HISPANIC)) NOT IN ('Y', 'N', 'R', 'OT', 'UN', 'NI', '')) AS bad_hisp
               FROM _temp_demographic WHERE PATID IS NOT NULL GROUP BY PATID)
   ", .today_sql()))[1, ]))
   notes <- character()
@@ -519,7 +519,7 @@ load_care_site <- function(con, source_dir, site_id = NULL, site_anon = NULL, si
     INSERT INTO person
     SELECT
         %s AS person_id,
-        CASE UPPER(src.SEX)
+        CASE UPPER(TRIM(src.SEX))
             WHEN 'M' THEN 8507  -- Male
             WHEN 'F' THEN 8532  -- Female
             WHEN 'OT' THEN 8521 -- Other
@@ -531,7 +531,7 @@ load_care_site <- function(con, source_dir, site_id = NULL, site_anon = NULL, si
         MONTH(parse_omop_date(src.BIRTH_DATE)) AS month_of_birth,
         DAY(parse_omop_date(src.BIRTH_DATE)) AS day_of_birth,
         parse_omop_datetime(src.BIRTH_DATE, NULL) AS birth_datetime,
-        CASE src.RACE
+        CASE LPAD(TRIM(src.RACE), 2, '0') -- '5' as well as '05' (a code read as a number loses its zero)
             WHEN '05' THEN 8527 -- White
             WHEN '03' THEN 8516 -- Black or African American
             WHEN '02' THEN 8515 -- Asian
@@ -539,7 +539,7 @@ load_care_site <- function(con, source_dir, site_id = NULL, site_anon = NULL, si
             WHEN '04' THEN 8557 -- Native Hawaiian or Other Pacific Islander
             ELSE 0
         END AS race_concept_id,
-        CASE UPPER(src.HISPANIC) WHEN 'Y' THEN 38003563 WHEN 'N' THEN 38003564 ELSE 0 END AS ethnicity_concept_id,
+        CASE UPPER(TRIM(src.HISPANIC)) WHEN 'Y' THEN 38003563 WHEN 'N' THEN 38003564 ELSE 0 END AS ethnicity_concept_id,
         NULL AS location_id,
         COALESCE(pr.provider_id, pcornet_id(src.PROVIDERID)) AS provider_id,
         %s AS care_site_id,
@@ -760,8 +760,8 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
         WHERE src.ENCOUNTERID IS NOT NULL AND parse_omop_date(src.ADMIT_DATE) IS NOT NULL
         QUALIFY ROW_NUMBER() OVER (PARTITION BY src.ENCOUNTERID ORDER BY CAST(src AS VARCHAR)) = 1
     )
-    SELECT COUNT(*) FILTER (WHERE UPPER(k.ENC_TYPE) IN ('IP', 'EI')) AS inpatient,
-           COUNT(*) FILTER (WHERE UPPER(k.ENC_TYPE) NOT IN ('IP', 'EI') OR k.ENC_TYPE IS NULL) AS other
+    SELECT COUNT(*) FILTER (WHERE UPPER(TRIM(k.ENC_TYPE)) IN ('IP', 'EI')) AS inpatient,
+           COUNT(*) FILTER (WHERE UPPER(TRIM(k.ENC_TYPE)) NOT IN ('IP', 'EI') OR k.ENC_TYPE IS NULL) AS other
     FROM kept k
     WHERE parse_omop_date(k.DISCHARGE_DATE) IS NULL
       AND EXISTS (SELECT 1 FROM person p WHERE p.person_source_value = k.patid_key)", patid_expr))
@@ -792,7 +792,7 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
     SELECT
         ROW_NUMBER() OVER (ORDER BY src.ENCOUNTERID) + (SELECT COALESCE(MAX(visit_occurrence_id), 0) FROM visit_occurrence) AS visit_occurrence_id,
         COALESCE(p.person_id, pcornet_id(%s)) AS person_id,
-        CASE UPPER(src.ENC_TYPE)
+        CASE UPPER(TRIM(src.ENC_TYPE))
             WHEN 'IP' THEN 9201 -- Inpatient
             WHEN 'EI' THEN 262 -- Emergency Room and Inpatient Visit (PCORnet emergency-to-inpatient; an index stay with 9201)
             WHEN 'OS' THEN 581385 -- Observation Room (never an index inpatient stay; still counts as prior utilization)
@@ -999,11 +999,13 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
         NULL AS modifier_source_value
     FROM (
         SELECT *,
-            CASE PX_TYPE
+            -- PCORnet CH = CPT or HCPCS: a code starting with a digit is CPT4, a letter HCPCS (null-code audit, 2026-12-14)
+            CASE lpad(upper(trim(PX_TYPE)), 2, '0')
                 WHEN '01' THEN 'CPT4'
                 WHEN '02' THEN 'HCPCS'
                 WHEN '09' THEN 'ICD9Proc'
                 WHEN '10' THEN 'ICD10PCS'
+                WHEN 'CH' THEN CASE WHEN regexp_matches(trim(PX), '^[0-9]') THEN 'CPT4' ELSE 'HCPCS' END
                 ELSE PX_TYPE
             END AS px_vocabulary_id
         FROM _temp_procedures
@@ -1067,7 +1069,10 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
 # values (unit strings and result words only). Printed, and returned in the LAB_RESULT_CM date audit.
 .audit_lab_mapping <- function(con, first_id) {
   fid <- as.numeric(first_id)
-  unit_where <- sprintf("measurement_id > %.0f AND unit_concept_id = 0 AND NULLIF(trim(unit_source_value), '') IS NOT NULL", fid)
+  # a unit written as a PCORnet null code (NI, UN, OT) is no unit: counted apart, not as an unmapped spelling (null-code audit)
+  unit_where <- sprintf(paste0("measurement_id > %.0f AND unit_concept_id = 0 AND NULLIF(trim(unit_source_value), '') IS NOT NULL ",
+                               "AND upper(trim(unit_source_value)) NOT IN ('NI', 'UN', 'OT')"), fid)
+  null_unit_where <- sprintf("measurement_id > %.0f AND upper(trim(unit_source_value)) IN ('NI', 'UN', 'OT')", fid)
   qual_where <- sprintf(paste0("measurement_id > %.0f AND value_as_concept_id = 0 AND value_as_number IS NULL ",
                                "AND NULLIF(trim(value_source_value), '') IS NOT NULL ",
                                "AND upper(trim(value_source_value)) NOT IN ('NI', 'UN', 'OT')"), fid)
@@ -1078,11 +1083,15 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
   }
   cnt <- function(where) as.integer(DBI::dbGetQuery(con, sprintf("SELECT COUNT(*) AS n FROM measurement WHERE %s", where))$n[[1]])
   out <- list(unit_unmapped = cnt(unit_where), unit_unmapped_top = top("unit_source_value", unit_where),
+              unit_null_code = cnt(null_unit_where),
               result_unmapped = cnt(qual_where), result_unmapped_top = top("upper(trim(value_source_value))", qual_where))
   fmt <- function(x) paste(sprintf("%s=%d", names(x), unlist(x)), collapse = ", ")
   if (out$unit_unmapped > 0L) {
     cat(sprintf("  -> [LAB_RESULT_CM] %d row(s) have a unit with no UCUM concept (most common: %s)\n",
                 out$unit_unmapped, fmt(out$unit_unmapped_top)))
+  }
+  if (out$unit_null_code > 0L) {
+    cat(sprintf("  -> [LAB_RESULT_CM] %d row(s) have NI, UN or OT as their unit (read as no unit)\n", out$unit_null_code))
   }
   if (out$result_unmapped > 0L) {
     cat(sprintf("  -> [LAB_RESULT_CM] %d row(s) have a non-numeric result with no Meas Value concept (most common: %s)\n",
@@ -1176,7 +1185,9 @@ load_location <- function(con, source_dir, site_id = NULL, disambiguate_patids =
         SELECT concept_code AS k, MIN(concept_id) AS concept_id FROM concept
         WHERE vocabulary_id = 'UCUM' AND invalid_reason IS NULL GROUP BY concept_code
     ) uc_var ON uc_var.k = uv.ucum_code
-    LEFT JOIN _lab_qual_values qmap ON qmap.source_value = upper(trim(src.RESULT_QUAL))
+    -- RESULT_QUAL, or RAW_RESULT when RESULT_QUAL is blank or a PCORnet null code (null-code audit, 2026-12-14)
+    LEFT JOIN _lab_qual_values qmap ON qmap.source_value = CASE WHEN upper(trim(coalesce(src.RESULT_QUAL, ''))) IN ('', 'NI', 'UN', 'OT')
+                                                                THEN upper(trim(src.RAW_RESULT)) ELSE upper(trim(src.RESULT_QUAL)) END
     LEFT JOIN (
         SELECT concept_name AS k, MIN(concept_id) AS concept_id FROM concept
         WHERE domain_id = 'Meas Value' AND vocabulary_id = 'SNOMED' AND standard_concept = 'S' AND invalid_reason IS NULL

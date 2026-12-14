@@ -36,6 +36,7 @@ import numpy as np
 import pandas as pd
 
 from omop_etl._duckdb_compat import fetchone
+from omop_etl.pcornet_codes import SOP_NO_PAYER_CODES
 
 __all__ = ["backfill_encounter_fields", "stay_overlay", "extract_encounter_fields", "encode_encounter_fields", "extract_site_encounter_fields",
            "save_encounter_fields", "load_encounter_fields", "join_encounter_fields", "SOP_TOP_LEVEL", "PCORNET_ADMITTING_SOURCE",
@@ -310,7 +311,8 @@ def extract_encounter_fields(con, stays: pd.DataFrame) -> pd.DataFrame:
 
     ``admit_hour``, ``discharge_hour``, ``los_hours`` (NaN when the visit has no time of day: both datetimes missing or midnight),
     ``admit_weekend``, ``discharge_weekend`` (from the dates), ``payer_group`` (top-level SOP group of the primary payer; through
-    ``concept_ancestor`` when the vocabulary has the SOP concepts, else the code's first digit, which is the same level),
+    ``concept_ancestor`` when the vocabulary has the SOP concepts, else the code's first digit, which is the same level; SOP 99 and
+    9999, which name no payer, are missing),
     ``payer_secondary_any``, ``mdc`` (Major Diagnostic Category code of the stay's MS-DRG, via the vocabulary), ``drg_severity``
     (2 "W MCC", 1 "W CC" / "W CC/MCC", 0 otherwise, from the DRG concept name; NaN without a DRG), ``drg_missing``,
     ``admit_source`` (PCORnet ADMITTING_SOURCE value; other values ``OTHER``) and ``specialty`` (the visit provider's specialty rolled up
@@ -360,7 +362,9 @@ def extract_encounter_fields(con, stays: pd.DataFrame) -> pd.DataFrame:
                 top = {int(d): str(a) for d, a in con.execute(f"""SELECT ca.descendant_concept_id, arg_max(c.concept_code, ca.max_levels_of_separation)
                     FROM concept_ancestor ca JOIN concept c ON c.concept_id = ca.ancestor_concept_id AND c.vocabulary_id = 'SOP'
                     WHERE ca.descendant_concept_id IN ({ids}) GROUP BY 1""").fetchall()}
-            grp = [SOP_TOP_LEVEL.get((top[int(c)] if c in top else (code.strip() if isinstance(code, str) else ""))[:1])
+            # SOP 99 / 9999 name no payer: missing, not the "other" group their first digit falls in (null-code audit, 2026-12-14)
+            grp = [None if isinstance(code, str) and code.strip() in SOP_NO_PAYER_CODES else
+                   SOP_TOP_LEVEL.get((top[int(c)] if c in top else (code.strip() if isinstance(code, str) else ""))[:1])
                    for c, code in zip(pcid, pay["pcode"])]
             base.loc[pay.index, "payer_group"] = grp
             base.loc[pay.index, "payer_secondary_any"] = pd.to_numeric(pay["sec"], errors="coerce").fillna(0).astype(float)
