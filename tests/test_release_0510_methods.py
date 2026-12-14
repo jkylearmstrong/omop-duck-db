@@ -60,3 +60,17 @@ def test_indicators_are_read_from_the_tables():
     assert _indicators({"Table 1": ("", old)}) == {"sex_unknown": False, "principal_dx_missing": False}
     t6 = pd.DataFrame({"Feature": ["No Principal Diagnosis Recorded"], "OR": ["1.10"]})
     assert _indicators({"Table 1": ("", old), "Table 6": ("", t6)})["principal_dx_missing"] is True
+
+
+def test_bullets_keep_their_line_breaks_with_the_renderer_settings():
+    # the renderer uses trim_blocks: a line ending in a bare "{% endif %}" would glue the next bullet onto it (CI, PR 203)
+    text = (template_dir("0.51.0") / "manuscript.md.j2").read_text(encoding="utf-8")
+    start = text.index("- Demographic Features:")
+    block = text[start:text.index("### 2.3", start)]
+    env = jinja2.Environment(undefined=jinja2.ChainableUndefined, trim_blocks=True, lstrip_blocks=True)
+    env.filters["join_and"] = lambda v: ", ".join(v or [])
+    for ind in ({}, {"sex_unknown": True, "principal_dx_missing": True}):
+        out = env.from_string(block).render(ref={"lr": "Table 4"}, indicators=ind, lr={"labs": ["eGFR"]}, last_labs=True,
+                                            features={}, decisions={})
+        assert ".- " not in out
+        assert "\n- Discharge Status:" in out and "\n- Comorbidity Indices:" in out
