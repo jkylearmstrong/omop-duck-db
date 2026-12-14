@@ -631,7 +631,15 @@ extract_benchmark_features <- function(con, cohort_table = "cohort", cohort_id =
     if (is.null(disp)) {
       skipped <- c(skipped, "disposition")
     } else {
-      cat <- ifelse(is.na(disp), "missing", ifelse(as.character(disp) %in% names(mapping), unname(mapping[as.character(disp)]), "other"))
+      # concept 0 with a PCORnet NI / UN / blank source value is a missing disposition, not "other" (null-code audit, 2026-12-14);
+      # without the source value column, concept 0 stays "other" as before
+      src <- if ("visit_occurrence_id" %in% names(cohort)) tryCatch({
+        sv <- DBI::dbGetQuery(con, "SELECT visit_occurrence_id, upper(trim(discharged_to_source_value)) AS s FROM visit_occurrence")
+        sv$s[match(cohort$visit_occurrence_id, sv$visit_occurrence_id)]
+      }, error = function(e) NULL) else NULL
+      no_info <- if (is.null(src)) rep(FALSE, length(disp)) else (is.na(src) | src %in% .PCORNET_NO_INFORMATION)
+      cat <- ifelse(is.na(disp) | (disp == 0 & no_info), "missing",
+                    ifelse(as.character(disp) %in% names(mapping), unname(mapping[as.character(disp)]), "other"))
       levels <- unique(c("home", "home_health", "snf", "ama", "other", "missing", sort(setdiff(unname(mapping), c("home", "home_health", "snf", "ama")))))
       add("disposition", as.data.frame(stats::setNames(lapply(levels, function(lv) as.integer(cat == lv)), paste0("disp_", levels))))
     }
@@ -679,3 +687,7 @@ extract_benchmark_features <- function(con, cohort_table = "cohort", cohort_id =
   attr(out, "unit_converted") <- unit_converted
   out
 }
+
+# Values (trimmed, upper case) that carry no information in a PCORnet coded field (Python omop_etl.pcornet_codes.NO_INFORMATION_VALUES).
+# OT is not one: "other" is information.
+.PCORNET_NO_INFORMATION <- c("", "NI", "UN", "UNKNOWN", "NULL")

@@ -355,8 +355,8 @@ def _site_frame(db_dir: Path, site: str, *, start: str, end: str, params: Mappin
         # database again when these features are reused (a changed database makes them stale)
         provenance = run_provenance(con)
         if transfer_source_values:
-            vals = ", ".join("'" + v.upper().replace("'", "''") + "'" for v in transfer_source_values)
-            con.execute("CREATE OR REPLACE TEMP VIEW visit_occurrence AS SELECT * REPLACE (CASE WHEN upper(discharged_to_source_value) IN "
+            vals = ", ".join("'" + v.strip().upper().replace("'", "''") + "'" for v in transfer_source_values)
+            con.execute("CREATE OR REPLACE TEMP VIEW visit_occurrence AS SELECT * REPLACE (CASE WHEN upper(trim(discharged_to_source_value)) IN "
                         f"({vals}) THEN 8717 ELSE discharged_to_concept_id END AS discharged_to_concept_id) FROM site_db.main.visit_occurrence")
         if has_vocab:
             con.execute("CREATE OR REPLACE TEMP VIEW concept_ancestor AS SELECT * FROM central_vocab.main.concept_ancestor")

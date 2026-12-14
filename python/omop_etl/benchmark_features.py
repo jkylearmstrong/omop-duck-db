@@ -27,6 +27,7 @@ import pandas as pd
 from omop_etl.concept_sets import ancestor_specs, codes_by_name, concept_set_from_codes, load_concept_set, load_concept_sets, loinc_coverage, resolve_concept_sets
 from omop_etl.data_gaps import DataGapWarning
 from omop_etl._duckdb_compat import fetchone
+from omop_etl.pcornet_codes import NO_INFORMATION_VALUES, is_no_information
 
 __all__ = ["extract_benchmark_features", "ederri_disposition_level", "extract_protocol_history_features", "DEFAULT_DISPOSITION_MAP", "BENCHMARK_LAB_LOINCS", "BENCHMARK_VITAL_LOINCS", "BENCHMARK_LAB_CONCEPT_SETS", "BENCHMARK_VITAL_CONCEPT_SETS",
            "DEFAULT_BOUNDS", "DEFAULT_RESCALE", "DEFAULT_UNIT_CONVERSIONS", "EDERRI_MEDICATION_SPECS"]
@@ -110,7 +111,7 @@ _EDERRI_DISPOSITION_CONCEPTS = {"home": {8536, 4161979}, "home_health": {8844, 4
                                 "ama": {4155309, 44814650, 32216}}
 #: PCORnet DISCHARGE_STATUS values that carry no information (no information, unknown, blank): the stay's status is missing,
 #: not "other". Any other unmatched value (hospice, assisted living, other, ...) is "other".
-_MISSING_DISPOSITION_SOURCE = {"", "NI", "UN", "UNKNOWN", "NULL"}
+_MISSING_DISPOSITION_SOURCE = set(NO_INFORMATION_VALUES)
 
 def ederri_disposition_level(concept_id: Any, source_value: Any) -> str:
     """The study protocol's discharge-status class of one stay: ``home``, ``home_health``, ``snf``, ``ama``, ``other`` or ``missing``,
@@ -801,25 +802,32 @@ def extract_benchmark_features(
         if rule not in (None, "ederri", "generic"):
             raise ValueError("disposition_map must be a {concept_id: level} mapping, 'ederri', 'generic' or None.")
         mapping = {int(k): v for k, v in ((disposition_map if isinstance(disposition_map, Mapping) else None) or DEFAULT_DISPOSITION_MAP).items()}
+        src, have_src = pd.Series([None] * len(cohort), dtype=object), False
+        if disp is not None and "visit_occurrence_id" in cohort:
+            try:
+                src = pd.Series(con.execute("SELECT upper(trim(v.discharged_to_source_value)) FROM (SELECT unnest(?) AS vid, generate_subscripts(?, 1) AS ord) k "
+                                            "LEFT JOIN visit_occurrence v ON v.visit_occurrence_id = k.vid ORDER BY k.ord",
+                                            [cohort["visit_occurrence_id"].tolist()] * 2).df().iloc[:, 0].to_numpy(), dtype=object)
+                have_src = True
+            except duckdb.Error as exc:  # no source value column: concept ids only
+                if rule == "ederri":
+                    warnings.warn(f"disposition: discharged_to_source_value could not be read ({str(exc).splitlines()[0]}); the "
+                                  "eDERRI disposition uses concept ids only.", UserWarning, stacklevel=2)
         if disp is None:
             skipped.append("disposition")
         elif rule == "ederri":
             # the protocol's rule: concept sets OR the source value, anything else is other / unknown
-            src = pd.Series([None] * len(cohort), dtype=object)
-            if "visit_occurrence_id" in cohort:
-                try:
-                    src = pd.Series(con.execute("SELECT upper(trim(v.discharged_to_source_value)) FROM (SELECT unnest(?) AS vid, generate_subscripts(?, 1) AS ord) k "
-                                                "LEFT JOIN visit_occurrence v ON v.visit_occurrence_id = k.vid ORDER BY k.ord",
-                                                [cohort["visit_occurrence_id"].tolist()] * 2).df().iloc[:, 0].to_numpy(), dtype=object)
-                except duckdb.Error as exc:  # no source value column: concept ids only
-                    warnings.warn(f"disposition: discharged_to_source_value could not be read ({str(exc).splitlines()[0]}); the "
-                                  "eDERRI disposition uses concept ids only.", UserWarning, stacklevel=2)
             d = disp.reset_index(drop=True)
 
             cat = pd.Series([ederri_disposition_level(c, sv) for c, sv in zip(d, src)])
             add("disposition", pd.DataFrame({f"disp_{lv}": (cat == lv).astype("int8").to_numpy() for lv in _DISPOSITION_LEVELS}))
         else:
-            cat = disp.map(lambda c: "missing" if pd.isna(c) else mapping.get(int(c), "other"))
+            # concept 0 with a PCORnet NI / UN / blank source value is a missing disposition, not "other" (null-code audit,
+            # 2026-12-14; the eDERRI rule already did this). Without the source value, concept 0 stays "other" as before.
+            d = disp.reset_index(drop=True)
+            cat = pd.Series([
+                "missing" if pd.isna(c) or (have_src and int(c) == 0 and is_no_information(sv)) else mapping.get(int(c), "other")
+                for c, sv in zip(d, src)])
             levels = list(dict.fromkeys(list(_DISPOSITION_LEVELS) + sorted(set(mapping.values()) - set(_DISPOSITION_LEVELS))))
             add("disposition", pd.DataFrame({f"disp_{lv}": (cat == lv).astype("int8").to_numpy() for lv in levels}))
 

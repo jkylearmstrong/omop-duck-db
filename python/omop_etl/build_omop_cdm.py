@@ -289,8 +289,8 @@ def _audit_missing_discharge(con, patid_expr="src.PATID") -> dict:
             WHERE src.ENCOUNTERID IS NOT NULL AND parse_omop_date(src.ADMIT_DATE) IS NOT NULL
             QUALIFY ROW_NUMBER() OVER (PARTITION BY src.ENCOUNTERID ORDER BY CAST(src AS VARCHAR)) = 1
         )
-        SELECT COUNT(*) FILTER (WHERE UPPER(k.ENC_TYPE) IN ('IP', 'EI')),
-               COUNT(*) FILTER (WHERE UPPER(k.ENC_TYPE) NOT IN ('IP', 'EI') OR k.ENC_TYPE IS NULL)
+        SELECT COUNT(*) FILTER (WHERE UPPER(TRIM(k.ENC_TYPE)) IN ('IP', 'EI')),
+               COUNT(*) FILTER (WHERE UPPER(TRIM(k.ENC_TYPE)) NOT IN ('IP', 'EI') OR k.ENC_TYPE IS NULL)
         FROM kept k
         WHERE parse_omop_date(k.DISCHARGE_DATE) IS NULL
           AND EXISTS (SELECT 1 FROM person p WHERE p.person_source_value = k.patid_key)"""))
@@ -634,9 +634,9 @@ def _audit_person(con):
                count(*) FILTER (WHERE bd > CURRENT_DATE),
                count(*) FILTER (WHERE bad_sex), count(*) FILTER (WHERE bad_race), count(*) FILTER (WHERE bad_hisp)
         FROM (SELECT min(parse_omop_date(BIRTH_DATE)) AS bd,
-                     bool_or(upper(SEX) NOT IN ('M', 'F', 'OT', 'UN', 'NI', '')) AS bad_sex,
-                     bool_or(upper(RACE) NOT IN ('01', '02', '03', '04', '05', '06', '07', 'OT', 'UN', 'NI', '')) AS bad_race,
-                     bool_or(upper(HISPANIC) NOT IN ('Y', 'N', 'R', 'OT', 'UN', 'NI', '')) AS bad_hisp
+                     bool_or(upper(trim(SEX)) NOT IN ('M', 'F', 'OT', 'UN', 'NI', '')) AS bad_sex,
+                     bool_or(CASE WHEN trim(RACE) = '' THEN '' ELSE lpad(upper(trim(RACE)), 2, '0') END NOT IN ('01', '02', '03', '04', '05', '06', '07', 'OT', 'UN', 'NI', '')) AS bad_race,
+                     bool_or(upper(trim(HISPANIC)) NOT IN ('Y', 'N', 'R', 'OT', 'UN', 'NI', '')) AS bad_hisp
               FROM _temp_demographic WHERE PATID IS NOT NULL GROUP BY PATID)
     """)))
     notes = []
@@ -682,7 +682,7 @@ def load_person(con, source_dir, site_id=None, disambiguate_patids=False):
         INSERT INTO person
         SELECT
             {person_id_expr} AS person_id,
-            CASE UPPER(src.SEX)
+            CASE UPPER(TRIM(src.SEX))
                 WHEN 'M' THEN 8507  -- Male
                 WHEN 'F' THEN 8532  -- Female
                 WHEN 'OT' THEN 8521 -- Other
@@ -694,7 +694,7 @@ def load_person(con, source_dir, site_id=None, disambiguate_patids=False):
             MONTH(parse_omop_date(src.BIRTH_DATE)) AS month_of_birth,
             DAY(parse_omop_date(src.BIRTH_DATE)) AS day_of_birth,
             parse_omop_datetime(src.BIRTH_DATE, NULL) AS birth_datetime,
-            CASE src.RACE
+            CASE LPAD(TRIM(src.RACE), 2, '0') -- '5' as well as '05' (a code read as a number loses its zero)
                 WHEN '05' THEN 8527 -- White
                 WHEN '03' THEN 8516 -- Black or African American
                 WHEN '02' THEN 8515 -- Asian
@@ -702,7 +702,7 @@ def load_person(con, source_dir, site_id=None, disambiguate_patids=False):
                 WHEN '04' THEN 8557 -- Native Hawaiian or Other Pacific Islander
                 ELSE 0
             END AS race_concept_id,
-            CASE UPPER(src.HISPANIC) WHEN 'Y' THEN 38003563 WHEN 'N' THEN 38003564 ELSE 0 END AS ethnicity_concept_id,
+            CASE UPPER(TRIM(src.HISPANIC)) WHEN 'Y' THEN 38003563 WHEN 'N' THEN 38003564 ELSE 0 END AS ethnicity_concept_id,
             NULL AS location_id,
             COALESCE(pr.provider_id, pcornet_id(src.PROVIDERID)) AS provider_id,
             {care_site_id_expr} AS care_site_id,
@@ -881,7 +881,7 @@ PCORNET_DISCHARGE_STATUS_CONCEPTS: tuple[tuple[tuple[str, ...], int], ...] = (
     (("A",), 4161979),  # Discharged alive (PCORnet A: disposition unspecified, not home)
 )
 #: DISCHARGE_STATUS values that carry no discharge status (the backfill replaces them; the features count them as missing).
-UNINFORMATIVE_DISCHARGE_STATUS = ("", "NI", "UN", "NULL")
+UNINFORMATIVE_DISCHARGE_STATUS = ("", "NI", "UN", "UNKNOWN", "NULL")
 
 
 def discharge_status_case(expr):
@@ -1884,7 +1884,7 @@ def load_visit_occurrence(con, source_dir, site_id=None, disambiguate_patids=Fal
         SELECT
             ROW_NUMBER() OVER (ORDER BY src.ENCOUNTERID) + (SELECT COALESCE(MAX(visit_occurrence_id), 0) FROM visit_occurrence) AS visit_occurrence_id,
             COALESCE(p.person_id, pcornet_id({patid_expr})) AS person_id,
-            CASE UPPER(src.ENC_TYPE)
+            CASE UPPER(TRIM(src.ENC_TYPE))
                 WHEN 'IP' THEN 9201 -- Inpatient
                 WHEN 'EI' THEN 262 -- Emergency Room and Inpatient Visit (PCORnet emergency-to-inpatient; an index stay with 9201)
                 WHEN 'OS' THEN 581385 -- Observation Room (never an index inpatient stay; still counts as prior utilization)
@@ -2040,6 +2040,21 @@ def load_condition_occurrence(con, source_dir, site_id=None, disambiguate_patids
     return audit
 
 
+#: PCORnet PROCEDURES.PX_TYPE -> OMOP vocabulary (null-code audit, 2026-12-14). PCORnet writes CPT and HCPCS codes as one type,
+#: CH; before, CH matched no vocabulary and every such procedure got concept 0. A CH code starting with a digit is CPT4 (CPT
+#: codes are 5 characters, the first a digit), one starting with a letter is HCPCS level II. The type is compared trimmed, upper
+#: case, and a 1-digit type is zero-padded ('9' -> '09'). NI, UN, OT and other types (11 ICD-11-PCS, LC, ND, RE) keep their
+#: text, which names no vocabulary, so they stay concept 0.
+PX_VOCABULARY_SQL = """CASE lpad(upper(trim(PX_TYPE)), 2, '0')
+                    WHEN '01' THEN 'CPT4'
+                    WHEN '02' THEN 'HCPCS'
+                    WHEN '09' THEN 'ICD9Proc'
+                    WHEN '10' THEN 'ICD10PCS'
+                    WHEN 'CH' THEN CASE WHEN regexp_matches(trim(PX), '^[0-9]') THEN 'CPT4' ELSE 'HCPCS' END
+                    ELSE PX_TYPE
+                END"""
+
+
 def load_procedure_occurrence(con, source_dir, site_id=None, disambiguate_patids=False):
     path = find_source_file(source_dir, "procedures")
     if path is None:
@@ -2082,13 +2097,7 @@ def load_procedure_occurrence(con, source_dir, site_id=None, disambiguate_patids
             NULL AS modifier_source_value
         FROM (
             SELECT *,
-                CASE PX_TYPE
-                    WHEN '01' THEN 'CPT4'
-                    WHEN '02' THEN 'HCPCS'
-                    WHEN '09' THEN 'ICD9Proc'
-                    WHEN '10' THEN 'ICD10PCS'
-                    ELSE PX_TYPE
-                END AS px_vocabulary_id
+                {PX_VOCABULARY_SQL} AS px_vocabulary_id
             FROM _temp_procedures
         ) src
         LEFT JOIN person p
@@ -2159,15 +2168,27 @@ LAB_UNIT_JOIN_SQL = """LEFT JOIN (
             WHERE vocabulary_id = 'UCUM' AND invalid_reason IS NULL GROUP BY concept_code
         ) uc_var ON uc_var.k = uv.ucum_code"""
 
+#: The text looked up for a qualitative result (null-code audit, 2026-12-14): RESULT_QUAL, or RAW_RESULT when RESULT_QUAL is
+#: blank or a PCORnet null code (NI, UN, OT). Some extracts write the result word only in RAW_RESULT with RESULT_QUAL = NI;
+#: before, those rows got no concept although the reviewed table knows the word (``migrate_database`` already read it there).
+LAB_QUAL_KEY_SQL = ("CASE WHEN upper(trim(coalesce(src.RESULT_QUAL, ''))) IN ('', 'NI', 'UN', 'OT') "
+                    "THEN upper(trim(src.RAW_RESULT)) ELSE upper(trim(src.RESULT_QUAL)) END")
+
 #: RESULT_QUAL -> standard SNOMED Meas Value concept through the reviewed table
 #: inst/extdata/lab_mappings/result_qual_values.csv (POSITIVE -> "Positive", NOT DETECTED -> "Not detected"), resolved by
-#: exact concept name in the loaded vocabulary (0.50.0). NI / UN / OT and unlisted values stay 0.
-LAB_QUAL_JOIN_SQL = """LEFT JOIN _lab_qual_values qmap ON qmap.source_value = upper(trim(src.RESULT_QUAL))
+#: exact concept name in the loaded vocabulary (0.50.0). NI / UN / OT and unlisted values stay 0. ``{key}`` is the text looked
+#: up: :data:`LAB_QUAL_KEY_SQL` in the loader.
+LAB_QUAL_JOIN_TEMPLATE = """LEFT JOIN _lab_qual_values qmap ON qmap.source_value = {key}
         LEFT JOIN (
             SELECT concept_name AS k, MIN(concept_id) AS concept_id FROM concept
             WHERE domain_id = 'Meas Value' AND vocabulary_id = 'SNOMED' AND standard_concept = 'S' AND invalid_reason IS NULL
             GROUP BY concept_name
         ) qv ON qv.k = qmap.meas_value_name"""
+LAB_QUAL_JOIN_SQL = LAB_QUAL_JOIN_TEMPLATE.format(key=LAB_QUAL_KEY_SQL)
+
+#: Unit texts that are PCORnet null codes, not units (compared trimmed, upper case). They map to no UCUM concept and are
+#: counted apart from real units with no concept in the lab mapping audit.
+LAB_NULL_UNIT_CODES: tuple[str, ...] = ("NI", "UN", "OT")
 
 LAB_UNIT_CONCEPT_SQL = "COALESCE(uc_exact.concept_id, uc_var.concept_id, 0)"
 
@@ -2183,13 +2204,19 @@ def _load_lab_mapping_tables(con):
 def _audit_lab_mapping(con, first_id):
     """Lab rows (measurement_id > ``first_id``) whose unit or qualitative result mapped to no concept, with the most common
     source values (unit strings and result words only; no patient data). Printed, and returned for the date audit."""
+    null_units = ", ".join(f"'{c}'" for c in LAB_NULL_UNIT_CODES)
+    real_unit = (f"NULLIF(trim(unit_source_value), '') IS NOT NULL AND upper(trim(unit_source_value)) NOT IN ({null_units})")
     unit = con.execute(f"""
         SELECT unit_source_value, COUNT(*) AS n FROM measurement
-        WHERE measurement_id > {int(first_id)} AND unit_concept_id = 0 AND NULLIF(trim(unit_source_value), '') IS NOT NULL
+        WHERE measurement_id > {int(first_id)} AND unit_concept_id = 0 AND {real_unit}
         GROUP BY 1 ORDER BY n DESC, 1 LIMIT 10""").fetchall()
     n_unit = fetchone(con.execute(f"""
         SELECT COUNT(*) FROM measurement WHERE measurement_id > {int(first_id)} AND unit_concept_id = 0
-          AND NULLIF(trim(unit_source_value), '') IS NOT NULL"""))[0]
+          AND {real_unit}"""))[0]
+    # a unit written as a PCORnet null code (NI, UN, OT) is no unit: counted apart, not as an unmapped spelling (null-code audit)
+    n_null_unit = fetchone(con.execute(f"""
+        SELECT COUNT(*) FROM measurement WHERE measurement_id > {int(first_id)}
+          AND upper(trim(unit_source_value)) IN ({null_units})"""))[0]
     qual = con.execute(f"""
         SELECT upper(trim(value_source_value)), COUNT(*) AS n FROM measurement
         WHERE measurement_id > {int(first_id)} AND value_as_concept_id = 0 AND value_as_number IS NULL
@@ -2201,10 +2228,13 @@ def _audit_lab_mapping(con, first_id):
           AND value_as_number IS NULL AND NULLIF(trim(value_source_value), '') IS NOT NULL
           AND upper(trim(value_source_value)) NOT IN ('NI', 'UN', 'OT')"""))[0]
     out = {"unit_unmapped": int(n_unit or 0), "unit_unmapped_top": {str(k): int(v) for k, v in unit},
+           "unit_null_code": int(n_null_unit or 0),
            "result_unmapped": int(n_qual or 0), "result_unmapped_top": {str(k): int(v) for k, v in qual}}
     if out["unit_unmapped"]:
         log.info(f"  -> [LAB_RESULT_CM] {out['unit_unmapped']} row(s) have a unit with no UCUM concept (most common: "
                  + ", ".join(f"{k}={v}" for k, v in out["unit_unmapped_top"].items()) + ")")
+    if out["unit_null_code"]:
+        log.info(f"  -> [LAB_RESULT_CM] {out['unit_null_code']} row(s) have NI, UN or OT as their unit (read as no unit)")
     if out["result_unmapped"]:
         log.info(f"  -> [LAB_RESULT_CM] {out['result_unmapped']} row(s) have a non-numeric result with no Meas Value concept "
                  "(most common: " + ", ".join(f"{k}={v}" for k, v in out["result_unmapped_top"].items()) + ")")

@@ -1,5 +1,45 @@
 # omopduckdb (development version)
 
+- **HbA1c with a PCORnet null code as its unit counts again in the diabetes phenotype (R and Python; behaviour fix to the 0.50.0
+  F4 rule).** The 0.50.0 rule put HbA1c on the NGSP % scale and dropped any value whose unit text it did not know. That included
+  the PCORnet null codes `NI` (no information), `UN` (unknown) and `OT` (other) in `unit_source_value`, which are not units, so
+  people whose only qualifying HbA1c (6.5 to 20) carried one of these codes left the `require_diabetes` cohort. `NI` and `UN` are now
+  read exactly like a blank unit (LOINC 59261-8 as mmol/mol, other codes as % up to 20). `OT` is read the same way only for values
+  of 20 or less; a larger `OT` value is still not used. A recorded % or mmol/mol unit concept still wins over the text. On data
+  with these codes this restores the 0.37.2 cohort for those people; everything else about the F4 rule is unchanged. The `OT`
+  choice needs clinical review (`validation/KNOWN_LIMITATIONS.md`). The portable Circe/SQL diabetes definitions compare the raw
+  value and are not affected.
+
+- **PCORnet null codes are no longer read as real values (R and Python; null-code audit after C500).** C500 found HbA1c values
+  dropped because their unit was `NI`, `UN` or `OT` (fixed above). The package was searched for the same kind of rule: a PCORnet
+  null code (`NI` no information, `UN` unknown, `OT` other), a blank, or a padded code read as a real value, or a row silently
+  dropped or remapped. Each fix has a test that fails on the old code (`validation/TEST_REGISTER.md`, ET-25 to ET-29). Site
+  databases built outside the package do not change; the shallow-models paper reads none of the changed values (the study uses
+  the eDERRI disposition rule, which already read `NI`/`UN` as missing, and does not use payer or procedure concepts).
+  - **ETL: lab result words in `RAW_RESULT`.** A qualitative result whose `RESULT_QUAL` is blank or a null code now takes its
+    concept from `RAW_RESULT` through the same reviewed list (`NI` + `RAW_RESULT` "POSITIVE" was concept 0; `migrate_database()`
+    already read it this way). An informative `RESULT_QUAL` still wins. **Changes:** `measurement.value_as_concept_id` of such rows.
+  - **ETL: null-code lab units are counted apart.** `NI`, `UN` and `OT` units still get no unit concept and keep their text, but the
+    lab mapping audit no longer lists them as units with no UCUM concept; it counts them as `unit_null_code`.
+    `harmonize_measurement_units()` reports them as `no_unit` instead of `unrecognized` (values unchanged).
+  - **ETL: PCORnet `CH` procedures get concepts.** PCORnet writes CPT and HCPCS codes as `PX_TYPE = CH`, which named no vocabulary,
+    so every such procedure got concept 0. A `CH` code starting with a digit is looked up as CPT4, one starting with a letter as
+    HCPCS. **Changes:** `procedure_concept_id` / `procedure_source_concept_id` of `CH` rows, when the vocabulary is loaded.
+  - **ETL: padded and unpadded codes.** `SEX`, `HISPANIC` and `ENC_TYPE` are trimmed before mapping, and a `RACE` written as one digit
+    (`5`, a code read as a number) is zero-padded, so these rows no longer load as concept 0 (an `" IP"` encounter was not an
+    inpatient visit). **Changes:** `person` and `visit_occurrence` concepts of such rows only.
+  - **Generic disposition:** with `disposition_map` other than `"ederri"`, a stay with discharge concept 0 and source value `NI`,
+    `UN`, blank or none is `disp_missing`; it was `disp_other`. `OT` stays `other`. **Changes:** `disp_missing` / `disp_other` of
+    `extract_benchmark_features()` without the eDERRI profile.
+  - **Payer (Python, `extract_encounter_fields`):** SOP `99` (no typology code) and `9999` (unavailable / no payer) are a missing
+    payer, not the "other" group that their first digit falls in. **Changes:** `payer_group` (deep-model features only).
+  - `run_study(transfer_source_values = )` compares trimmed source values (a padded `" IP"` was not a transfer; the CBE check
+    counts padded discharge statuses), and `backfill_discharge_status()` also treats `UNKNOWN` as no status. New
+    `omop_etl.pcornet_codes` holds the shared null-code lists.
+  - Not changed, left for a decision (`release/check-null-codes-cbe.md` counts how many rows each one touches): unknown or other sex
+    read as male; implausible dispensing days supply; deaths with no usable date dropped; a site whose `PDX` is `NI`; discharge `OT`
+    read as "other". The stored-rule version for lab and procedure concepts is raised with the next version bump.
+
 - **OMCP query server: who may connect (Python; condition C-3 of the external technical acceptance of 0.50.0).** New
   `omop_etl.omcp_server.serve_omcp()` and `python -m omop_etl.omcp_server DB`: stdio by default (no listener); HTTP transports bind to
   127.0.0.1 unless `allow_remote=True`, which refuses to start without a token. With `OMCP_AUTH_TOKEN` set (at least 32

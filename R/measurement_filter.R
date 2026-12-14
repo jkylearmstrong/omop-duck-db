@@ -225,6 +225,9 @@ filter_bounds <- function(data, bounds = NULL, population = c("adult", "pediatri
   gsub(intToUtf8(956), "u", u, fixed = TRUE)
 }
 
+# Unit texts (normalized) that are PCORnet null codes, not units: reported as no_unit, not unrecognized; scaled as a blank unit.
+.NULL_UNIT_TEXTS <- c("ni", "un", "ot")
+
 #' Unit-normalization preflight for the measurement table
 #'
 #' Inspects `unit_source_value` (else the `concept_name` of `unit_concept_id`) for every feature with a rule
@@ -289,7 +292,7 @@ harmonize_measurement_units <- function(con, features = NULL, unit_rules = NULL,
     factor <- NA_real_
     intercept <- 0.0
     status <- "unrecognized"
-    if (nu == "") {
+    if (nu == "" || nu %in% .NULL_UNIT_TEXTS) {  # a PCORnet NI / UN / OT unit is no unit (null-code audit, 2026-12-14)
       if (code_str == "59260-0" && seen$feature[i] == "hemoglobin") {
         factor <- 1.611
         intercept <- 0.0

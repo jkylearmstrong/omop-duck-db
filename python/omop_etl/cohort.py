@@ -954,6 +954,11 @@ _HBA1C_IFCC_CONCEPT_IDS: tuple[int, ...] = (40762352,)
 _HBA1C_IFCC_LOINC: tuple[str, ...] = ("59261-8",)
 # Unitless HbA1c values above this are not read as NGSP % (the assay range ends well below it; an IFCC value is 20-200).
 _HBA1C_UNITLESS_MAX_PERCENT: float = 20.0
+# PCORnet null codes found in unit_source_value: NI (no information) and UN (unknown) mean no unit was recorded and are read
+# as a blank unit; OT (other) is read as blank only up to _HBA1C_UNITLESS_MAX_PERCENT (no mmol/mol HbA1c is that low; above
+# it the value is not used). The OT choice needs clinical review.
+_HBA1C_NULL_UNIT_CODES: tuple[str, ...] = ("ni", "un")
+_HBA1C_OTHER_UNIT_CODE: str = "ot"
 
 
 def _hba1c_percent_sql(alias: str = "m") -> str:
@@ -963,7 +968,10 @@ def _hba1c_percent_sql(alias: str = "m") -> str:
     * unit mmol/mol (9579, or that text): ``0.09148 * value + 2.152`` (IFCC-NGSP master equation, the same factors as
       ``measurement_filter.DEFAULT_UNIT_RULES["hba1c"]``);
     * any other recorded unit: NULL (g/dL, mg/g, mmol/L cannot be converted without total haemoglobin);
-    * no unit: LOINC 59261-8 is read as mmol/mol; every other code as %, but only up to ``_HBA1C_UNITLESS_MAX_PERCENT``.
+    * no unit: LOINC 59261-8 is read as mmol/mol; every other code as %, but only up to ``_HBA1C_UNITLESS_MAX_PERCENT``;
+    * PCORnet null codes as unit text: ``NI`` and ``UN`` are read as no unit; ``OT`` is read as no unit only for values up to
+      ``_HBA1C_UNITLESS_MAX_PERCENT``, and above it the value is not used (OT choice needs clinical review). Before this,
+      all three counted as "any other recorded unit" and the value was dropped.
 
     These rules need clinical review before the phenotype is approved (validation checklist item 2).
     """
@@ -973,11 +981,13 @@ def _hba1c_percent_sql(alias: str = "m") -> str:
     ifcc_code = (f"({a}.measurement_concept_id IN ({_int_list(_HBA1C_IFCC_CONCEPT_IDS)}) OR regexp_matches("
                  f"COALESCE({a}.measurement_source_value, ''), '({'|'.join(_HBA1C_IFCC_LOINC)})'))")
     to_pct = f"(0.09148 * {a}.value_as_number + 2.152)"
+    null_codes = ", ".join(f"'{c}'" for c in (*_HBA1C_NULL_UNIT_CODES, _HBA1C_OTHER_UNIT_CODE))
     return (
         f"CASE WHEN {a}.value_as_number IS NULL THEN NULL "
         f"WHEN {ucid} = 8554 OR left({unit_txt}, 1) = '%' OR left({unit_txt}, 7) = 'percent' THEN {a}.value_as_number "
         f"WHEN {ucid} = 9579 OR {unit_txt} = 'mmol/mol' THEN {to_pct} "
-        f"WHEN {ucid} <> 0 OR {unit_txt} <> '' THEN NULL "
+        f"WHEN {unit_txt} = '{_HBA1C_OTHER_UNIT_CODE}' AND {a}.value_as_number > {_HBA1C_UNITLESS_MAX_PERCENT} THEN NULL "
+        f"WHEN {unit_txt} NOT IN ({null_codes}) AND ({ucid} <> 0 OR {unit_txt} <> '') THEN NULL "
         f"WHEN {ifcc_code} THEN {to_pct} "
         f"WHEN {a}.value_as_number <= {_HBA1C_UNITLESS_MAX_PERCENT} THEN {a}.value_as_number "
         "ELSE NULL END"

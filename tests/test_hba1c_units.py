@@ -93,3 +93,39 @@ def test_percent_unit_text_variants():
         (3, NGSP, 6.4, 0, "%", None),
     ]
     assert _cohort(rows) == [1, 2]
+
+
+# PCORnet null codes in unit_source_value (C500 follow-up to F4): NI and UN mean no unit was recorded and are read as a blank
+# unit; OT (other) is read as blank only up to 20, above which the value is still not used. Before this fix all three counted
+# as "another recorded unit", so an HbA1c of 6.5-20 with one of these codes was dropped (fewer cohort members than 0.37.2).
+
+@pytest.mark.parametrize("code", ["NI", "UN", "ni", " UN "])
+def test_ni_and_un_units_are_read_as_no_unit(code):
+    rows = [
+        (1, NGSP, 7.0, 0, code, None),               # 7.0 with NI/UN: 7 %
+        (2, NGSP, 19.5, None, code, None),           # up to 20: still %
+        (3, NGSP, 6.4, 0, code, None),               # below threshold
+        (4, NGSP, 48.0, 0, code, None),              # like a blank unit: 48 is not 48 %
+        (5, IFCC, 53.0, 0, code, None),              # like a blank unit: 59261-8 read as mmol/mol (53 = 7.0 %)
+    ]
+    assert _cohort(rows) == [1, 2, 5]
+
+
+def test_ot_unit_is_read_as_no_unit_only_up_to_20():
+    rows = [
+        (1, NGSP, 6.5, 0, "OT", None),               # 6.5 % with OT: used
+        (2, NGSP, 20.0, 0, "OT", None),              # boundary: used
+        (3, NGSP, 20.5, 0, "OT", None),              # above 20: not used
+        (4, IFCC, 53.0, 0, "OT", None),              # above 20 on the mmol/mol code: still not used
+        (5, NGSP, 6.4, 0, "OT", None),
+    ]
+    assert _cohort(rows) == [1, 2]
+
+
+def test_null_codes_do_not_override_a_recorded_percent_or_mmol_mol_unit():
+    rows = [
+        (1, NGSP, 7.0, PCT, "NI", None),             # unit concept % wins
+        (2, IFCC, 53.0, MMOL_MOL, "OT", None),       # unit concept mmol/mol wins: 7.0 %
+        (3, NGSP, 7.0, 0, "NIL", None),              # not a null code: another unit, not used
+    ]
+    assert _cohort(rows) == [1, 2]
