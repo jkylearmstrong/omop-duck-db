@@ -32,7 +32,8 @@ from omop_etl.concept_sets import CONCEPT_SET_VERSION, LEGACY_CONCEPT_SETS  # no
 #: refuses features saved under older rules (stale_features) instead of reusing them silently.
 #: 0.51.1 (C510 review): principal_dx_missing counts a principal diagnosis on the index visit whatever its date, and the
 #: 0.51.0 defaults unknown_sex / missing_principal_dx = "indicator" added sex_unknown / principal_dx_missing.
-FEATURE_RULES_VERSION = "0.51.1"
+#: 0.52.0: released with the 0.51.1 rules (version aligned with the package release).
+FEATURE_RULES_VERSION = "0.52.0"
 
 # Every choice that moves the published numbers, with the options and what each does. Nothing is hard-wired: each can be set on
 # run_study (or on reproduce_study.py) and the values used are written to <prefix>_run.json.

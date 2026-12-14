@@ -813,7 +813,7 @@ __all__ = [
     "isotonic_apply", "adjust_for_prevalence", "capacity_threshold", "capacity_risk_tiers", "evaluate_at_capacity",
 ]
 
-__version__ = "0.51.0"
+__version__ = "0.52.0"
 
 
 from omop_etl.benchmark_features import DEFAULT_DISPOSITION_MAP, extract_benchmark_features  # noqa: E402

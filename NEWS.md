@@ -1,4 +1,6 @@
-# omopduckdb (development version)
+# omopduckdb 0.52.0
+
+Released 2026-12-14. Collects the C510 review fixes (PR 205), the manuscript template v0.51.0 (PR 203), reviewer items 53-57 (PR 204) and the validation records for 0.51.0 (PRs 206, 207: the external technical acceptance carry-forward, `validation/ACCEPTANCE_MATRIX_0.51.0.md`, the C500 / C501 / C502 / C510 evidence records and the read-only age-boundary count `scripts/validation/age_birth_date_boundary.sql`). **The shallow-models paper changes at its next rerun** (Kyle, 2026-12-14): `principal_dx_missing` now counts a principal diagnosis linked to the index visit whatever its date (`principal_dx_rule = "index_visit"`; `"stay_dates"` reproduces 0.51.0 / C510), so fewer stays are flagged "No Principal Diagnosis Recorded" than in C510 (about 8.9% instead of 12.2% of stays on the release data). Section 2.2 of the manuscript describes the `sex_unknown` and `principal_dx_missing` indicators when a run has them; runs without them (C372) render as with v0.37.1. A site database built outside the package (no build stamp) is an expected informational note, not an unexpected data-check finding. `FEATURE_RULES_VERSION` is 0.52.0, so `--reuse-features` rebuilds features saved by 0.51.0 or earlier. No stored-rule version changes: `migrate_database()` has nothing new to reapply. A vocabulary loaded from a `CONCEPT_CPT4.csv` with repeated rows before 0.52.0 holds those concepts twice; reload it. The effect on the paper is measured by the C520 rerun against C372 before any manuscript number is replaced; C372 stays the paper of record until Kyle decides.
 
 - **C510 review: the principal-diagnosis flag and the build-stamp note (R and Python).** `principal_dx_missing` now counts a
   principal diagnosis linked to the index visit whatever its date. PCORnet often dates the principal diagnosis before the
@@ -10,7 +12,7 @@
   subclass of `DatabaseBuildWarning`), R a message of class `omopduckdb_build_note`, and `run_study()` records it as check
   `database_build`, severity `info`, cause `intentional` (the site chose its own builder), expected, so `data_checks.n_unexpected` no longer counts it;
   features reused from 0.51.0 runs are read the same way. A stale or newer build is still a warning. `FEATURE_RULES_VERSION`
-  is 0.51.1, so `--reuse-features` rebuilds features saved under the old flag.
+  is 0.52.0 (0.51.1 before the release), so `--reuse-features` rebuilds features saved under the old flag.
 
 - **Manuscript template v0.51.0 (draft wording for Kyle and Dr. Rubin).** Section 2.2 of the shallow-models manuscript describes the
   two 0.51.0 indicators: how sex is read and that unknown sex (PCORnet `A` / `OT` / `UN` / `NI` / blank) is its own category, compared
