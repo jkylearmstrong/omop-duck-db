@@ -200,7 +200,7 @@ def test_sop_99_and_9999_are_no_payer(tmp_path):
 
 # ---- Kyle's answers to the five open questions (2026-12-14): OMOP / PCORnet / data-science standards ----
 
-def _sex_con():
+def _gender_concept_con():
     con = duckdb.connect()
     con.execute("CREATE TABLE person (person_id BIGINT, year_of_birth INT, month_of_birth INT, day_of_birth INT, gender_concept_id INT, "
                 "race_concept_id INT, ethnicity_concept_id INT)")
@@ -212,25 +212,25 @@ def _sex_con():
     return con
 
 
-_SEX_KW = dict(include_disposition=False, include_labs=False, include_vitals=False, include_medications=False, include_elixhauser=False,
+_DEMOGRAPHICS_ONLY_KW = dict(include_disposition=False, include_labs=False, include_vitals=False, include_medications=False, include_elixhauser=False,
                include_utilization=False, include_protocol_history=False, vocabulary_db=None)
 
 
 def test_unknown_sex_is_its_own_category_not_male():
     from omop_etl.benchmark_features import extract_benchmark_features
 
-    con = _sex_con()
-    f = extract_benchmark_features(con, "cohort_t", **_SEX_KW).sort_values("visit_occurrence_id")
+    con = _gender_concept_con()
+    f = extract_benchmark_features(con, "cohort_t", **_DEMOGRAPHICS_ONLY_KW).sort_values("visit_occurrence_id")
     assert f["female"].tolist() == [0, 1, 0, 0, 0]
     assert f["sex_unknown"].tolist() == [0, 0, 1, 1, 1]          # before: no indicator, all three read as male
     assert f.attrs["sex_unknown_n"] == 3
     # the eDERRI profile keeps the paper's rule until Kyle has seen the real-data count
-    e = extract_benchmark_features(con, "cohort_t", profile="ederri", **_SEX_KW).sort_values("visit_occurrence_id")
+    e = extract_benchmark_features(con, "cohort_t", profile="ederri", **_DEMOGRAPHICS_ONLY_KW).sort_values("visit_occurrence_id")
     assert "sex_unknown" not in e.columns and e["female"].tolist() == [0, 1, 0, 0, 0] and e.attrs["sex_unknown_n"] == 3
-    e2 = extract_benchmark_features(con, "cohort_t", profile="ederri", unknown_sex="indicator", **_SEX_KW)
+    e2 = extract_benchmark_features(con, "cohort_t", profile="ederri", unknown_sex="indicator", **_DEMOGRAPHICS_ONLY_KW)
     assert int(e2["sex_unknown"].sum()) == 3
     with pytest.raises(ValueError, match="unknown_sex"):
-        extract_benchmark_features(con, "cohort_t", unknown_sex="drop", **_SEX_KW)
+        extract_benchmark_features(con, "cohort_t", unknown_sex="drop", **_DEMOGRAPHICS_ONLY_KW)
     con.close()
 
 
