@@ -38,7 +38,7 @@ sites, never which site.
 | Item | Script | What it adds | Limit |
 | --- | --- | --- | --- |
 | LT-01 | `scripts/validation/site_etl_audit.py` | The package ETL's drop-and-count rules applied read-only to each site's raw extract and existing database: rows of patients missing from DEMOGRAPHIC (per source file, and orphan rows in the database), inpatient stays with no discharge date, enrolment rows left out or clipped (ET-05, ET-12, ET-03) | Equivalent counts, not a package ETL build: the item's evidence asks for the package ETL run, so C502 can confirm or contradict the prediction but a site build is still needed to close it |
-| LT-04(b) | `scripts/validation/cohort_path_comparison.py` | `define_study_cohort` (the run's cohort settings) against `target_cohort.sql`, `target_cohort.circe.json` and `diabetes_phenotype.circe.json` on the same databases; patient-level differences attributed rule by rule, with the HbA1c raw-value part (F4) separated (CO-05, CO-07) | Sequential attribution in a fixed order; the residual is reported, not explained away |
+| LT-04(b) | `scripts/validation/cohort_path_comparison.py` | `define_study_cohort` (the run's cohort settings) against `target_cohort.sql`, `target_cohort.circe.json` and `diabetes_phenotype.circe.json` on the same databases; patient-level differences attributed rule by rule, with the HbA1c raw-value part (F4) separated (CO-05, CO-07) | Sequential attribution in a fixed order; the residual is reported, not explained away. Patient membership only: the same patients can have different index stays, index dates and outcomes on the two paths, so agreement here is not outcome equivalence (a stay-level comparison is proposed, not built, in the script's docstring) |
 | LT-06 | `scripts/validation/site_dqd.py` | `run_dqd_full` (hand-written checks, the DQD 2.9.1 catalog and its 472 concept-level checks) on each database with the central vocabulary attached; failing check names with their number of sites (ET-02) | The package's DQD catalog, not the official R DataQualityDashboard (parity of the two is CI's `dqd-official` job); classes start as "undecided" |
 
 The scripts are tested on synthetic data in `tests/test_live_testing_scripts.py` (register CO-08, CO-10, ET-15, ET-16, ET-22, FD-04).
@@ -76,4 +76,16 @@ its deadline is set by the owner, proposed as before the first item is scored.
 After live testing, each item gets a result line below: date, run label, outcome (as predicted, surprise, not run), the evidence
 location, and whether it closes. Fixes landed during or after live testing are re-verified by running code before an item closes.
 
-No results recorded yet.
+Recorded 2026-12-14 from the maintainer's runs on the study's site databases (totals only; per-site outputs stay private). The
+evidence files are in [`results/`](results/). No item closes yet: each one still needs its reviewer.
+
+| Item | Date | Run | Outcome | Evidence | Closes? |
+| --- | --- | --- | --- | --- | --- |
+| LT-01 | — | C502 | Not run | [`results/C502_RESULTS.md`](results/C502_RESULTS.md) (template) | No |
+| LT-03 | 2026-12-13 | C500 | Surprise: the site databases hold no 262 visits (their builder codes those stays as 9201), so the new rule changed no cohort size; 438,160 eligible stays before and after | [`results/C500_EVIDENCE_RECONCILIATION.md`](results/C500_EVIDENCE_RECONCILIATION.md) | No: the item's evidence asks for the 262 share per site (yes/no), which needs a package-built database |
+| LT-04(a) | 2026-12-13 / 2026-12-14 | C500, cohort recheck | Surprise: fewer than 11 patients moved in C500, but the cause was a defect (PCORnet null codes as HbA1c unit text, LF-01), not mmol/mol results; the site databases hold no mmol/mol HbA1c rows. With the fix, 0 patients lost and 0 gained against C372 | [`results/C500_EVIDENCE_RECONCILIATION.md`](results/C500_EVIDENCE_RECONCILIATION.md) | No: clinical review of the unit rules (G1-02) |
+| LT-04(b) | — | C502 | Not run | [`results/C502_RESULTS.md`](results/C502_RESULTS.md) (template) | No |
+| LT-06 | — | C502 | Not run | [`results/C502_RESULTS.md`](results/C502_RESULTS.md) (template) | No |
+| LT-11 | 2026-12-13 / 2026-12-14 | C500, C510 | As predicted: live runs found defects synthetic data could not show ([LT-11 log](live_testing/LT-11_defect_log.md), LF-01 to LF-03) | LT-11 log | No: LF-02 and LF-03 fixes are in review (PR 205) |
+
+LT-02, LT-05, LT-07, LT-08, LT-09 and LT-10: not run.
