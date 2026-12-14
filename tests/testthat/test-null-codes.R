@@ -95,7 +95,7 @@ test_that("demographic and encounter codes are trimmed, and a race written as a 
   p <- nc_query(b$db, "SELECT person_source_value AS k, gender_concept_id AS g, race_concept_id AS r, ethnicity_concept_id AS e
                        FROM person ORDER BY 1")
   expect_equal(p$k, c("FAKE-P001", "FAKE-P002", "FAKE-P003", "FAKE-P004"))
-  expect_equal(as.numeric(p$g), c(8507, 8532, 8551, 8532))
+  expect_equal(as.numeric(p$g), c(8507, 8532, 0, 8532))
   expect_equal(as.numeric(p$r), c(8527, 8516, 0, 0))
   expect_equal(as.numeric(p$e), c(38003564, 38003563, 0, 38003564))
   v <- nc_query(b$db, "SELECT visit_source_value AS k, visit_concept_id AS c FROM visit_occurrence ORDER BY 1")
@@ -132,4 +132,60 @@ test_that("the generic disposition reads concept 0 with NI, UN or no source valu
   expect_equal(as.integer(f$disp_missing), c(1L, 1L, 1L, 0L, 0L, 1L))
   expect_equal(as.integer(f$disp_other), c(0L, 0L, 0L, 1L, 0L, 0L))
   expect_equal(as.integer(f$disp_home), c(0L, 0L, 0L, 0L, 1L, 0L))
+})
+
+# ---- Kyle's answers to the five open questions (2026-12-14): OMOP / PCORnet / data-science standards ----
+
+test_that("unknown sex is its own category, not male (eDERRI profile keeps the paper rule until sized)", {
+  con <- DBI::dbConnect(duckdb::duckdb())
+  on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
+  DBI::dbExecute(con, "CREATE TABLE person (person_id BIGINT, year_of_birth INT, month_of_birth INT, day_of_birth INT, gender_concept_id INT,
+                       race_concept_id INT, ethnicity_concept_id INT)")
+  DBI::dbExecute(con, "INSERT INTO person VALUES (1, 1960, 1, 1, 8507, 0, 0), (2, 1960, 1, 1, 8532, 0, 0), (3, 1960, 1, 1, 0, 0, 0),
+                       (4, 1960, 1, 1, 8551, 0, 0), (5, 1960, 1, 1, 8521, 0, 0)")
+  DBI::dbExecute(con, "CREATE TABLE cohort_t AS SELECT i AS subject_id, DATE '2020-01-10' AS cohort_start_date,
+                       DATE '2020-01-15' AS cohort_end_date, 100 + i AS visit_occurrence_id, 0 AS outcome_flag FROM range(1, 6) t(i)")
+  run <- function(...) {
+    f <- suppressWarnings(extract_benchmark_features(con, "cohort_t", include_disposition = FALSE, include_labs = FALSE,
+                                                     include_vitals = FALSE, include_medications = FALSE,
+                                                     include_elixhauser = FALSE, include_utilization = FALSE,
+                                                     include_protocol_history = FALSE, ...))
+    f[order(f$visit_occurrence_id), ]
+  }
+  f <- run()
+  expect_equal(as.numeric(f$female), c(0, 1, 0, 0, 0))
+  expect_equal(as.integer(f$sex_unknown), c(0L, 0L, 1L, 1L, 1L))
+  expect_equal(attr(f, "sex_unknown_n"), 3L)
+  e <- run(profile = "ederri")
+  expect_false("sex_unknown" %in% names(e))
+  expect_equal(as.numeric(e$female), c(0, 1, 0, 0, 0))
+  expect_equal(sum(run(profile = "ederri", unknown_sex = "indicator")$sex_unknown), 3)
+  expect_error(run(unknown_sex = "drop"), "unknown_sex")
+})
+
+test_that("a days supply of 0, below 0 or above 365 is missing: the exposure ends on the dispensing day, and it is counted", {
+  b <- nc_build(list("dispensing.csv" = c(
+    "DISPENSINGID,PATID,DISPENSING_DATE,RAW_RX_NDC,DISPENSING_SUP,DISPENSING_TYPE",
+    "FAKE-D1,FAKE-P001,2024-01-10,00000000001,30,RX",
+    "FAKE-D2,FAKE-P001,2024-01-10,00000000001,999,RX",
+    "FAKE-D3,FAKE-P001,2024-01-10,00000000001,0,RX",
+    "FAKE-D4,FAKE-P001,2024-01-10,00000000001,-5,RX",
+    "FAKE-D5,FAKE-P001,2024-01-10,00000000001,365,RX",
+    "FAKE-D6,FAKE-P001,2024-01-10,00000000001,NI,RX")))
+  d <- nc_query(b$db, "SELECT days_supply AS s, CAST(drug_exposure_end_date AS VARCHAR) AS e FROM drug_exposure
+                       WHERE drug_type_concept_id = 38000175 ORDER BY days_supply NULLS LAST")
+  expect_equal(as.numeric(d$s), c(30, 365, NA, NA, NA, NA))
+  expect_equal(d$e, c("2024-02-08", "2025-01-08", rep("2024-01-10", 4)))
+  disp <- Filter(function(a) identical(a$source, "DISPENSING"), b$audit)[[1]]
+  expect_equal(disp$days_supply_implausible, 3L)
+})
+
+test_that("deaths without a usable date are counted and warned, never given an invented date", {
+  expect_warning(
+    b <- nc_build(list("death.csv" = c("PATID,DEATH_DATE,DEATH_SOURCE", "FAKE-P001,2024-12-01,L", "FAKE-P002,NI,L",
+                                       "FAKE-P003,not a date,L"))),
+    "no usable date")
+  expect_equal(as.numeric(nc_query(b$db, "SELECT count(*) AS n FROM death")$n), 1)
+  d <- Filter(function(a) identical(a$source, "DEATH"), b$audit)[[1]]
+  expect_equal(c(d$dropped_undated, d$dropped_null_code_date, d$dropped_unreadable_date), c(2L, 1L, 1L))
 })

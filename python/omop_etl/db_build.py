@@ -221,11 +221,16 @@ def _step_orphans(con) -> dict[str, Any]:
 
 def _step_dispensing(con) -> dict[str, Any]:
     where = f"drug_type_concept_id = {TYPE_CONCEPT_DISPENSING} AND drug_exposure_start_date IS NOT NULL"
-    new_end = ("CASE WHEN days_supply > 0 THEN CAST(drug_exposure_start_date AS DATE) + (days_supply - 1) "
+    from omop_etl.build_omop_cdm import MAX_DAYS_SUPPLY
+
+    ok = f"days_supply BETWEEN 1 AND {MAX_DAYS_SUPPLY}"  # outside it the supply is missing (null-code audit), as a fresh build
+    new_end = (f"CASE WHEN {ok} THEN CAST(drug_exposure_start_date AS DATE) + (days_supply - 1) "
                "ELSE CAST(drug_exposure_start_date AS DATE) END")
+    new_supply = f"CASE WHEN {ok} THEN days_supply END"
     n = _count(con, f"SELECT count(*) FROM drug_exposure WHERE {where} AND (drug_exposure_end_date IS DISTINCT FROM {new_end} "
-                    "OR drug_exposure_end_datetime IS NOT NULL)")
-    con.execute(f"UPDATE drug_exposure SET drug_exposure_end_date = {new_end}, drug_exposure_end_datetime = NULL WHERE {where}")
+                    f"OR drug_exposure_end_datetime IS NOT NULL OR days_supply IS DISTINCT FROM {new_supply})")
+    con.execute(f"UPDATE drug_exposure SET drug_exposure_end_date = {new_end}, drug_exposure_end_datetime = NULL, "
+                f"days_supply = {new_supply} WHERE {where}")
     return {"rows_changed": n}
 
 

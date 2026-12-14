@@ -93,6 +93,10 @@ def _norm_unit(text: str) -> str:
 
 _UNIT_NORM_SQL = "replace(replace(replace(lower(trim(m.unit_source_value)), ' ', ''), 'µ', 'u'), 'μ', 'u')"
 
+#: Gender concepts read as a known sex (OMOP MALE, FEMALE). Anything else, including 8551 UNKNOWN, 8521 OTHER and 0, is unknown.
+KNOWN_SEX_CONCEPTS: tuple[int, ...] = (8507, 8532)
+UNKNOWN_SEX_OPTIONS: tuple[str, ...] = ("indicator", "male")
+
 #: Medication classes of the eDERRI protocol: the ATC class concepts, flag ``med_<name>``. Differs from the generic defaults
 #: (``antihypertensives`` is ATC C02 only, ``lipid_modifying`` is all of C10, ``biguanides`` is A10BA); use it with
 #: ``profile="ederri"`` or ``medication_specs=EDERRI_MEDICATION_SPECS`` and ``medication_window="pre_discharge"``.
@@ -506,6 +510,7 @@ def extract_benchmark_features(
     bmi_fill: str | None = None,
     bmi_lookback_days: int = 365,
     unit_conversions: Mapping[str, Sequence[Sequence[Any]]] | str | None = "default",
+    unknown_sex: str | None = None,
 ) -> pd.DataFrame:
     """Leakage-free modelling table, one row per cohort row, in cohort order.
 
@@ -584,6 +589,13 @@ def extract_benchmark_features(
         (``ederri_elix_*``, ``ederri_med_*``) and the history columns, so the two definitions can be compared or used side by
         side. Each choice can be set on its own with ``elixhauser_code_table``, ``medication_set``, ``medication_window``,
         ``hematocrit_fallback`` and ``include_protocol_history``; an explicit argument always wins over the profile. ``profile="ederri"`` also classifies the discharge disposition by the protocol's rule (concept sets or the source value HO / HH / SN / RH / AM; ``disposition_map="ederri"``), because the default concept map matches nothing at sites that store the disposition as a source value.
+    unknown_sex : {"indicator", "male", None}
+        A person whose ``gender_concept_id`` is neither 8507 (male) nor 8532 (female): unknown, other, ambiguous or concept 0
+        (PCORnet ``NI``, ``UN``, ``OT``, ``A``). ``"indicator"`` (OMOP convention: unknown is not imputed) gives ``female = 0``
+        plus ``sex_unknown = 1``, and the CKD-EPI eGFR, which needs a sex, is left empty for that person. ``"male"`` is the rule
+        before the null-code audit: ``female = 0`` with no indicator, eGFR computed as male. Default: ``"indicator"``, except
+        ``"male"`` with ``profile="ederri"`` until the real-data count (release check) has been reviewed, so the shallow-models
+        paper does not change. Kept in ``attrs["sex_unknown_n"]`` either way.
     hematocrit_fallback : bool or None
         Fill a missing hemoglobin with hematocrit / 3. Default: off, on with ``profile="ederri"``.
     elixhauser_lookback_days : int, None or "lookback_days"
@@ -628,6 +640,10 @@ def extract_benchmark_features(
         medication_window = "pre_discharge" if medication_set == "ederri" else "pre_admission"
     if hematocrit_fallback is None:
         hematocrit_fallback = profile == "ederri"
+    if unknown_sex is None:
+        unknown_sex = "male" if profile == "ederri" else "indicator"
+    if unknown_sex not in UNKNOWN_SEX_OPTIONS:
+        raise ValueError(f"unknown_sex must be one of {UNKNOWN_SEX_OPTIONS}, got {unknown_sex!r}.")
     if bmi_fill is None:
         bmi_fill = "derive_lookback" if profile in ("ederri", "both") else "derive"
     if bmi_fill not in BMI_FILL_OPTIONS:
@@ -686,6 +702,7 @@ def extract_benchmark_features(
         _ensure_vocabulary(con, vocabulary_db)
 
     age = female = None
+    sex_unknown_n = 0
     if include_demographics or (include_labs and derive_labs):
         con.register("_bf_c", cohort[["row_id", "subject_id", "cohort_start_date"]])
         try:
@@ -697,11 +714,21 @@ def extract_benchmark_features(
         finally:
             con.unregister("_bf_c")
         age = demo["age_at_index"].astype("float64")
-        female = (demo["gender_concept_id"] == 8532).where(demo["gender_concept_id"].notna())
+        gender = demo["gender_concept_id"]
+        known = gender.isin(KNOWN_SEX_CONCEPTS)
+        sex_unknown = (~known).astype("int8")
+        sex_unknown_n = int(sex_unknown.sum())
+        female = (gender == 8532).where(gender.notna())
+        if unknown_sex == "indicator":
+            female = (gender == 8532).astype("float64").where(known)   # NaN for unknown: no sex-specific eGFR
         if include_demographics:
             d = demo.drop(columns=["row_id"]).copy()
-            d["female"] = female.astype("float64").to_numpy()
-            add("demographics", d[["age_at_index", "female", "race_concept_id", "ethnicity_concept_id"]])
+            d["female"] = female.fillna(0.0).astype("float64").to_numpy() if unknown_sex == "indicator" else female.astype("float64").to_numpy()
+            cols = ["age_at_index", "female"]
+            if unknown_sex == "indicator":
+                d["sex_unknown"] = sex_unknown.to_numpy()
+                cols.append("sex_unknown")
+            add("demographics", d[cols + ["race_concept_id", "ethnicity_concept_id"]])
 
     # The history extractors read a normalized temp view, so any cohort column naming works.
     view = "_bf_cohort_view"
@@ -897,6 +924,7 @@ def extract_benchmark_features(
     out.attrs["key_columns"] = keys
     out.attrs["imputation_values"] = imputation
     out.attrs["bmi_filled"] = bmi_filled
+    out.attrs["sex_unknown_n"] = sex_unknown_n
     out.attrs["unit_converted"] = unit_converted
     out.attrs["combination_flags"] = combination_flags   # per med column: stays flagged only through a combination / brand concept
     out.attrs["address_table"] = address_used

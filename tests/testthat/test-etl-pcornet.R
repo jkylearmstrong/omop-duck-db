@@ -59,7 +59,7 @@ test_that("etl_pcornet handles extended ENC_TYPE and SEX mappings", {
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE), add = TRUE)
 
   genders <- DBI::dbGetQuery(con, "SELECT gender_source_value, gender_concept_id FROM person ORDER BY person_source_value")
-  expect_equal(genders$gender_concept_id, c(8521, 8551, 8551)) # OT -> 8521, UN -> 8551, NI -> 8551
+  expect_equal(genders$gender_concept_id, c(0, 0, 0)) # OT, UN, NI -> 0 (OMOP unknown sex; null-code audit)
 
   visits <- DBI::dbGetQuery(con, "SELECT visit_source_value, visit_concept_id FROM visit_occurrence ORDER BY visit_source_value")
   expect_equal(visits$visit_concept_id, c(5083, 581385, 0)) # TH -> 5083, OS -> 581385 (observation, not inpatient), OT -> 0 (unknown type, 0.34.0)

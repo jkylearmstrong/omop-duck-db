@@ -183,6 +183,8 @@ def manuscript_frame(df: pd.DataFrame) -> pd.DataFrame:
         o["m_age"] = o["age_category"].map({"18-44": _AGE[0], "45-64": _AGE[1], "65-74": _AGE[2], "75+": _AGE[3]})
     if "female" in o:
         o["m_sex"] = np.where(o["female"].astype(float) == 1, "Female", "Male")
+        if "sex_unknown" in o:  # extract_benchmark_features(unknown_sex="indicator"): unknown is its own category, never Male
+            o["m_sex"] = np.where(pd.to_numeric(o["sex_unknown"], errors="coerce").fillna(0) == 1, "Unknown", o["m_sex"])
     elif "sex" in o:
         o["m_sex"] = np.where(o["sex"].astype(str).str.upper().str[0] == "F", "Female", "Male")
     if "race_concept_id" in o:
@@ -303,6 +305,8 @@ def manuscript_table1(df: pd.DataFrame, *, label_col: str = "readmitted_30d", mi
     for lv in _AGE:
         cat(lv, m.get("m_age"), lv)
     cat("Sex: Female", m.get("m_sex"), "Female")
+    if "m_sex" in m and (m["m_sex"] == "Unknown").any():  # only with unknown_sex="indicator" and at least one such person
+        cat("Sex: Unknown", m.get("m_sex"), "Unknown")
     cat("Ethnicity: Hispanic", m.get("m_hispanic"), True)
     for lv in _RACE:
         cat(lv, m.get("m_race"), lv)
@@ -630,6 +634,8 @@ def manuscript_regression(df: pd.DataFrame, *, label_col: str = "readmitted_30d"
     g = "Demographics"
     levels(g, "m_age", _AGE[0], _AGE[1:])
     flag(g, "Sex: Male", (m["m_sex"] == "Male") if "m_sex" in m else None)
+    if "m_sex" in m and (m["m_sex"] == "Unknown").any():
+        flag(g, "Sex: Unknown", m["m_sex"] == "Unknown")
     flag(g, "Ethnicity: Hispanic", m["m_hispanic"] if "m_hispanic" in m else None)
     levels(g, "m_race", _RACE[0], _RACE[1:])
     levels(g, "m_sdi", _SDI[0] if sdi_missing_term else _SDI[0] + " and Missing / Unknown",
