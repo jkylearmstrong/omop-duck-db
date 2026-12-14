@@ -12,6 +12,12 @@
   features reused from 0.51.0 runs are read the same way. A stale or newer build is still a warning. `FEATURE_RULES_VERSION`
   is 0.51.1, so `--reuse-features` rebuilds features saved under the old flag.
 
+- **Manuscript template v0.51.0 (draft wording for Kyle and Dr. Rubin).** Section 2.2 of the shallow-models manuscript describes the
+  two 0.51.0 indicators: how sex is read and that unknown sex (PCORnet `A` / `OT` / `UN` / `NI` / blank) is its own category, compared
+  with female in the odds-ratio table; that eGFR is left missing when sex is unknown; and that a stay with no principal diagnosis
+  counts all its codes as secondary and is flagged "No Principal Diagnosis Recorded". Each sentence prints only when the run's Table 1
+  or odds-ratio table has that row, so C372 and other runs made with the earlier rules render as with v0.37.1. No number changes.
+
 # omopduckdb 0.51.0
 
 Released 2026-12-14. Collects the PCORnet null-code audit after C500 (PRs 197, 198, 200, 201), the build stamp and `migrate_database()` for existing databases (review item 47), reviewer items 39-52 (PR 196, including the CPT4 separate-file load fix), OMCP access rules and the live-testing provenance scripts. **The shallow-models paper changes at its next rerun** (Kyle, 2026-12-14): `profile = "ederri"` / `"both"` now default to `unknown_sex = "indicator"` and `missing_principal_dx = "indicator"`, which add the `sex_unknown` and `principal_dx_missing` features and a "Sex: Unknown" and a "No Principal Diagnosis Recorded" row in Table 1 and the odds-ratio table. `unknown_sex = "male"` and `missing_principal_dx = "count_all"` reproduce C372 / C500. HbA1c with an `NI` / `UN` unit counts again, which restores the 0.37.2 cohort on data with these codes. The stored-rule versions of `lab_unit_and_result_concepts` (lab result words in `RAW_RESULT`) and `dispensing_end_date` (implausible days supply read as missing) are raised to 0.51.0, so `check_database_build()` flags a package build stamped before them and `migrate_database()` reapplies those two steps. PCORnet `CH` procedure concepts and the trimmed `SEX` / `HISPANIC` / `ENC_TYPE` / `RACE` codes have no migration step: rebuild a package-built database to get them. Site databases built outside the package do not change. The effect on the paper is measured by the C510 rerun against C372 before any manuscript number is replaced; C372 stays the paper of record until Kyle decides.
