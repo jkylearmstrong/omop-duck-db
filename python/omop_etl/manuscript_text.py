@@ -132,6 +132,20 @@ def _cohort(tabs) -> dict[str, Any]:
     return out
 
 
+def _indicators(tabs) -> dict[str, bool]:
+    """The PCORnet null-code indicators of 0.51.0 that the run's tables show (template v0.51.0 describes them in Section 2.2):
+    ``sex_unknown`` when Table 1 or the odds-ratio table has a "Sex: Unknown" row (only printed when someone has it), and
+    ``principal_dx_missing`` when either has a "No Principal Diagnosis Recorded" row. A run made with ``unknown_sex="male"`` /
+    ``missing_principal_dx="count_all"`` (C372 and earlier) has neither, so its text is unchanged."""
+    labels: set[str] = set()
+    for prefix in ("Table 1", "Table 6"):
+        t = _sheet(tabs, prefix)
+        if t is not None:
+            labels |= {str(x).strip() for x in t.iloc[:, 0]}
+    return {"sex_unknown": "Sex: Unknown" in labels,
+            "principal_dx_missing": any(x.startswith("No Principal Diagnosis Recorded") for x in labels)}
+
+
 def _models(tabs) -> dict[str, Any]:
     t2 = _sheet(tabs, "Table 2")
     if t2 is None:
@@ -388,7 +402,8 @@ def manuscript_context(workbook: str | Path, *, run: Mapping[str, Any] | str | P
     run_rec, summ = _json(run, "_run.json"), _json(summary, "_summary.json")
     tabs = read_workbook_tables(wb)
     ctx: dict[str, Any] = {"cohort": _cohort(tabs), "models": _models(tabs), "tuning": _tuning(tabs), "loso": _loso(tabs),
-                           "lr": _regression(tabs), "stay_type": _stay_type(tabs), "completeness": _completeness(tabs), "grid": _grid(tabs)}
+                           "lr": _regression(tabs), "stay_type": _stay_type(tabs), "completeness": _completeness(tabs), "grid": _grid(tabs),
+                           "indicators": _indicators(tabs)}
     n_ = ctx["cohort"].get("n")
     q = run_rec.get("qualifying_stays")
     ctx["attrition"] = ({"qualifying_stays": int(q), "stays_per_patient": int(q) / n_ if n_ else None} if q and (not n_ or int(q) >= n_)
