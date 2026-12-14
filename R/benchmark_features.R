@@ -421,12 +421,12 @@ extract_protocol_history_features <- function(con, cohort, lookback_days = 365, 
 #'   below; an explicit argument wins over the profile.
 #' @param unknown_sex `"indicator"` or `"male"`: a person whose gender concept is not 8507 or 8532 (unknown, other, ambiguous, 0).
 #'   `"indicator"` gives `female = 0` plus `sex_unknown = 1` and no eGFR (it needs a sex); `"male"` is the rule before the
-#'   null-code audit (`female = 0`, no indicator). Default `"indicator"`, `"male"` for `profile = "ederri"` until the real-data
-#'   count is reviewed. The count is in `attr(, "sex_unknown_n")`.
+#'   null-code audit (`female = 0`, no indicator). Default `"indicator"` for every profile (2026-12-14); `"male"`
+#'   reproduces an earlier run. The count is in `attr(, "sex_unknown_n")`.
 #' @param missing_principal_dx `"indicator"` or `"count_all"`: with the protocol history columns, a stay with no principal
 #'   diagnosis recorded (PCORnet `PDX` `NI` / `UN` / `OT` / blank) has its principal code counted in `n_secondary_dx`;
-#'   `"indicator"` adds `principal_dx_missing` (count unchanged). Default `"count_all"` (the paper's rule) for
-#'   `profile = "ederri"` / `"both"`, else `"indicator"`. Attribute `principal_dx_missing_n` either way.
+#'   `"indicator"` adds `principal_dx_missing` (count unchanged). Default `"indicator"` for every profile (2026-12-14);
+#'   `"count_all"` reproduces an earlier run. Attribute `principal_dx_missing_n` either way.
 #' @param hematocrit_fallback fill a missing hemoglobin with hematocrit / 3. Default: `TRUE` for `profile = "ederri"`.
 #' @param elixhauser_lookback_days history window of the Elixhauser flags; `"lookback_days"` (default) uses `lookback_days`,
 #'   `NULL` is all history (what `profile = "ederri"` uses).
@@ -478,9 +478,9 @@ extract_benchmark_features <- function(con, cohort_table = "cohort", cohort_id =
   if (!medication_set %in% c("generic", "ederri", "both")) stop("medication_set must be 'generic', 'ederri' or 'both'.", call. = FALSE)
   if (is.null(medication_window)) medication_window <- if (medication_set == "ederri") "pre_discharge" else "pre_admission"
   if (is.null(hematocrit_fallback)) hematocrit_fallback <- identical(profile, "ederri")
-  if (is.null(unknown_sex)) unknown_sex <- if (identical(profile, "ederri")) "male" else "indicator"
+  if (is.null(unknown_sex)) unknown_sex <- "indicator"  # every profile since 2026-12-14 (Kyle: switch the paper at the next rerun)
   if (!unknown_sex %in% c("indicator", "male")) stop("unknown_sex must be 'indicator' or 'male'.", call. = FALSE)
-  if (is.null(missing_principal_dx)) missing_principal_dx <- if (!is.null(profile) && profile %in% c("ederri", "both")) "count_all" else "indicator"
+  if (is.null(missing_principal_dx)) missing_principal_dx <- "indicator"
   if (!missing_principal_dx %in% c("indicator", "count_all")) {
     stop("missing_principal_dx must be 'indicator' or 'count_all'.", call. = FALSE)
   }

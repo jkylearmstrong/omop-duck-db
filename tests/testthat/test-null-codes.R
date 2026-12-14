@@ -136,7 +136,7 @@ test_that("the generic disposition reads concept 0 with NI, UN or no source valu
 
 # ---- Kyle's answers to the five open questions (2026-12-14): OMOP / PCORnet / data-science standards ----
 
-test_that("unknown sex is its own category, not male (eDERRI profile keeps the paper rule until sized)", {
+test_that("unknown sex is its own category, not male, in every profile", {
   con <- DBI::dbConnect(duckdb::duckdb())
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
   DBI::dbExecute(con, "CREATE TABLE person (person_id BIGINT, year_of_birth INT, month_of_birth INT, day_of_birth INT, gender_concept_id INT,
@@ -156,10 +156,10 @@ test_that("unknown sex is its own category, not male (eDERRI profile keeps the p
   expect_equal(as.numeric(f$female), c(0, 1, 0, 0, 0))
   expect_equal(as.integer(f$sex_unknown), c(0L, 0L, 1L, 1L, 1L))
   expect_equal(attr(f, "sex_unknown_n"), 3L)
-  e <- run(profile = "ederri")
+  expect_equal(sum(run(profile = "ederri")$sex_unknown), 3)  # the paper switched 2026-12-14 (Kyle)
+  e <- run(profile = "ederri", unknown_sex = "male")           # the old rule, to reproduce an earlier run
   expect_false("sex_unknown" %in% names(e))
   expect_equal(as.numeric(e$female), c(0, 1, 0, 0, 0))
-  expect_equal(sum(run(profile = "ederri", unknown_sex = "indicator")$sex_unknown), 3)
   expect_error(run(unknown_sex = "drop"), "unknown_sex")
 })
 
@@ -190,7 +190,7 @@ test_that("deaths without a usable date are counted and warned, never given an i
   expect_equal(c(d$dropped_undated, d$dropped_null_code_date, d$dropped_unreadable_date), c(2L, 1L, 1L))
 })
 
-test_that("a stay with no principal diagnosis gets an indicator; the count and the paper's default do not move", {
+test_that("a stay with no principal diagnosis gets an indicator in every profile; the count does not move", {
   con <- DBI::dbConnect(duckdb::duckdb())
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
   DBI::dbExecute(con, "CREATE TABLE visit_occurrence (visit_occurrence_id BIGINT, person_id BIGINT, visit_concept_id INT,
@@ -229,7 +229,8 @@ test_that("a stay with no principal diagnosis gets an indicator; the count and t
   }
   g <- run()
   expect_equal(as.integer(g$principal_dx_missing), c(0L, 1L))
-  p <- run(profile = "ederri")
+  expect_equal(as.integer(run(profile = "ederri")$principal_dx_missing), c(0L, 1L))
+  p <- run(profile = "ederri", missing_principal_dx = "count_all")
   expect_false("principal_dx_missing" %in% names(p))
   expect_equal(attr(p, "principal_dx_missing_n"), 1L)
   expect_equal(as.numeric(p$n_secondary_dx), c(1, 2))

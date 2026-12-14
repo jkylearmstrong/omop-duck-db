@@ -224,11 +224,13 @@ def test_unknown_sex_is_its_own_category_not_male():
     assert f["female"].tolist() == [0, 1, 0, 0, 0]
     assert f["sex_unknown"].tolist() == [0, 0, 1, 1, 1]          # before: no indicator, all three read as male
     assert f.attrs["sex_unknown_n"] == 3
-    # the eDERRI profile keeps the paper's rule until Kyle has seen the real-data count
-    e = extract_benchmark_features(con, "cohort_t", profile="ederri", **_DEMOGRAPHICS_ONLY_KW).sort_values("visit_occurrence_id")
-    assert "sex_unknown" not in e.columns and e["female"].tolist() == [0, 1, 0, 0, 0] and e.attrs["sex_unknown_n"] == 3
-    e2 = extract_benchmark_features(con, "cohort_t", profile="ederri", unknown_sex="indicator", **_DEMOGRAPHICS_ONLY_KW)
-    assert int(e2["sex_unknown"].sum()) == 3
+    # the eDERRI profile (the paper) uses the indicator too since Kyle's decision of 2026-12-14
+    e = extract_benchmark_features(con, "cohort_t", profile="ederri", **_DEMOGRAPHICS_ONLY_KW)
+    assert int(e["sex_unknown"].sum()) == 3
+    # the old rule, to reproduce an earlier run
+    old = extract_benchmark_features(con, "cohort_t", profile="ederri", unknown_sex="male", **_DEMOGRAPHICS_ONLY_KW)
+    old = old.sort_values("visit_occurrence_id")
+    assert "sex_unknown" not in old.columns and old["female"].tolist() == [0, 1, 0, 0, 0] and old.attrs["sex_unknown_n"] == 3
     with pytest.raises(ValueError, match="unknown_sex"):
         extract_benchmark_features(con, "cohort_t", unknown_sex="drop", **_DEMOGRAPHICS_ONLY_KW)
     con.close()
@@ -323,7 +325,7 @@ def test_stay_with_no_principal_diagnosis_gets_an_indicator_and_the_count_is_unc
     con.close()
 
 
-def test_missing_principal_dx_default_follows_the_profile():
+def test_missing_principal_dx_indicator_is_the_default_for_every_profile():
     from omop_etl.benchmark_features import extract_benchmark_features
 
     con, cohort = _pdx_con()
@@ -334,7 +336,19 @@ def test_missing_principal_dx_default_follows_the_profile():
     kw = dict(_DEMOGRAPHICS_ONLY_KW, include_protocol_history=True)
     generic = extract_benchmark_features(con, "cohort_t", **kw)
     assert generic["principal_dx_missing"].tolist() == [0, 1] and generic.attrs["principal_dx_missing_n"] == 1
-    paper = extract_benchmark_features(con, "cohort_t", profile="ederri", **kw)
-    assert "principal_dx_missing" not in paper.columns and paper.attrs["principal_dx_missing_n"] == 1
-    assert paper["n_secondary_dx"].tolist() == generic["n_secondary_dx"].tolist() == [1, 2]
+    paper = extract_benchmark_features(con, "cohort_t", profile="ederri", **kw)          # switched 2026-12-14 (Kyle)
+    assert paper["principal_dx_missing"].tolist() == [0, 1]
+    old = extract_benchmark_features(con, "cohort_t", profile="ederri", missing_principal_dx="count_all", **kw)
+    assert "principal_dx_missing" not in old.columns and old.attrs["principal_dx_missing_n"] == 1
+    assert old["n_secondary_dx"].tolist() == paper["n_secondary_dx"].tolist() == [1, 2]
     con.close()
+
+
+def test_table1_and_regression_show_stays_with_no_principal_diagnosis():
+    from omop_etl.manuscript_tables import manuscript_table1
+
+    df = pd.DataFrame({"n_secondary_dx": [3, 5, 2, 4], "principal_dx_missing": [0, 1, 0, 0], "readmitted_30d": [0, 1, 0, 1]})
+    labels = manuscript_table1(df, min_cell=None).iloc[:, 0].astype(str).tolist()
+    assert "No Principal Diagnosis Recorded" in labels
+    assert "No Principal Diagnosis Recorded" not in manuscript_table1(df.drop(columns="principal_dx_missing"),
+                                                                      min_cell=None).iloc[:, 0].astype(str).tolist()

@@ -87,13 +87,13 @@ below; an explicit argument wins over the profile.}
 
 \item{unknown_sex}{\code{"indicator"} or \code{"male"}: a person whose gender concept is not 8507 or 8532 (unknown, other, ambiguous, 0).
 \code{"indicator"} gives \code{female = 0} plus \code{sex_unknown = 1} and no eGFR (it needs a sex); \code{"male"} is the rule before the
-null-code audit (\code{female = 0}, no indicator). Default \code{"indicator"}, \code{"male"} for \code{profile = "ederri"} until the real-data
-count is reviewed. The count is in \code{attr(, "sex_unknown_n")}.}
+null-code audit (\code{female = 0}, no indicator). Default \code{"indicator"} for every profile (2026-12-14); \code{"male"}
+reproduces an earlier run. The count is in \code{attr(, "sex_unknown_n")}.}
 
 \item{missing_principal_dx}{\code{"indicator"} or \code{"count_all"}: with the protocol history columns, a stay with no principal
 diagnosis recorded (PCORnet \code{PDX} \code{NI} / \code{UN} / \code{OT} / blank) has its principal code counted in \code{n_secondary_dx};
-\code{"indicator"} adds \code{principal_dx_missing} (count unchanged). Default \code{"count_all"} (the paper's rule) for
-\code{profile = "ederri"} / \code{"both"}, else \code{"indicator"}. Attribute \code{principal_dx_missing_n} either way.}
+\code{"indicator"} adds \code{principal_dx_missing} (count unchanged). Default \code{"indicator"} for every profile (2026-12-14);
+\code{"count_all"} reproduces an earlier run. Attribute \code{principal_dx_missing_n} either way.}
 
 \item{hematocrit_fallback}{fill a missing hemoglobin with hematocrit / 3. Default: \code{TRUE} for \code{profile = "ederri"}.}
 

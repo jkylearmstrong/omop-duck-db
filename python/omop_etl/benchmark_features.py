@@ -598,15 +598,15 @@ def extract_benchmark_features(
         A person whose ``gender_concept_id`` is neither 8507 (male) nor 8532 (female): unknown, other, ambiguous or concept 0
         (PCORnet ``NI``, ``UN``, ``OT``, ``A``). ``"indicator"`` (OMOP convention: unknown is not imputed) gives ``female = 0``
         plus ``sex_unknown = 1``, and the CKD-EPI eGFR, which needs a sex, is left empty for that person. ``"male"`` is the rule
-        before the null-code audit: ``female = 0`` with no indicator, eGFR computed as male. Default: ``"indicator"``, except
-        ``"male"`` with ``profile="ederri"`` until the real-data count (release check) has been reviewed, so the shallow-models
-        paper does not change. Kept in ``attrs["sex_unknown_n"]`` either way.
+        before the null-code audit: ``female = 0`` with no indicator, eGFR computed as male; pass it to reproduce a run made
+        before 2026-12-14. Default ``"indicator"`` for every profile, ``"ederri"`` included (Kyle, 2026-12-14: the paper
+        switches at its next rerun; about 1 in 6,000 people). Kept in ``attrs["sex_unknown_n"]`` either way.
     missing_principal_dx : {"indicator", "count_all", None}
         With the protocol history columns: an index stay where no diagnosis is marked principal (PCORnet ``PDX`` ``NI`` /
         ``UN`` / ``OT`` / blank) has its principal code counted in ``n_secondary_dx``. ``"indicator"`` adds
         ``principal_dx_missing = 1`` for such a stay (the count is unchanged); ``"count_all"`` is the rule before the null-code
-        audit, with no flag. Default ``"count_all"`` with ``profile="ederri"`` / ``"both"`` (the shallow-models paper), else
-        ``"indicator"``. The number of such stays is kept in ``attrs["principal_dx_missing_n"]`` either way.
+        audit, with no flag (pass it to reproduce a run made before 2026-12-14). Default ``"indicator"`` for every profile,
+        ``"ederri"`` included (Kyle, 2026-12-14; 3.7% of inpatient stays in the release check). The number of such stays is kept in ``attrs["principal_dx_missing_n"]`` either way.
     hematocrit_fallback : bool or None
         Fill a missing hemoglobin with hematocrit / 3. Default: off, on with ``profile="ederri"``.
     elixhauser_lookback_days : int, None or "lookback_days"
@@ -652,11 +652,11 @@ def extract_benchmark_features(
     if hematocrit_fallback is None:
         hematocrit_fallback = profile == "ederri"
     if unknown_sex is None:
-        unknown_sex = "male" if profile == "ederri" else "indicator"
+        unknown_sex = "indicator"   # every profile since Kyle's decision of 2026-12-14 (switch the paper at the next rerun)
     if unknown_sex not in UNKNOWN_SEX_OPTIONS:
         raise ValueError(f"unknown_sex must be one of {UNKNOWN_SEX_OPTIONS}, got {unknown_sex!r}.")
     if missing_principal_dx is None:
-        missing_principal_dx = "count_all" if profile in ("ederri", "both") else "indicator"
+        missing_principal_dx = "indicator"   # every profile, as unknown_sex
     if missing_principal_dx not in MISSING_PRINCIPAL_DX_OPTIONS:
         raise ValueError(f"missing_principal_dx must be one of {MISSING_PRINCIPAL_DX_OPTIONS}, got {missing_principal_dx!r}.")
     if bmi_fill is None:
