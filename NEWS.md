@@ -23,6 +23,11 @@ its warning and live-testing pooling, not the cohort or models.
   languages (R no longer treats every in-memory database as the same one).
 - **Wording (item 57):** the unstamped-database warning says "a package build before 0.51.0" (stamps shipped in 0.51.0),
   not "before 0.50.1".
+- **Manuscript template v0.51.0 (draft wording for Kyle and Dr. Rubin).** Section 2.2 of the shallow-models manuscript describes the
+  two 0.51.0 indicators: how sex is read and that unknown sex (PCORnet `A` / `OT` / `UN` / `NI` / blank) is its own category, compared
+  with female in the odds-ratio table; that eGFR is left missing when sex is unknown; and that a stay with no principal diagnosis
+  counts all its codes as secondary and is flagged "No Principal Diagnosis Recorded". Each sentence prints only when the run's Table 1
+  or odds-ratio table has that row, so C372 and other runs made with the earlier rules render as with v0.37.1. No number changes.
 
 # omopduckdb 0.51.0
 
