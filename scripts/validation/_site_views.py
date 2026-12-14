@@ -156,9 +156,13 @@ def stamp(db: str | Path, *, site: str, label: str, vocab: str | Path | None = N
 POOL_SAME = ("run_label", "package_version", "git_commit", "duckdb_version", "vocabulary_version", "params_sha256")
 
 
+#: Versions that must be recorded somewhere: when every site left one empty, pooling stops (unless --allow-mixed).
+UNRECORDED_STOPS = ("package_version", "git_commit", "duckdb_version", "vocabulary_version")
+
+
 def check_poolable(results: Sequence[dict], kind: str, *, allow_mixed: bool = False) -> list[str]:
     """Refuse to pool per-site results that are not of one kind and version, not from distinct sites and databases, or not
-    made the same way (:data:`POOL_SAME`). With ``allow_mixed`` the problems are returned (to print above the pooled table)
+    made the same way (:data:`POOL_SAME`), or when a version of :data:`UNRECORDED_STOPS` was recorded by no site. With ``allow_mixed`` the problems are returned (to print above the pooled table)
     instead of stopping. The messages name site labels and versions only, never a count."""
     problems: list[str] = []
     kinds = {(r.get("kind"), r.get("version")) for r in results}
@@ -181,6 +185,13 @@ def check_poolable(results: Sequence[dict], kind: str, *, allow_mixed: bool = Fa
         vals = sorted({str(p.get(key)) for p in prov if p})
         if len(vals) > 1:
             problems.append(f"{key} differs across sites: {', '.join(vals)}")
+    # a version no site recorded shows nothing about whether the sites agree, so it stops pooling too (review item 54; the
+    # package's check_pooling_compatibility() settled the same, 2026-12-12)
+    stamped = [p for p in prov if p]
+    if len(stamped) > 1:
+        for key in UNRECORDED_STOPS:
+            if all(p.get(key) in (None, "", "Unknown", "unknown") for p in stamped):
+                problems.append(f"{key} was not recorded by any site: nothing shows the sites agree")
     if problems and not allow_mixed:
         raise SystemExit("cannot pool these results:\n  " + "\n  ".join(problems) +
                          "\nRe-run the sites the same way, or pass --allow-mixed to pool anyway (the problems are then printed).")

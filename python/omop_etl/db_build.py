@@ -3,7 +3,7 @@
 Some package changes live in stored tables, so a database built by an earlier release keeps the old rule until something
 rewrites it (review item 47). Every package build now writes a row to ``omop_duck_db_build``: who built it (builder,
 language, package version, git commit, time) and the version of each *stored rule* it applied. :func:`check_database_build`
-compares that with the running package, :func:`warn_if_stale` warns once per connection (``define_study_cohort`` calls it),
+compares that with the running package, :func:`warn_if_stale` warns once per database file (``define_study_cohort`` calls it),
 and :func:`migrate_database` rewrites the stale stored rules of a package-built database in place, dry run first.
 
 Stored rules (:data:`STORED_RULES`, the release that last changed each):
@@ -27,7 +27,9 @@ build made before stamps existed.
 from __future__ import annotations
 
 import json
+import os
 import warnings
+import weakref
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -83,6 +85,25 @@ def _package_version() -> str | None:
     return pv()
 
 
+def _build_commit() -> str | None:
+    """The commit the running package comes from, or None: its own git checkout's HEAD, else the commit a pip install from
+    git recorded (PEP 610 ``direct_url.json``). Never a guess: another repository's commit would be a wrong stamp. R stamps
+    by the same rule (``RemoteSha``, else the checkout it is loaded from)."""
+    from omop_etl.integrity import _source_commit
+
+    sha = _source_commit()
+    if sha:
+        return sha
+    try:
+        from importlib.metadata import distribution
+
+        raw = distribution("omop-duck-db").read_text("direct_url.json")
+        sha = ((json.loads(raw) if raw else {}).get("vcs_info") or {}).get("commit_id")
+    except Exception:  # noqa: BLE001 - not installed as a distribution, or no record
+        return None
+    return sha if isinstance(sha, str) and len(sha) == 40 and all(ch in "0123456789abcdef" for ch in sha) else None
+
+
 def _has_table(con, name: str) -> bool:
     try:
         return bool(fetchone(con.execute(
@@ -105,11 +126,9 @@ def record_build(con, event: str = "build", *, rules: dict[str, str] | None = No
     ``rules`` defaults to :data:`STORED_RULES` (what this package writes). Holds no path, count or site name."""
     if event not in ("build", "append", "migrate"):
         raise ValueError('event must be "build", "append" or "migrate".')
-    from omop_etl.run_manifest import _git_commit
-
     _ensure_table(con)
     row = {"event": event, "builder": builder, "language": language, "package_version": _package_version(),
-           "git_commit": _git_commit(Path(__file__).resolve().parents[2]),
+           "git_commit": _build_commit(),
            "made_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
            "rules": json.dumps(dict(STORED_RULES if rules is None else rules), sort_keys=True),
            "detail": json.dumps(detail or {}, sort_keys=True, default=str)}
@@ -171,18 +190,53 @@ def check_database_build(con) -> dict[str, Any]:
             "events": len(hist), "running": running}
 
 
-_WARNED: set[int] = set()
+_WARNED: set[str] = set()  # database files already named
+_WARNED_CONNECTIONS: "weakref.WeakSet[Any]" = weakref.WeakSet()  # in-memory databases already named (by connection)
+
+
+def _warn_key(con) -> str | None:
+    """What "once" is counted by: the file of the database behind ``con`` (resolved, so two connections to one file share
+    it), or None for an in-memory database or a connection this cannot read (then the connection itself counts)."""
+    try:
+        path = fetchone(con.execute(
+            "SELECT path FROM duckdb_databases() WHERE database_name = current_database()"))[0]
+    except Exception:  # noqa: BLE001 - not a DuckDB connection
+        path = None
+    if path and str(path) != ":memory:":
+        return "file:" + os.path.normcase(os.path.realpath(str(path)))
+    return None
+
+
+def _already_warned(con, key: str | None) -> bool:
+    if key is not None:
+        return key in _WARNED
+    try:
+        return con in _WARNED_CONNECTIONS
+    except TypeError:  # not weak-referenceable
+        return False
+
+
+def _mark_warned(con, key: str | None) -> None:
+    if key is not None:
+        _WARNED.add(key)
+        return
+    try:
+        _WARNED_CONNECTIONS.add(con)
+    except TypeError:
+        pass
 
 
 def warn_if_stale(con) -> dict[str, Any] | None:
-    """Warn (:class:`DatabaseBuildWarning`) once per connection when the database is stale or its build is unknown.
-    Returns the :func:`check_database_build` result, or None when it could not be read. Never raises."""
+    """Warn (:class:`DatabaseBuildWarning`) once per database file when the database is stale or its build is unknown
+    (once per connection for an in-memory database). Returns the :func:`check_database_build` result, or None when it could
+    not be read. Never raises."""
     try:
         res = check_database_build(con)
     except Exception as exc:  # noqa: BLE001 - a connection this check cannot read must not stop a study
         log.debug("database build check skipped: %s: %s", type(exc).__name__, exc)
         return None
-    if id(con) in _WARNED:
+    key = _warn_key(con)
+    if _already_warned(con, key):
         return res
     msg = None
     if res["status"] == "stale":
@@ -190,14 +244,14 @@ def warn_if_stale(con) -> dict[str, Any] | None:
                + "; ".join(RULE_TEXT[r] for r in res["stale_rules"])
                + f". migrate_database(con, dry_run=True) shows what it would change; or rebuild. See {GUIDE}.")
     elif res["status"] == "unstamped":
-        msg = ("this database has no omop-duck-db build stamp (another builder, or a package build before 0.50.1), so the "
+        msg = ("this database has no omop-duck-db build stamp (another builder, or a package build before 0.51.0), so the "
                "package cannot tell which stored rules it holds (observation periods, drug eras, dispensing end dates, lab "
                f"unit concepts, orphan rows). See {GUIDE}.")
     elif res["status"] == "newer":
         msg = (f"this database was built by a newer omop-duck-db than the one running ({res['running']}); "
                "its stored rules may be ones this version does not know.")
     if msg:
-        _WARNED.add(id(con))
+        _mark_warned(con, key)
         warnings.warn(msg, DatabaseBuildWarning, stacklevel=3)
     return res
 
