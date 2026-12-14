@@ -9,8 +9,10 @@ and :func:`migrate_database` rewrites the stale stored rules of a package-built 
 Stored rules (:data:`STORED_RULES`, the release that last changed each):
 
 * ``orphan_rows_dropped`` (0.50.0): rows of patients missing from DEMOGRAPHIC are dropped.
-* ``dispensing_end_date`` (0.50.0): a PCORnet dispensing ends on ``start + days_supply - 1``, end datetime empty.
-* ``lab_unit_and_result_concepts`` (0.50.0): lab units get UCUM concepts, qualitative results SNOMED Meas Value concepts.
+* ``dispensing_end_date`` (0.51.0): a PCORnet dispensing ends on ``start + days_supply - 1``, end datetime empty; a days
+  supply of 0 or less, or above 365, is missing and the exposure ends on the dispensing day (0.51.0; 0.50.0 used any supply).
+* ``lab_unit_and_result_concepts`` (0.51.0): lab units get UCUM concepts, qualitative results SNOMED Meas Value concepts; a
+  blank or null-code ``RESULT_QUAL`` takes the concept from ``RAW_RESULT`` (0.51.0).
 * ``observation_period_domains`` (0.50.0): observation periods also use observations, devices and death.
 * ``drug_era_by_ingredient`` (0.50.0): drug eras per RxNorm ingredient, inclusive dates, ``gap_days``.
 
@@ -41,8 +43,8 @@ BUILDER = "omop-duck-db"
 #: Stored rule -> the package release that last changed what the stored tables hold under it.
 STORED_RULES: dict[str, str] = {
     "orphan_rows_dropped": "0.50.0",
-    "dispensing_end_date": "0.50.0",
-    "lab_unit_and_result_concepts": "0.50.0",
+    "dispensing_end_date": "0.51.0",
+    "lab_unit_and_result_concepts": "0.51.0",
     "observation_period_domains": "0.50.0",
     "drug_era_by_ingredient": "0.50.0",
 }

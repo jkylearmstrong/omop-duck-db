@@ -82,7 +82,7 @@ Working notes on where the package came from, the decisions behind it, packaging
 - **1.0.0 API surface:** Core ETL, schema, vocabulary, cohort, comorbidity, DQD, and clinical scoring functions (R `NAMESPACE` exports and top-level `omop_etl` imports) are the stable public API. Deep models, the champion-challenger track and the study pipeline are experimental and may change in any release: the names in `tests/api/experimental.txt` (from `deep_dataset`, `deep_models`, `study_run`, `study_report`, `study_relabel` and the `manuscript` modules, and their R versions), the modules `omop_etl.blend_bundle`, `omop_etl.champion`, `omop_etl.challenger`, `omop_etl.registry`, `omop_etl.encounter_fields` and `omop_etl.omcp_server` (the OMCP query server, `serve_omcp()`), and `scripts/*`. The API snapshots list them too, so a removed name is still noticed.
 - **Consortium Zero-Copy Federation:** Base table views (`CREATE OR REPLACE VIEW {tbl} AS SELECT * FROM v_{tbl}`) alongside prefixed `v_{tbl}` views allow standard ETL routines, scoring calculators, and measurement extractors to run transparently against attached multi-site consortia without bespoke SQL rewriting.
 
-### Capability list (written at v0.6.1, updated through v0.50.0)
+### Capability list (written at v0.6.1, updated through v0.51.0)
 
 Verified directly against source and comprehensive test suites:
 
