@@ -239,10 +239,20 @@ def load_vocabulary(vocab_dir, db_path="omop_cdm.duckdb", sanitize_cpt4=True, sa
                     COALESCE(TRY_STRPTIME(valid_start_date, '%Y%m%d')::DATE, TRY_CAST(valid_start_date AS DATE)),
                     COALESCE(TRY_STRPTIME(valid_end_date, '%Y%m%d')::DATE, TRY_CAST(valid_end_date AS DATE)),
                     invalid_reason
-                FROM _temp_cpt4_raw;
+                FROM _temp_cpt4_raw
+                -- one row per concept_id (review item 53): a file with a row twice would otherwise load the concept twice and
+                -- double every join on it. Kept: a named row, then the latest validity, then the name, so the choice is stable.
+                QUALIFY TRY_CAST(concept_id AS INTEGER) IS NULL OR row_number() OVER (
+                    PARTITION BY TRY_CAST(concept_id AS INTEGER)
+                    ORDER BY (NULLIF(trim(concept_name), '') IS NULL), valid_end_date DESC NULLS LAST,
+                             valid_start_date DESC NULLS LAST, concept_name, concept_code) = 1;
             """)
+            dup = int(con.execute("SELECT count(concept_id) - count(DISTINCT TRY_CAST(concept_id AS INTEGER)) FROM _temp_cpt4_raw "
+                                  "WHERE TRY_CAST(concept_id AS INTEGER) IS NOT NULL").fetchall()[0][0] or 0)
             con.execute("DROP VIEW IF EXISTS _temp_cpt4_raw;")
             con.execute("COMMIT")
+            if dup:
+                log.warning(f"  CONCEPT_CPT4.csv repeats {dup} concept_id row(s); one row per concept_id was kept")
             log.info("  -> CPT4 concepts sanitized and merged")
         except Exception as e:
             con.execute("ROLLBACK")

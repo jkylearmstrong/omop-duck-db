@@ -179,10 +179,19 @@ load_vocabulary <- function(vocab_dir, db_path = "omop_cdm.duckdb", sanitize_cpt
             COALESCE(TRY_STRPTIME(valid_start_date, '%Y%m%d')::DATE, TRY_CAST(valid_start_date AS DATE)),
             COALESCE(TRY_STRPTIME(valid_end_date, '%Y%m%d')::DATE, TRY_CAST(valid_end_date AS DATE)),
             invalid_reason
-        FROM _temp_cpt4_raw;
+        FROM _temp_cpt4_raw
+        -- one row per concept_id (review item 53): a file with a row twice would otherwise load the concept twice and
+        -- double every join on it. Kept: a named row, then the latest validity, then the name, so the choice is stable.
+        QUALIFY TRY_CAST(concept_id AS INTEGER) IS NULL OR row_number() OVER (
+            PARTITION BY TRY_CAST(concept_id AS INTEGER)
+            ORDER BY (NULLIF(trim(concept_name), '') IS NULL), valid_end_date DESC NULLS LAST,
+                     valid_start_date DESC NULLS LAST, concept_name, concept_code) = 1;
       ")
+      dup <- DBI::dbGetQuery(con, "SELECT count(concept_id) - count(DISTINCT TRY_CAST(concept_id AS INTEGER)) AS n FROM _temp_cpt4_raw
+                                   WHERE TRY_CAST(concept_id AS INTEGER) IS NOT NULL")$n[[1]]
       DBI::dbExecute(con, "DROP VIEW IF EXISTS _temp_cpt4_raw;")
       DBI::dbExecute(con, "COMMIT")
+      if (isTRUE(dup > 0)) cat("  CONCEPT_CPT4.csv repeats", dup, "concept_id row(s); one row per concept_id was kept\n")
       cat("  -> CPT4 concepts sanitized and merged\n")
     }, error = function(e) {
       try(DBI::dbExecute(con, "ROLLBACK"), silent = TRUE)

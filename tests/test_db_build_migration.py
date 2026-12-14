@@ -115,17 +115,17 @@ def test_the_049_fixture_really_holds_the_old_rules(builds):
         assert _table(old, t) != _table(fresh, t), t
 
 
-def test_unstamped_and_stale_databases_warn_once_per_connection(builds, tmp_path):
+def test_unstamped_and_stale_databases_warn_once_per_database(builds, tmp_path):
     _, old = builds
     c = duckdb.connect(str(old), read_only=True)
-    _WARNED.discard(id(c))
+    _WARNED.clear()
     with pytest.warns(DatabaseBuildNote, match="no omop-duck-db build stamp"):  # informational (C510 review)
         assert warn_if_stale(c)["status"] == "unstamped"
     import warnings
 
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        warn_if_stale(c)  # once per connection
+        warn_if_stale(c)  # once per database
     c.close()
     stale = tmp_path / "stale.duckdb"
     shutil.copy(old, stale)
@@ -133,7 +133,7 @@ def test_unstamped_and_stale_databases_warn_once_per_connection(builds, tmp_path
         from omop_etl.db_build import record_build
 
         record_build(c, "build", rules={**STORED_RULES, "drug_era_by_ingredient": "0.49.0"})
-        _WARNED.discard(id(c))
+        _WARNED.clear()
         with pytest.warns(DatabaseBuildWarning, match="drug eras per RxNorm ingredient") as rec:
             assert warn_if_stale(c)["stale_rules"] == ["drug_era_by_ingredient"]
         assert not any(issubclass(w.category, DatabaseBuildNote) for w in rec)  # stale is a real warning, not a note
@@ -144,7 +144,7 @@ def test_define_study_cohort_names_an_unknown_build(builds):
 
     _, old = builds
     with duckdb.connect(str(old), read_only=True) as c:
-        _WARNED.discard(id(c))
+        _WARNED.clear()
         with pytest.warns(DatabaseBuildWarning):
             define_study_cohort(c, materialise=False, target_outcome="none", min_los_days=0, washin_days=None,
                                 followup_days=None, require_verified_followup=False)

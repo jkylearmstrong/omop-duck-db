@@ -48,7 +48,9 @@ package version, time, and the version of each stored rule it applied; no path, 
 \details{
 \code{check_database_build()} compares that stamp with the running package: \code{status} is \code{"current"}, \code{"stale"} (see
 \code{stale_rules}), \code{"unstamped"} (another builder, or a package build made before stamps) or \code{"newer"}.
-\code{\link[=define_study_cohort]{define_study_cohort()}} warns once per database when the status is not \code{"current"}.
+\code{\link[=define_study_cohort]{define_study_cohort()}} warns once per database file (once per connection for an in-memory database) when the status
+is not \code{"current"}. The stamp's \code{git_commit} is the commit the package was installed from (\code{RemoteSha}) or the git
+checkout it is loaded from, and \code{NA} otherwise.
 
 \code{migrate_database()} rewrites the stale stored rules of a package-built database in place: rows of patients
 missing from DEMOGRAPHIC, dispensing end dates, lab unit and qualitative-result concepts, observation periods

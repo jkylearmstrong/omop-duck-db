@@ -18,6 +18,30 @@
   counts all its codes as secondary and is flagged "No Principal Diagnosis Recorded". Each sentence prints only when the run's Table 1
   or odds-ratio table has that row, so C372 and other runs made with the earlier rules render as with v0.37.1. No number changes.
 
+Reviewer running-list items 53-57 (2026-12-14). No reported number changes: these touch vocabulary loading, the build stamp,
+its warning and live-testing pooling, not the cohort or models.
+
+- **Vocabulary: a `CONCEPT_CPT4.csv` row given twice loads once (item 53, R and Python).** Without keys (the default) a
+  repeated row loaded the concept twice, which doubled every join on it; with keys the whole file failed. One row per
+  `concept_id` is now kept (a named row before an unnamed one, then the latest validity), and the loader says how many
+  repeats it dropped.
+- **Live-testing pooling stops when no site recorded a version (item 54).** `scripts/validation` pooling
+  (`check_poolable()`, used by the LT-01 / LT-04(b) / LT-06 `pool` steps) refused versions that differ, but passed when every
+  site left `package_version`, `git_commit`, `duckdb_version` or `vocabulary_version` empty (or `Unknown`), since nothing then
+  differed. It now stops, as the package's `check_pooling_compatibility()` already did (decision 2026-12-12);
+  `--allow-mixed` still pools and prints the problem.
+- **Build stamp: the R ETL records the commit (item 55).** The 0.51.0 notes said every build stamps its git commit, but the
+  R ETL always wrote `NA`. R now writes the `RemoteSha` an install from GitHub records, or the checkout's `HEAD` when the
+  package is loaded from its own checkout, else `NA`. Python writes its own checkout's `HEAD`, else the commit a pip install
+  from git recorded (`direct_url.json`), else nothing. Neither reads the working directory's repository any more (Python's
+  stamp could record the commit of a repository the package merely sat inside).
+- **The stale-build warning is once per database file (item 56, Python).** Python keyed "once" by `id(con)`: a second
+  connection to the same file warned again, and a new connection that reused a closed one's id did not warn. It is now
+  keyed by the database file (resolved path), as R was; an in-memory database is named once per connection in both
+  languages (R no longer treats every in-memory database as the same one).
+- **Wording (item 57):** the unstamped-database warning says "a package build before 0.51.0" (stamps shipped in 0.51.0),
+  not "before 0.50.1".
+
 # omopduckdb 0.51.0
 
 Released 2026-12-14. Collects the PCORnet null-code audit after C500 (PRs 197, 198, 200, 201), the build stamp and `migrate_database()` for existing databases (review item 47), reviewer items 39-52 (PR 196, including the CPT4 separate-file load fix), OMCP access rules and the live-testing provenance scripts. **The shallow-models paper changes at its next rerun** (Kyle, 2026-12-14): `profile = "ederri"` / `"both"` now default to `unknown_sex = "indicator"` and `missing_principal_dx = "indicator"`, which add the `sex_unknown` and `principal_dx_missing` features and a "Sex: Unknown" and a "No Principal Diagnosis Recorded" row in Table 1 and the odds-ratio table. `unknown_sex = "male"` and `missing_principal_dx = "count_all"` reproduce C372 / C500. HbA1c with an `NI` / `UN` unit counts again, which restores the 0.37.2 cohort on data with these codes. The stored-rule versions of `lab_unit_and_result_concepts` (lab result words in `RAW_RESULT`) and `dispensing_end_date` (implausible days supply read as missing) are raised to 0.51.0, so `check_database_build()` flags a package build stamped before them and `migrate_database()` reapplies those two steps. PCORnet `CH` procedure concepts and the trimmed `SEX` / `HISPANIC` / `ENC_TYPE` / `RACE` codes have no migration step: rebuild a package-built database to get them. Site databases built outside the package do not change. The effect on the paper is measured by the C510 rerun against C372 before any manuscript number is replaced; C372 stays the paper of record until Kyle decides.
