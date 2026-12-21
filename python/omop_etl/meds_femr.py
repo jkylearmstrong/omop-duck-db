@@ -19,6 +19,8 @@ from typing import Any, Sequence
 import duckdb
 import pandas as pd
 
+from omop_etl._duckdb_compat import fetchone
+
 
 DEFAULT_MEDS_TABLES: tuple[str, ...] = (
     "visit_occurrence",
@@ -143,7 +145,8 @@ def _build_meds_query(
     subject_ids: Sequence[int] | None,
     visit_ids: Sequence[int] | None,
     end_time: str | pd.Timestamp | None,
-) -> tuple[str | None, list[Any], list[str], set[str]]:
+    registered: list[str],
+) -> tuple[str | None, list[Any], set[str]]:
     existing = {
         r[0].lower()
         for r in con.execute(
@@ -157,17 +160,16 @@ def _build_meds_query(
     if missing_tables:
         raise ValueError(f"Requested OMOP table(s) not found in database: {', '.join(missing_tables)}")
 
-    registered: list[str] = []
     if subject_ids is not None:
         uniq_s = pd.Series(list(subject_ids), dtype="int64").drop_duplicates()
         if uniq_s.empty:
-            return None, [], registered, existing
+            return None, [], existing
         con.register("_meds_subj_filter", pd.DataFrame({"subject_id": uniq_s}))
         registered.append("_meds_subj_filter")
     if visit_ids is not None:
         uniq_v = pd.Series(list(visit_ids), dtype="int64").drop_duplicates()
         if uniq_v.empty:
-            return None, [], registered, existing
+            return None, [], existing
         con.register("_meds_visit_filter", pd.DataFrame({"visit_id": uniq_v}))
         registered.append("_meds_visit_filter")
 
@@ -186,7 +188,7 @@ def _build_meds_query(
             parts.append(sql)
 
     if not parts:
-        return None, [], registered, existing
+        return None, [], existing
 
     where_sql = ""
     if end_time is not None:
@@ -196,7 +198,7 @@ def _build_meds_query(
     union_sql = " UNION ALL ".join(parts)
     base_sql = f"SELECT * FROM ({union_sql}) AS m{where_sql}"
     query = f"{base_sql} ORDER BY subject_id, time, code"
-    return query, [base_sql], registered, existing
+    return query, [base_sql], existing
 
 
 def extract_meds_events(
@@ -215,8 +217,13 @@ def extract_meds_events(
     con, should_close = _open_con(con_or_path)
     registered: list[str] = []
     try:
-        query, _, registered, _ = _build_meds_query(
-            con, tables=tables, subject_ids=subject_ids, visit_ids=visit_ids, end_time=end_time
+        query, _, _ = _build_meds_query(
+            con,
+            tables=tables,
+            subject_ids=subject_ids,
+            visit_ids=visit_ids,
+            end_time=end_time,
+            registered=registered,
         )
         if query is None:
             return pd.DataFrame(
@@ -225,10 +232,7 @@ def extract_meds_events(
         return con.execute(query).df()
     finally:
         for reg_name in registered:
-            try:
-                con.unregister(reg_name)
-            except Exception:
-                pass
+            con.unregister(reg_name)
         if should_close:
             con.close()
 
@@ -258,15 +262,22 @@ def export_omop_to_meds(
     con, should_close = _open_con(con_or_path)
     registered: list[str] = []
     try:
-        query, base_holder, registered, _ = _build_meds_query(
-            con, tables=tables, subject_ids=subject_ids, visit_ids=visit_ids, end_time=end_time
+        query, base_holder, _ = _build_meds_query(
+            con,
+            tables=tables,
+            subject_ids=subject_ids,
+            visit_ids=visit_ids,
+            end_time=end_time,
+            registered=registered,
         )
         if query is None:
             raise empty_err
         base_sql = base_holder[0]
-        stats_row = con.execute(
-            f"SELECT count(*), count(DISTINCT subject_id), list(DISTINCT table_source) FROM ({base_sql}) AS s"
-        ).fetchone()
+        stats_row = fetchone(
+            con.execute(
+                f"SELECT count(*), count(DISTINCT subject_id), list(DISTINCT table_source) FROM ({base_sql}) AS s"
+            )
+        )
         n_events = int(stats_row[0] or 0)
         if n_events == 0:
             raise empty_err
@@ -281,10 +292,7 @@ def export_omop_to_meds(
         con.execute(f"COPY ({query}) TO '{sql_dest}' (FORMAT PARQUET)")
     finally:
         for reg_name in registered:
-            try:
-                con.unregister(reg_name)
-            except Exception:
-                pass
+            con.unregister(reg_name)
         if should_close:
             con.close()
 
