@@ -87,6 +87,18 @@ def _run_model(
         )
         return y_te, fn(x_tr, y_tr.astype(np.float32), x_te)
 
+    if model_name == "tabm":
+        fn = make_mlp_fit_predict(
+            arch="tabm", k=8, hidden=(128, 64), epochs=25, patience=4, random_state=random_state
+        )
+        return y_te, fn(x_tr, y_tr.astype(np.float32), x_te)
+
+    if model_name == "xgboost":
+        from omop_etl.gbm_models import make_gbm_fit_predict
+
+        fn = make_gbm_fit_predict("xgboost", random_state=random_state)
+        return y_te, fn(x_tr, y_tr, x_te)
+
     if model_name == "realmlp":
         return y_te, fit_predict_realmlp(
             x_tr, y_tr, x_te, width=64, n_blocks=1, epochs=25, random_state=random_state
