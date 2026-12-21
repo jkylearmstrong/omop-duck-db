@@ -242,8 +242,10 @@ def test_hand_built_csv_loads_and_gives_the_same_headline(tmp_path):
     assert "encounter fields" in led.loc[2, "inputs"] and "intra-stay tokens" in led.loc[2, "inputs"]
     out = M.render_model_comparison_report(led, tmp_path / "rep", label="H1", figures=False)
     d1 = pd.read_csv(out["tables"] / "D1a_leaderboard_all_H1.csv", dtype=str)
-    got = dict(zip(d1["Model"], d1["AUROC (95% CI)"].astype(str)))
+    assert "Run ID" in d1.columns and list(d1.columns[:2]) == ["Model", "Run ID"]
+    got = dict(zip(d1["Run ID"], d1["AUROC (95% CI)"].astype(str)))
     assert got == {"X1/mlp": "0.610", "X1/blend_mlp": "0.650", "X2/seq [t64]": "0.660"}
+    assert all("/" not in m for m in d1["Model"])
     facts = json.loads(out["facts"].read_text())
     assert facts["n_passed"] == 2 and facts["best_passing"]["model_id"] == "X2/seq [t64]" and "family" in facts["inferred_columns"]
 
@@ -256,38 +258,59 @@ def test_synthetic_ledger_renders_every_table_and_figure(records, registry_dir, 
     tables = {p.name for p in out["tables"].iterdir()}
     for key in ("D1_leaderboard", "D1a_leaderboard_all", "D2_gate_criteria", "D3_gate_detail", "D4_architecture_vs_inputs", "D5_registry",
                 "D6_subgroups", "D7_transport", "D8_capacity", "D9_drift", "D10_running", "D11_net_benefit", "D12_top_features",
-                "D13_group_importance", "A1_tuning",
-                "A2_known_issues", "ledger"):
+                "D13_group_importance", "A0a_feature_guide", "A0b_model_guide", "A1_tuning",
+                "A2_operational_notes", "ledger"):
         assert f"{key}_T01.csv" in tables, key
     figs = {p.name for p in out["figures"].iterdir()}
     assert {f"F{i}_{n}_T01.png" for i, n in ((1, "forest"), (2, "calibration"), (3, "capacity"), (4, "auroc_oe"), (5, "monthly"),
                                                (6, "subgroups"), (7, "decision_curve"), (8, "top_features"), (9, "group_importance"))} <= figs
+    facts = json.loads(out["facts"].read_text())
+    nmap = facts["display_names"]
     d12 = pd.read_csv(out["tables"] / "D12_top_features_T01.csv")
-    assert d12.groupby("Model").size().max() == 20 and {"comparator", "R2/blend_seq"} <= set(d12["Model"])
+    assert d12.groupby("Model").size().max() == 20 and {"Comparator (Champion v1)", nmap["R2/blend_seq"]} <= set(d12["Model"])
     assert set(d12["Higher value"].dropna()) <= {"raises risk", "lowers risk"} and "n_nonmissing" not in d12.columns
     d13 = pd.read_csv(out["tables"] / "D13_group_importance_T01.csv")
     assert {"permutation", "masking"} <= set(d13["Method"])
     every = [p for p in (tmp_path / "rep").rglob("*") if p.is_file()]
     assert all("_T01." in p.name for p in every)  # every file carries the run label
     md, html_ = out["md"].read_text(), out["html"].read_text()
-    assert md.count("NOT PART OF THE MANUSCRIPT") >= 2 and "NOT PART OF THE MANUSCRIPT" in html_ and "data:image/png;base64," in html_
+    # Single subtle scope note at top (no duplicate bottom banner, no loud red #ec4647 banner box)
+    assert md.count(M.BANNER) == 1 and html_.count(M.BANNER) == 1
+    assert "scope-note" in html_ and "#ec4647" not in html_ and "data:image/png;base64," in html_
+    assert "## Executive Narrative" in md and "<h2>Executive Narrative</h2>" in html_
+    assert "## Model & Feature Guide (A0)" in md and "Model &amp; Feature Guide (A0)" in html_
     assert "Site " not in md and "Site " not in html_
-    facts = json.loads(out["facts"].read_text())
     for k in ("primary_comparisons", "generated", "package_version", "cutoff", "n_train", "n_heldout", "heldout_event_rate", "champion_id",
-              "champion_auroc", "n_models", "n_passed", "best_passing", "best_alone_by_family", "registered", "ceiling_range"):
+              "champion_auroc", "n_models", "n_passed", "best_passing", "best_alone_by_family", "progression", "display_names",
+              "registered", "ceiling_range"):
         assert k in facts, k
     assert facts["primary_comparisons"] == ["R2/blend_seq"] and facts["n_exploratory"] == 5 and facts["cutoff"] == CUTOFF
     d4 = pd.read_csv(out["tables"] / "D4_architecture_vs_inputs_T01.csv")
     assert d4.loc[0, "Keep / drop (interval above 0)"] == "keep" and d4.loc[1, "Keep / drop (interval above 0)"] == "not judged"
+    assert d4.loc[0, "Without (a)"] == nmap["R1/mlp"] and d4.loc[0, "With (b)"] == nmap["R1/seq"]
     d5 = pd.read_csv(out["tables"] / "D5_registry_T01.csv")
-    assert set(d5["ledger model"]) == {"R2/study_xgb", "R2/blend_seq"} and "intra-stay tokens" in d5.set_index("registry_id").loc["blend-v2", "inputs_at_scoring"]
+    assert set(d5["Run ID"]) == {"R2/study_xgb", "R2/blend_seq"} and set(d5["Model"]) == {nmap["R2/study_xgb"], nmap["R2/blend_seq"]}
+    assert "intra-stay tokens" in d5.set_index("registry_id").loc["blend-v2", "inputs_at_scoring"]
     d1 = pd.read_csv(out["tables"] / "D1_leaderboard_T01.csv")
-    assert "AUROC vs R2/blend_seq (point)" in d1.columns  # C1: the newest registered challenger in a second column
-    assert d1.set_index("Model").loc["R2/blend_seq", "Comparison"] == "primary"
+    assert "Run ID" not in d1.columns  # D1 shows clean human-readable names; Run ID lives in D1a
+    assert f"AUROC vs {nmap['R2/blend_seq']} (point)" in d1.columns  # C1: the newest registered challenger in a second column
+    assert d1.set_index("Model").loc[nmap["R2/blend_seq"], "Comparison"] == "primary"
+    d1a = pd.read_csv(out["tables"] / "D1a_leaderboard_all_T01.csv")
+    assert list(d1a.columns[:2]) == ["Model", "Run ID"] and set(d1a["Run ID"]) == set(led["model_id"])
+    a2 = pd.read_csv(out["tables"] / "A2_operational_notes_T01.csv")
+    assert list(a2.columns) == ["Model / Scope", "Operational note"] and "fixed" not in a2.columns
     d7 = pd.read_csv(out["tables"] / "D7_transport_T01.csv")
     assert not d7.astype(str).apply(lambda c: c.str.contains(r"\bSite [A-E]\b")).any().any()
     man = json.loads(out["manifest"].read_text())
     assert man["privacy_findings"] == 0 and man["privacy"]["checked_site_names"] and len(man["input_records_sha256"]) == 6
+
+
+def test_human_readable_model_name_mapping():
+    assert "TabM" in M.format_model_name("c490_deep_ef464_tabm/tabm", {"n_features": 464, "seeds": "42 43 44 45 46"})
+    assert "464f" in M.format_model_name("c490_deep_ef464_tabm/tabm", {"n_features": 464, "seeds": "42 43 44 45 46"})
+    assert "Champion v3 Blend" in M.format_model_name("D07_v3/v3_bundle", {"n_features": 463, "seeds": "42,43,44,45,46"})
+    assert "135f" in M.format_model_name("E01/e01_enc_135", {"inputs": "manuscript features; encounter fields"})
+    assert "no-DRG" in M.format_model_name("ablation_nodrg/tabm", {"n_features": 438, "seeds": "42 43 44 45 46"})
 
 
 def test_small_counts_are_suppressed(records, tmp_path):
@@ -296,8 +319,9 @@ def test_small_counts_are_suppressed(records, tmp_path):
     for row in rec["curves"]["capacity_counts"]:
         row["caught_champion"] = row["caught_model"] - 3  # 3 extra readmissions caught: under min_cell
     out = M.render_model_comparison_report(led, tmp_path / "rep", label="S", figures=False, config={"primary_comparisons": ["R1/mlp"]})
+    nmap = json.loads(out["facts"].read_text())["display_names"]
     d8 = pd.read_csv(out["tables"] / "D8_capacity_S.csv")
-    assert set(d8.loc[d8["Model"] == "R1/mlp", "Extra readmissions caught vs comparator (rounded to 5)"].astype(str)) == {"<11"}
+    assert set(d8.loc[d8["Model"] == nmap["R1/mlp"], "Extra readmissions caught vs comparator (rounded to 5)"].astype(str)) == {"<11"}
 
 
 def test_a_planted_site_name_or_letter_fails_and_writes_nothing(records, tmp_path):
@@ -312,10 +336,11 @@ def test_a_planted_site_name_or_letter_fails_and_writes_nothing(records, tmp_pat
         M.render_model_comparison_report(led2, tmp_path / "b", label="P", figures=False,
                                          config={"findings": ["Site C had no labs."]})
     assert not (tmp_path / "b").exists()
-    # in a table cell the letter is taken out instead (decision C3)
+    # in a table cell the letter is taken out instead (decision C3), and True/False column is dropped
     out = M.render_model_comparison_report(led2, tmp_path / "c", label="P", figures=False,
-                                           config={"known_issues": [{"model": "R1/x", "what": "Site C had no labs", "fixed": "no"}]})
-    assert "a site had no labs" in (out["tables"] / "A2_known_issues_P.csv").read_text()
+                                           config={"known_issues": [{"model": "R1/x", "what": "Site C had no labs", "fixed": False}]})
+    a2_txt = (out["tables"] / "A2_operational_notes_P.csv").read_text()
+    assert "a site had no labs" in a2_txt and "False" not in a2_txt
 
 
 def test_row_level_ledger_and_unbacked_findings_are_refused(records, tmp_path):
@@ -401,8 +426,9 @@ def test_run_challenger_writes_schema2_records_that_render(tmp_path):
     assert render_deep_report.main(["--reports", f"C1={out}", "--out", str(rep), "--label", "E2E", "--site-names", str(names),
                                     "--config", str(tmp_path / "cfg.json")]) == 0
     assert (rep / "DeepReport_E2E.html").is_file() and "Site " not in (rep / "DeepReport_E2E.md").read_text()
+    e2e_nmap = json.loads((rep / "deep_report_facts_E2E.json").read_text())["display_names"]
     d12 = pd.read_csv(rep / "tables" / "D12_top_features_E2E.csv")
-    assert {"C1/xgboost", "comparator", "C1/study_xgb (backfilled)"} <= set(d12["Model"])
+    assert {e2e_nmap["C1/xgboost"], "Comparator (Champion v1)", e2e_nmap["C1/study_xgb (backfilled)"]} <= set(d12["Model"])
     d10 = pd.read_csv(rep / "tables" / "D10_running_E2E.csv", dtype=str)
     assert (d10["Scoring time per 1,000 stays (ms)"] != "not recorded").all()
     assert (rep / "figures" / "F8_top_features_E2E.png").is_file() and (rep / "figures" / "F9_group_importance_E2E.png").is_file()

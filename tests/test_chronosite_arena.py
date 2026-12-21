@@ -78,12 +78,46 @@ def test_chronosite_is_calibrated_after_upsampled_training():
     tr, te = np.arange(4500), np.arange(4500, n)
     pos, neg = tr[y[tr] == 1], tr[y[tr] == 0]
     idx = np.concatenate([neg, rng.choice(pos, len(neg))])
-    p = fit_predict_chronosite(x[idx], y[idx], s[idx], x[te], sites_test=s[te], epochs=35).probabilities_30d
+    res_p = fit_predict_chronosite(x[idx], y[idx], s[idx], x[te], sites_test=s[te], epochs=35, recalibrate="platt")
+    assert res_p.calibration["method"] == "platt" and 0.25 <= float(res_p.calibration["slope"]) <= 4.0
+    p = res_p.probabilities_30d
     prev = y[tr].mean()
     odds = p / (1 - p) * prev / (1 - prev)
     q = odds / (1 + odds)
     lp = np.log(q / (1 - q)).reshape(-1, 1)
     slope = float(LogisticRegression(C=1e6).fit(lp, y[te]).coef_[0, 0])
     assert roc_auc_score(y[te], q) > 0.70
-    assert 0.6 < slope < 1.5  # was ~0.2 before the fix
-    assert 0.8 < y[te].mean() / q.mean() < 1.25
+    assert 0.80 < slope < 1.25  # post-hoc validation Platt recalibration lands cleanly around 1.0
+    assert 0.85 < y[te].mean() / q.mean() < 1.20
+    assert np.allclose(res_p.horizon_probs[:, :3].sum(axis=1), p, atol=1e-5)
+
+    res_t = fit_predict_chronosite(x[idx], y[idx], s[idx], x[te], sites_test=s[te], epochs=20, recalibrate="temperature")
+    assert res_t.calibration["method"] == "temperature" and "temperature" in res_t.calibration
+
+
+def test_chronosite_with_intrastay_tokens_and_arena_tabm():
+    rng = np.random.default_rng(7)
+    bench = generate_multisite_synthetic_benchmark(n_per_site=90, seed=7)
+    df = bench.data
+    tok = rng.integers(3, 18, size=(len(df), 6, 8), dtype=np.int64)
+    tr_m = (df["site"] != "site_e").to_numpy()
+    te_m = ~tr_m
+    res = fit_predict_chronosite(
+        df.loc[tr_m, bench.feature_cols].to_numpy(dtype=np.float32),
+        df.loc[tr_m, bench.target_col].to_numpy(dtype=np.float32),
+        df.loc[tr_m, bench.site_col].to_numpy(),
+        df.loc[te_m, bench.feature_cols].to_numpy(dtype=np.float32),
+        tokens_train=tok[tr_m],
+        tokens_test=tok[te_m],
+        d_clin=24,
+        d_token=12,
+        epochs=6,
+    )
+    assert res.probabilities_30d.shape == (int(te_m.sum()),)
+    arena = run_loso_arena(
+        df,
+        bench.feature_cols,
+        models=("tabm", "chronosite_zeroshot"),
+        random_state=7,
+    )
+    assert set(arena.summary["model"]) == {"tabm", "chronosite_zeroshot"}

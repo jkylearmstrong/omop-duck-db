@@ -19,6 +19,8 @@ from typing import Any, Sequence
 import duckdb
 import pandas as pd
 
+from omop_etl._duckdb_compat import fetchone
+
 
 DEFAULT_MEDS_TABLES: tuple[str, ...] = (
     "visit_occurrence",
@@ -136,53 +138,101 @@ def _open_con(con_or_path: duckdb.DuckDBPyConnection | str | Path) -> tuple[duck
     return duckdb.connect(str(con_or_path), read_only=True), True
 
 
+def _build_meds_query(
+    con: duckdb.DuckDBPyConnection,
+    *,
+    tables: Sequence[str],
+    subject_ids: Sequence[int] | None,
+    visit_ids: Sequence[int] | None,
+    end_time: str | pd.Timestamp | None,
+    registered: list[str],
+) -> tuple[str | None, list[Any], set[str]]:
+    existing = {
+        r[0].lower()
+        for r in con.execute(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
+        ).fetchall()
+    }
+    missing_tables = [tbl for tbl in tables if tbl.lower() in _TABLE_SQL and tbl.lower() not in existing]
+    for tbl in tables:
+        if tbl.lower() not in _TABLE_SQL:
+            raise ValueError(f"Unsupported OMOP table for MEDS export: {tbl!r}")
+    if missing_tables:
+        raise ValueError(f"Requested OMOP table(s) not found in database: {', '.join(missing_tables)}")
+
+    if subject_ids is not None:
+        uniq_s = pd.Series(list(subject_ids), dtype="int64").drop_duplicates()
+        if uniq_s.empty:
+            return None, [], existing
+        con.register("_meds_subj_filter", pd.DataFrame({"subject_id": uniq_s}))
+        registered.append("_meds_subj_filter")
+    if visit_ids is not None:
+        uniq_v = pd.Series(list(visit_ids), dtype="int64").drop_duplicates()
+        if uniq_v.empty:
+            return None, [], existing
+        con.register("_meds_visit_filter", pd.DataFrame({"visit_id": uniq_v}))
+        registered.append("_meds_visit_filter")
+
+    parts: list[str] = []
+    for tbl in tables:
+        key = tbl.lower()
+        sql = _TABLE_SQL[key]
+        joins: list[str] = []
+        if "_meds_subj_filter" in registered:
+            joins.append("INNER JOIN _meds_subj_filter AS fs USING (subject_id)")
+        if "_meds_visit_filter" in registered and key != "death":
+            joins.append("INNER JOIN _meds_visit_filter AS fv USING (visit_id)")
+        if joins:
+            parts.append(f"SELECT t.* FROM ({sql}) AS t {' '.join(joins)}")
+        else:
+            parts.append(sql)
+
+    if not parts:
+        return None, [], existing
+
+    where_sql = ""
+    if end_time is not None:
+        ts_lit = pd.Timestamp(end_time).isoformat(sep=" ").replace("'", "")
+        where_sql = f" WHERE m.time < TIMESTAMP '{ts_lit}'"
+
+    union_sql = " UNION ALL ".join(parts)
+    base_sql = f"SELECT * FROM ({union_sql}) AS m{where_sql}"
+    query = f"{base_sql} ORDER BY subject_id, time, code"
+    return query, [base_sql], existing
+
+
 def extract_meds_events(
     con_or_path: duckdb.DuckDBPyConnection | str | Path,
     *,
     tables: Sequence[str] = DEFAULT_MEDS_TABLES,
     subject_ids: Sequence[int] | None = None,
+    visit_ids: Sequence[int] | None = None,
+    end_time: str | pd.Timestamp | None = None,
 ) -> pd.DataFrame:
-    """Extract a sorted MEDS event DataFrame from an OMOP DuckDB database."""
+    """Extract a sorted MEDS event DataFrame from an OMOP DuckDB database.
+
+    Uses registered DuckDB relations for ``subject_ids`` and ``visit_ids`` rather than
+    inline SQL string lists so multi-hundred-thousand-stay cohorts scale cleanly.
+    """
     con, should_close = _open_con(con_or_path)
+    registered: list[str] = []
     try:
-        existing = {
-            r[0].lower()
-            for r in con.execute(
-                "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
-            ).fetchall()
-        }
-        parts: list[str] = []
-        missing_tables: list[str] = []
-        for tbl in tables:
-            key = tbl.lower()
-            if key not in _TABLE_SQL:
-                raise ValueError(f"Unsupported OMOP table for MEDS export: {tbl!r}")
-            if key in existing:
-                parts.append(_TABLE_SQL[key])
-            else:
-                missing_tables.append(tbl)
-
-        if missing_tables:
-            raise ValueError(f"Requested OMOP table(s) not found in database: {', '.join(missing_tables)}")
-
-        if not parts:
+        query, _, _ = _build_meds_query(
+            con,
+            tables=tables,
+            subject_ids=subject_ids,
+            visit_ids=visit_ids,
+            end_time=end_time,
+            registered=registered,
+        )
+        if query is None:
             return pd.DataFrame(
                 columns=["subject_id", "time", "code", "numeric_value", "text_value", "visit_id", "table_source"]
             )
-
-        union_sql = " UNION ALL ".join(parts)
-        if subject_ids is not None:
-            ids_csv = ", ".join(str(int(x)) for x in subject_ids)
-            if not ids_csv:
-                return pd.DataFrame(
-                    columns=["subject_id", "time", "code", "numeric_value", "text_value", "visit_id", "table_source"]
-                )
-            query = f"SELECT * FROM ({union_sql}) AS m WHERE subject_id IN ({ids_csv}) ORDER BY subject_id, time, code"
-        else:
-            query = f"SELECT * FROM ({union_sql}) AS m ORDER BY subject_id, time, code"
-
         return con.execute(query).df()
     finally:
+        for reg_name in registered:
+            con.unregister(reg_name)
         if should_close:
             con.close()
 
@@ -193,33 +243,65 @@ def export_omop_to_meds(
     *,
     tables: Sequence[str] = DEFAULT_MEDS_TABLES,
     subject_ids: Sequence[int] | None = None,
+    visit_ids: Sequence[int] | None = None,
+    end_time: str | pd.Timestamp | None = None,
     dataset_name: str = "omop_duck_db_meds",
     dataset_version: str = "1.0",
 ) -> MedsExportResult:
     """Export an OMOP DuckDB database to a MEDS Parquet dataset + metadata.json.
 
-    No event at all (empty tables, or ``subject_ids`` that match nobody) is an error, and nothing is written. Requested tables
-    without events are listed in the metadata as ``tables_without_events``.
+    Streams sorted MEDS events directly to Parquet via DuckDB ``COPY`` so cohorts with
+    tens of millions of events export without pandas memory amplification. No event at all
+    (empty tables, or ``subject_ids``/``visit_ids`` that match nobody) is an error, and
+    nothing is written. Requested tables without events are listed in ``tables_without_events``.
     """
-    df = extract_meds_events(con_or_path, tables=tables, subject_ids=subject_ids)
-    if df.empty:
-        raise ValueError(f"No events to export from {', '.join(tables)}"
-                         + (" for the given subject_ids." if subject_ids is not None else "."))
-    out = Path(output_dir)
-    data_dir = out / "data"
-    data_dir.mkdir(parents=True, exist_ok=True)
-    data_path = data_dir / "train-0.parquet"
-    df.to_parquet(data_path, index=False)
+    empty_err = ValueError(
+        f"No events to export from {', '.join(tables)}"
+        + (" for the given subject_ids." if subject_ids is not None else ".")
+    )
+    con, should_close = _open_con(con_or_path)
+    registered: list[str] = []
+    try:
+        query, base_holder, _ = _build_meds_query(
+            con,
+            tables=tables,
+            subject_ids=subject_ids,
+            visit_ids=visit_ids,
+            end_time=end_time,
+            registered=registered,
+        )
+        if query is None:
+            raise empty_err
+        base_sql = base_holder[0]
+        stats_row = fetchone(
+            con.execute(
+                f"SELECT count(*), count(DISTINCT subject_id), list(DISTINCT table_source) FROM ({base_sql}) AS s"
+            )
+        )
+        n_events = int(stats_row[0] or 0)
+        if n_events == 0:
+            raise empty_err
+        n_subjects = int(stats_row[1] or 0)
+        included = tuple(sorted(str(x) for x in (stats_row[2] or []) if x is not None))
 
-    included = tuple(sorted(df["table_source"].unique().tolist())) if not df.empty else ()
-    n_subjects = int(df["subject_id"].nunique()) if not df.empty else 0
+        out = Path(output_dir)
+        data_dir = out / "data"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        data_path = data_dir / "train-0.parquet"
+        sql_dest = data_path.resolve().as_posix().replace("'", "''")
+        con.execute(f"COPY ({query}) TO '{sql_dest}' (FORMAT PARQUET)")
+    finally:
+        for reg_name in registered:
+            con.unregister(reg_name)
+        if should_close:
+            con.close()
 
     meta = {
         "dataset_name": dataset_name,
         "dataset_version": dataset_version,
         "etl_name": "omop_etl.meds_femr",
         "meds_schema_version": "0.3",
-        "n_events": int(len(df)),
+        "n_events": n_events,
         "n_subjects": n_subjects,
         "tables_included": list(included),
         "tables_without_events": sorted({t.lower() for t in tables} - set(included)),
@@ -231,7 +313,7 @@ def export_omop_to_meds(
         output_dir=out,
         data_path=data_path,
         metadata_path=meta_path,
-        n_events=int(len(df)),
+        n_events=n_events,
         n_subjects=n_subjects,
         tables_included=included,
     )

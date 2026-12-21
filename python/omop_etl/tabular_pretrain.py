@@ -173,6 +173,70 @@ class NextEventPretrainResult:
     embeddings: np.ndarray
     train_losses: list[float]
     n_sequences: int
+    max_len: int = 32
+    _gru_state: dict[str, Any] | None = None
+
+    def encode_sequences(
+        self,
+        token_sequences: Sequence[Sequence[str | int]],
+        *,
+        batch_size: int = 1024,
+        device: str = "auto",
+    ) -> np.ndarray:
+        """Encode variable-length MEDS code sequences into ``(N, d_model)`` latent representations.
+
+        Uses the final valid GRU hidden state when ``_gru_state`` is available, falling back to
+        mean-pooled pretrained token embeddings otherwise.
+        """
+        d_model = int(self.embeddings.shape[1])
+        if len(token_sequences) == 0:
+            return np.zeros((0, d_model), dtype=np.float32)
+
+        unk_id = self.vocab.get("<UNK>", 0)
+        arr = np.zeros((len(token_sequences), int(self.max_len)), dtype=np.int64)
+        lengths = np.zeros(len(token_sequences), dtype=np.int64)
+        for i, seq in enumerate(token_sequences):
+            tail_seq = list(seq)[-int(self.max_len) :]
+            mapped = [
+                int(tok) if isinstance(tok, (int, np.integer)) else int(self.vocab.get(str(tok), unk_id))
+                for tok in tail_seq
+            ]
+            mapped = [t for t in mapped if 0 < t < len(self.embeddings)]
+            if mapped:
+                arr[i, : len(mapped)] = mapped
+                lengths[i] = len(mapped)
+
+        if self._gru_state is None:
+            out = np.zeros((len(token_sequences), d_model), dtype=np.float32)
+            for i, ln in enumerate(lengths):
+                if ln > 0:
+                    out[i] = self.embeddings[arr[i, :ln]].mean(axis=0)
+            return out
+
+        torch = _torch()
+        from omop_etl.deep_models import _resolve_device
+
+        dev = _resolve_device(device)
+        emb = torch.nn.Embedding.from_pretrained(torch.from_numpy(self.embeddings.astype(np.float32)), freeze=True, padding_idx=0).to(dev)
+        gru = torch.nn.GRU(d_model, d_model, batch_first=True).to(dev)
+        gru.load_state_dict({k: v.to(dev) for k, v in self._gru_state.items()})
+        gru.eval()
+
+        out_parts: list[np.ndarray] = []
+        with torch.no_grad():
+            for j in range(0, len(arr), int(batch_size)):
+                sl = slice(j, j + int(batch_size))
+                xb = torch.from_numpy(arr[sl]).to(dev)
+                lb = lengths[sl]
+                h, _ = gru(emb(xb))
+                vec = torch.zeros((len(xb), d_model), dtype=h.dtype, device=dev)
+                nz = np.flatnonzero(lb > 0)
+                if len(nz):
+                    nz_t = torch.from_numpy(nz).to(dev)
+                    last_idx = torch.from_numpy(lb[nz] - 1).to(dev)
+                    vec[nz_t] = h[nz_t, last_idx]
+                out_parts.append(vec.cpu().numpy().astype(np.float32))
+        return np.vstack(out_parts)
 
 
 def pretrain_next_event_encoder(
@@ -184,38 +248,53 @@ def pretrain_next_event_encoder(
     batch_size: int = 64,
     lr: float = 2e-3,
     random_state: int = 42,
+    max_vocab: int | None = None,
+    tail: bool = False,
+    device: str = "auto",
 ) -> NextEventPretrainResult:
     """Autoregressive next-code pretraining on a MEDS event DataFrame."""
     torch = _torch()
     nn = torch.nn
     torch.manual_seed(int(random_state))
+    from omop_etl.deep_models import _resolve_device
 
     if meds_df.empty:
         raise ValueError("meds_df cannot be empty.")
 
+    dev = _resolve_device(device)
     df = meds_df.sort_values(["subject_id", "time", "code"], kind="mergesort")
-    codes = sorted(df["code"].astype(str).unique().tolist())
-    vocab: dict[str, int] = {"<PAD>": 0, **{c: i + 1 for i, c in enumerate(codes)}}
+    code_series = df["code"].astype(str)
+    if max_vocab is not None and int(max_vocab) > 0:
+        top_codes = code_series.value_counts().head(int(max_vocab)).index.tolist()
+        vocab: dict[str, int] = {"<PAD>": 0, "<UNK>": 1, **{c: i + 2 for i, c in enumerate(sorted(top_codes))}}
+        unk = 1
+    else:
+        codes = sorted(code_series.unique().tolist())
+        vocab = {"<PAD>": 0, **{c: i + 1 for i, c in enumerate(codes)}}
+        unk = 0
 
     seqs: list[list[int]] = []
+    win = int(max_len) + 1
     for _, grp in df.groupby("subject_id", sort=False):
-        toks = [vocab[str(c)] for c in grp["code"].tolist()[: int(max_len) + 1]]
+        raw_codes = grp["code"].astype(str).tolist()
+        sliced = raw_codes[-win:] if tail else raw_codes[:win]
+        toks = [vocab.get(c, unk) for c in sliced if vocab.get(c, unk) > 0]
         if len(toks) >= 2:
             seqs.append(toks)
 
     if not seqs:
         raise ValueError("Need at least one subject with >= 2 events for next-event pretraining.")
 
-    arr = np.zeros((len(seqs), int(max_len) + 1), dtype=np.int64)
+    arr = np.zeros((len(seqs), win), dtype=np.int64)
     for r, s in enumerate(seqs):
         arr[r, : len(s)] = s
 
-    x_in = torch.from_numpy(arr[:, :-1])
-    y_out = torch.from_numpy(arr[:, 1:])
+    x_in = torch.from_numpy(arr[:, :-1]).to(dev)
+    y_out = torch.from_numpy(arr[:, 1:]).to(dev)
 
-    emb = nn.Embedding(len(vocab), int(d_model), padding_idx=0)
-    gru = nn.GRU(int(d_model), int(d_model), batch_first=True)
-    proj = nn.Linear(int(d_model), len(vocab))
+    emb = nn.Embedding(len(vocab), int(d_model), padding_idx=0).to(dev)
+    gru = nn.GRU(int(d_model), int(d_model), batch_first=True).to(dev)
+    proj = nn.Linear(int(d_model), len(vocab)).to(dev)
 
     params = list(emb.parameters()) + list(gru.parameters()) + list(proj.parameters())
     opt = torch.optim.Adam(params, lr=lr)
@@ -224,7 +303,7 @@ def pretrain_next_event_encoder(
     losses: list[float] = []
     n = len(x_in)
     for _ in range(int(epochs)):
-        perm = torch.randperm(n)
+        perm = torch.randperm(n, device=dev)
         ep_loss = 0.0
         batches = 0
         for i in range(0, n, int(batch_size)):
@@ -244,4 +323,6 @@ def pretrain_next_event_encoder(
         embeddings=emb.weight.detach().cpu().numpy().copy(),
         train_losses=losses,
         n_sequences=len(seqs),
+        max_len=int(max_len),
+        _gru_state={k: v.detach().cpu().clone() for k, v in gru.state_dict().items()},
     )

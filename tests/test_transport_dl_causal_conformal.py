@@ -117,9 +117,11 @@ def test_realmlp_pretrain_and_causal_audit():
             "code": ["VISIT/9201", "CONDITION/201826", "DRUG/1503297", "VISIT/9201", "CONDITION/201826", "VISIT/9201", "MEASUREMENT/3004410", "DRUG/1503297"],
         }
     )
-    pre = pretrain_next_event_encoder(meds_df, epochs=3, d_model=16)
+    pre = pretrain_next_event_encoder(meds_df, epochs=3, d_model=16, max_vocab=8, tail=True)
     assert pre.n_sequences == 3
     assert pre.embeddings.shape[1] == 16
+    enc = pre.encode_sequences([["VISIT/9201", "CONDITION/201826"], [], ["UNKNOWN/CODE"]])
+    assert enc.shape == (3, 16) and np.allclose(enc[1], 0.0) and not np.allclose(enc[0], 0.0)
 
     # Causal audit (AIPW) + error slices
     age = rng.normal(60, 10, size=n)

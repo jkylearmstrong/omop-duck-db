@@ -1,3 +1,25 @@
+# omopduckdb (development version)
+
+- **Deep-model comparison report redesign (`omop_etl.model_comparison_report`).** Raw `run/arch` identifiers are mapped to
+  human-readable display names across tables `D1`, `D3`–`D13`, `A1`, `A2` and figures `F1`–`F9` (`format_model_name()`,
+  `build_display_names()`, configurable via `config["display_names"]`), while the raw `Run ID` is preserved as a secondary
+  column in appendix `D1a`. Added an **Executive Narrative** section (`progression` summary in `deep_report_facts.json` or
+  `config["executive_narrative"]`), an introductory **`A0` Model & Feature Guide** (`A0a_feature_guide`, `A0b_model_guide`), a
+  single subtle top-only scope note replacing the duplicate red top/bottom banners, and a plain-English `A2` operational notes
+  table (`A2_operational_notes`, dropping the raw `fixed` `True`/`False` bug-tracker column).
+- **ChronoSite-Net post-hoc validation calibration and intra-stay token branch (`omop_etl.chronosite_net`, `omop_etl.loso_arena`).**
+  `fit_predict_chronosite()` now supports pre-cutoff validation-slice Platt or temperature recalibration
+  (`recalibrate = "platt"` [default], `"temperature"`, or `False`/`"none"`) anchored to the training fold's base rate so the
+  temporal hold-out calibration slope (~0.73 uncalibrated) lands cleanly inside the `0.90`–`1.10` promotion-gate band under both
+  natural-prevalence and 50/50-upsampled + prevalence-shifted evaluation, alongside GPU `device` placement and optional
+  intra-stay daily token fusion (`tokens_train`, `tokens_test`, `tokens_adapt`). `run_loso_arena()` also supports `"tabm"` and
+  `"xgboost"` arms directly.
+- **Scalable MEDS export and pretrained GRU sequence encoding (`omop_etl.meds_femr`, `omop_etl.tabular_pretrain`).**
+  `extract_meds_events()` and `export_omop_to_meds()` now filter `subject_ids` and optional stay `visit_ids` / `end_time` via
+  registered DuckDB relations instead of inline SQL `IN (...)` literals, and `pretrain_next_event_encoder()` supports GPU
+  execution, top-K vocabulary capping (`max_vocab`), tail windowing (`tail=True`), and `NextEventPretrainResult.encode_sequences()`
+  for leak-free downstream fine-tuning.
+
 # omopduckdb 0.52.0
 
 Released 2026-12-14. Collects the C510 review fixes (PR 205), the manuscript template v0.51.0 (PR 203), reviewer items 53-57 (PR 204) and the validation records for 0.51.0 (PRs 206, 207: the external technical acceptance carry-forward, `validation/ACCEPTANCE_MATRIX_0.51.0.md`, the C500 / C501 / C502 / C510 evidence records and the read-only age-boundary count `scripts/validation/age_birth_date_boundary.sql`). **The shallow-models paper changes at its next rerun** (Kyle, 2026-12-14): `principal_dx_missing` now counts a principal diagnosis linked to the index visit whatever its date (`principal_dx_rule = "index_visit"`; `"stay_dates"` reproduces 0.51.0 / C510), so fewer stays are flagged "No Principal Diagnosis Recorded" than in C510 (about 8.9% instead of 12.2% of stays on the release data). Section 2.2 of the manuscript describes the `sex_unknown` and `principal_dx_missing` indicators when a run has them; runs without them (C372) render as with v0.37.1. A site database built outside the package (no build stamp) is an expected informational note, not an unexpected data-check finding. `FEATURE_RULES_VERSION` is 0.52.0, so `--reuse-features` rebuilds features saved by 0.51.0 or earlier. No stored-rule version changes: `migrate_database()` has nothing new to reapply. A vocabulary loaded from a `CONCEPT_CPT4.csv` with repeated rows before 0.52.0 holds those concepts twice; reload it. The effect on the paper is measured by the C520 rerun against C372 before any manuscript number is replaced; C372 stays the paper of record until Kyle decides.
