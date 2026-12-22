@@ -546,6 +546,7 @@ print.cif_result <- function(x, ...) {
 #' @param x A `cif_result` object.
 #' @param title Optional plot title.
 #' @param ... Additional arguments passed to [graphics::plot()].
+#' @return Called for its side effect: draws the plot on the current device.
 #' @export
 plot_cif <- function(x, title = NULL, ...) {
   tl <- x$cif_table

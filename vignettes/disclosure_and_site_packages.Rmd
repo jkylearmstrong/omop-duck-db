@@ -13,6 +13,8 @@ knitr::opts_chunk$set(eval = FALSE, collapse = TRUE, comment = "#>")
 
 Small-cell suppression, CONSORT counts, parity audit, aggregate-only site packages and the disclosure policy for aggregate helpers.
 
+**Who this is for:** whoever decides what may leave a site. **You need:** results you have already computed. **You end with:** tables with small counts suppressed and an aggregate-only package to review before sending.
+
 Code blocks on this page are illustrative and are not run when the package is built. R and Python examples are labelled; a feature marked "Python only" has no R counterpart.
 
 Everything below works on synthetic or aggregate data and has no study-, site- or cohort-specific content. Python

@@ -125,6 +125,18 @@ docker pull jkylearmstrong/omop-duck-db:latest
 The long-form documentation lives in vignettes (the website's *Articles* menu). Each link opens the rendered guide on
 the package website; the sources are in [`vignettes/`](vignettes).
 
+New here? Start with the guide for your job:
+
+| You are | Read, in order |
+|----|----|
+| A site deciding whether to take part | [sister-site guide](https://jkylearmstrong.github.io/omop-duck-db/articles/sister_site_guide.html), then [disclosure and site packages](https://jkylearmstrong.github.io/omop-duck-db/articles/disclosure_and_site_packages.html) |
+| Building or refreshing a site database | [database and mapping](https://jkylearmstrong.github.io/omop-duck-db/articles/database_and_mapping.html), then the backfill table in the [sister-site guide](https://jkylearmstrong.github.io/omop-duck-db/articles/sister_site_guide.html) |
+| Running a study, with or without the OHDSI tools | [cohorts and features](https://jkylearmstrong.github.io/omop-duck-db/articles/study_cohorts_and_features.html), [your own features](https://jkylearmstrong.github.io/omop-duck-db/articles/study_features.html), then [OHDSI integration](https://jkylearmstrong.github.io/omop-duck-db/articles/ohdsi_integration.html) |
+| Developing or testing a model | [ML bridge](https://jkylearmstrong.github.io/omop-duck-db/articles/ml_bridge.html), then [deep learning and benchmarks](https://jkylearmstrong.github.io/omop-duck-db/articles/deep_learning_and_benchmarks.html) |
+| Reviewing what is verified | [status, verification and roadmap](https://jkylearmstrong.github.io/omop-duck-db/articles/status_and_roadmap.html), then [`validation/`](validation) |
+
+All guides by topic:
+
 | Topic | Guide |
 |----|----|
 | **Build and operate** | |

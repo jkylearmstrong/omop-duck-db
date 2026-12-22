@@ -433,7 +433,7 @@ extract_protocol_history_features <- function(con, cohort, lookback_days = 365, 
 #'   side open) or `NULL` for no bounds. A single vital / lab measurement outside its bounds is dropped before the stay's mean and
 #'   latest value are taken; WBC counts per uL are rescaled first (`DEFAULT_RESCALE`, off with `NULL`).
 #' @param profile `NULL` (generic definitions), `"ederri"` (the eDERRI protocol's: its ATC medication classes over
-#'   [discharge - `lookback_days`, discharge], its Elixhauser ICD prefix lists over all history up to discharge, hemoglobin from
+#'   `[discharge - lookback_days, discharge]`, its Elixhauser ICD prefix lists over all history up to discharge, hemoglobin from
 #'   hematocrit / 3 and its history columns) or `"both"` (the generic columns plus the protocol's Elixhauser flags and medication
 #'   classes as `ederri_elix_*` / `ederri_med_*`, and its history columns). Any single choice can be set with the arguments
 #'   below; an explicit argument wins over the profile.

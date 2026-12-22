@@ -33,6 +33,9 @@ built by its own code (a fork, a private builder) should name that code or its d
 
 \item{source_documentation_reference}{Where the source data are documented; defaults to this package's URL.}
 }
+\value{
+The number of \code{cdm_source} rows written (1). Any earlier row is replaced.
+}
 \description{
 Populate CDM_SOURCE metadata table
 }

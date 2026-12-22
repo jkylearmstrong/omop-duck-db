@@ -120,12 +120,6 @@ excluded (0.34.2). Default none. Adds the attrition step "Discharged (not still 
 \code{"discharge_disposition"} (the end date of any visit discharged to a death concept). Default \code{"death_table"}
 for readmission / cohort-only, both for mortality outcomes.}
 
-\item{readmission_estimand}{Readmission outcomes only. \code{"survivors"} (default, as in every earlier
-release): a patient who dies within the window without another record has no verified follow-up and
-leaves the cohort, so the rate is readmission among window survivors. \code{"population"}: a death after
-discharge completes follow-up (\code{"death"} is added to \code{followup_evidence} and counts from discharge), so
-those patients stay with \code{outcome_flag = 0} and the competing-risk functions see them as competing events.}
-
 \item{followup_evidence}{Records that verify follow-up when dated on/after anchor + \code{F}: any of
 \code{"observation_period"} (period end), \code{"visit"} (another visit's start), \code{"measurement"}, \code{"condition"},
 \code{"drug"} (record dates) and \code{"death"}. Default: the four record types for readmission / cohort-only, all
@@ -197,6 +191,12 @@ stays and a stay starting on the discharge day of the one before, \code{k} also 
 then applies to the episode, which keeps its first stay's \code{visit_occurrence_id}. The CDM is not changed (a temporary view).
 Features extracted afterwards read the unmerged \code{visit_occurrence}, so the discharge status and the visit-linked diagnosis
 counts describe the first stay, not the episode: use it for the cohort and outcome counts, not as a feature table.}
+
+\item{readmission_estimand}{Readmission outcomes only. \code{"survivors"} (default, as in every earlier
+release): a patient who dies within the window without another record has no verified follow-up and
+leaves the cohort, so the rate is readmission among window survivors. \code{"population"}: a death after
+discharge completes follow-up (\code{"death"} is added to \code{followup_evidence} and counts from discharge), so
+those patients stay with \code{outcome_flag = 0} and the competing-risk functions see them as competing events.}
 }
 \value{
 A \code{data.frame}, one row per patient ordered by \code{subject_id}, with columns \code{cohort_definition_id},

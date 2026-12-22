@@ -11,6 +11,9 @@ adjust_for_prevalence(p, train_prevalence, target_prevalence)
 
 \item{train_prevalence, target_prevalence}{base rates in (0, 1).}
 }
+\value{
+A numeric vector of corrected probabilities, one per element of \code{p}.
+}
 \description{
 Adds the log odds ratio of the two base rates to the log odds, so scores of a model trained on a balanced
 sample (prevalence 0.5) map to the natural incidence.

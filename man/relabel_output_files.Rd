@@ -19,5 +19,5 @@ A list with \code{written}, \code{unchanged} (copied as they are) and \code{not_
 \description{
 Copies \code{run_dir} to \code{out_dir}, swapping every old label for the new one in CSV, TSV, JSON, Markdown, text and HTML files (and in
 file names). Numbers do not change. Images are copied unchanged. The Excel workbook and the DOCX / PDF manuscript are not
-relabelled in R: use the Python command \verb{scripts/relabel_study.py}, which relabels the workbook and rebuilds the manuscript from it.
+relabelled in R: use the Python command \code{scripts/relabel_study.py}, which relabels the workbook and rebuilds the manuscript from it.
 }

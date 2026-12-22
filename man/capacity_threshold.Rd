@@ -11,6 +11,9 @@ capacity_threshold(prob, top_fraction)
 
 \item{top_fraction}{share in (0, 1) to flag, e.g. 0.10. Flag \code{p >= cutoff}; ties cannot be split.}
 }
+\value{
+One number: the cut-off probability.
+}
 \description{
 Probability cut-off that flags the riskiest share
 }

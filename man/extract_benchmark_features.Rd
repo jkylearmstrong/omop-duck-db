@@ -86,19 +86,6 @@ hematocrit / 3 and its history columns) or \code{"both"} (the generic columns pl
 classes as \verb{ederri_elix_*} / \verb{ederri_med_*}, and its history columns). Any single choice can be set with the arguments
 below; an explicit argument wins over the profile.}
 
-\item{unknown_sex}{\code{"indicator"} or \code{"male"}: a person whose gender concept is not 8507 or 8532 (unknown, other, ambiguous, 0).
-\code{"indicator"} gives \code{female = 0} plus \code{sex_unknown = 1} and no eGFR (it needs a sex); \code{"male"} is the rule before the
-null-code audit (\code{female = 0}, no indicator). Default \code{"indicator"} for every profile (2026-12-14); \code{"male"}
-reproduces an earlier run. The count is in \code{attr(, "sex_unknown_n")}.}
-
-\item{missing_principal_dx}{\code{"indicator"} or \code{"count_all"}: with the protocol history columns, a stay with no principal
-diagnosis recorded (PCORnet \code{PDX} \code{NI} / \code{UN} / \code{OT} / blank) has its principal code counted in \code{n_secondary_dx};
-\code{"indicator"} adds \code{principal_dx_missing} (count unchanged). Default \code{"indicator"} for every profile (2026-12-14);
-\code{"count_all"} reproduces an earlier run. Attribute \code{principal_dx_missing_n} either way.}
-
-\item{principal_dx_rule}{\code{"index_visit"} (default) or \code{"stay_dates"} (the 0.51.0 rule, C510): see
-\code{\link[=extract_protocol_history_features]{extract_protocol_history_features()}}.}
-
 \item{hematocrit_fallback}{fill a missing hemoglobin with hematocrit / 3. Default: \code{TRUE} for \code{profile = "ederri"}.}
 
 \item{elixhauser_lookback_days}{history window of the Elixhauser flags; \code{"lookback_days"} (default) uses \code{lookback_days},
@@ -122,9 +109,9 @@ gives \code{sdi_quintile} / \code{ruca_category} = NA plus \code{sdoh_missing = 
 when it holds ZIPs, and stops otherwise; or a table name (for
 example a study's own \code{ederri_address_history}); \code{NULL} for \code{person.location_id}.}
 
-\item{address_undated}{rank of an address with no start date (\code{undated} of \code{derive_geography_features()}).}
-
 \item{address_tie_break}{how \code{derive_geography_features()} resolves addresses that tie on every rule key (\code{tie_break}).}
+
+\item{address_undated}{rank of an address with no start date (\code{undated} of \code{derive_geography_features()}).}
 
 \item{impute}{\code{NULL}, \code{"median"} or \code{"mean"}: fill missing vital / lab values. Statistics come from this table unless \code{impute_values}
 (named numeric) is given; fit them on the training sites (\code{attr(, "imputation_values")}) and pass them to other tables.}
@@ -141,6 +128,19 @@ weight there, \code{"none"} leaves it missing. Default \code{NULL}: \code{"deriv
 \item{unit_conversions}{\code{"default"} (\link{DEFAULT_UNIT_CONVERSIONS}: glucose and BUN mmol/L, creatinine umol/L, albumin and hemoglobin
 g/L to mg/dL or g/dL, applied to each lab value before the bounds), a list in the same layout replacing the rules of the names
 it lists, or \code{NULL} for none. \code{attr(, "unit_converted")} gives the share of each lab's kept values that were converted.}
+
+\item{unknown_sex}{\code{"indicator"} or \code{"male"}: a person whose gender concept is not 8507 or 8532 (unknown, other, ambiguous, 0).
+\code{"indicator"} gives \code{female = 0} plus \code{sex_unknown = 1} and no eGFR (it needs a sex); \code{"male"} is the rule before the
+null-code audit (\code{female = 0}, no indicator). Default \code{"indicator"} for every profile (2026-12-14); \code{"male"}
+reproduces an earlier run. The count is in \code{attr(, "sex_unknown_n")}.}
+
+\item{missing_principal_dx}{\code{"indicator"} or \code{"count_all"}: with the protocol history columns, a stay with no principal
+diagnosis recorded (PCORnet \code{PDX} \code{NI} / \code{UN} / \code{OT} / blank) has its principal code counted in \code{n_secondary_dx};
+\code{"indicator"} adds \code{principal_dx_missing} (count unchanged). Default \code{"indicator"} for every profile (2026-12-14);
+\code{"count_all"} reproduces an earlier run. Attribute \code{principal_dx_missing_n} either way.}
+
+\item{principal_dx_rule}{\code{"index_visit"} (default) or \code{"stay_dates"} (the 0.51.0 rule, C510): see
+\code{\link[=extract_protocol_history_features]{extract_protocol_history_features()}}.}
 }
 \value{
 A data frame in cohort order; \code{attr(, "feature_groups")} lists the columns per group and \code{attr(, "skipped")} the

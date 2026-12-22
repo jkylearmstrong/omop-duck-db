@@ -13,6 +13,8 @@ knitr::opts_chunk$set(eval = FALSE, collapse = TRUE, comment = "#>")
 
 Wide tables, timestamps, medication classes, phenotypes, risk scores, anthropometrics, federated consortium helpers, calibration, decision curves and competing risks.
 
+**Who this is for:** an analyst who needs a bedside score, a phenotype, medication changes or several sites in one query. **You need:** a built OMOP DuckDB file with a cohort table. **You end with:** the scores or flags per stay, and model checks by site.
+
 Code blocks on this page are illustrative and are not run when the package is built. R and Python examples are labelled; a feature marked "Python only" has no R counterpart.
 
 ``` python

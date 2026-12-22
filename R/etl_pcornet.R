@@ -1795,6 +1795,8 @@ route_drug_domains <- function(con, dry_run = FALSE) {
 #' @param source_dir Directory containing PCORnet CSV files.
 #' @param site_id Optional site ID.
 #' @param disambiguate_patids Logical, whether to disambiguate patient IDs with site ID suffix.
+#' @return Invisibly, a list with one source-date audit per PCORnet table read. Called for its side effect: rows are
+#'   added to `drug_exposure`.
 #' @export
 load_drug_exposure <- function(con, source_dir, site_id = NULL, disambiguate_patids = FALSE) {
   .load_drug_exposure(con, source_dir, site_id = site_id, disambiguate_patids = disambiguate_patids)
@@ -1945,6 +1947,7 @@ cap_observation_period <- function(con, cutoff, dry_run = FALSE, by_end_date = F
 #' @param event_domains `"all"` (default since 0.50.0) takes event dates from visits, conditions, procedures, drugs,
 #'   measurements, observations, devices and death, so a period never ends before a recorded death. `"legacy"` uses only
 #'   the first five, as before 0.50.0 (the shallow-models paper's site databases were built that way).
+#' @return `NULL`, invisibly. Called for its side effect: `observation_period` is emptied and rebuilt.
 #' @export
 build_observation_period <- function(con, min_date = "1900-01-02", max_date = "auto", use_enrollment = FALSE,
                                       enrollment_type_concept_id = 0L, event_domains = c("all", "legacy")) {
@@ -2159,6 +2162,7 @@ load_enrollment_spans <- function(con, source_dir, site_id = NULL, disambiguate_
 #' a missing end date = start date, `gap_days` NULL.
 #' @param con Active DuckDB connection
 #' @param by `"ingredient"` (default) or `"legacy"`.
+#' @return The number of `drug_era` rows written. The table is emptied and rebuilt.
 #' @export
 build_drug_era <- function(con, by = c("ingredient", "legacy")) {
   by <- match.arg(by)
@@ -2251,6 +2255,7 @@ build_drug_era <- function(con, by = c("ingredient", "legacy")) {
 
 #' Synthesize Condition Eras
 #' @param con Active DuckDB connection
+#' @return The number of `condition_era` rows written. The table is emptied and rebuilt.
 #' @export
 build_condition_era <- function(con) {
   DBI::dbExecute(con, "DELETE FROM condition_era;")
@@ -2334,6 +2339,7 @@ build_condition_era <- function(con) {
 #' @param cdm_etl_reference Where the ETL code is documented; defaults to this package's URL. A site whose database was
 #'   built by its own code (a fork, a private builder) should name that code or its documentation instead.
 #' @param source_documentation_reference Where the source data are documented; defaults to this package's URL.
+#' @return The number of `cdm_source` rows written (1). Any earlier row is replaced.
 #' @export
 load_cdm_source <- function(con, cdm_source_name = NULL, cdm_holder = NULL, site_id = NULL, site_anon = NULL, site_name = NULL,
                             cdm_etl_reference = "https://github.com/jkylearmstrong/omop-duck-db",

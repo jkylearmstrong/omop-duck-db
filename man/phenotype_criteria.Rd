@@ -69,6 +69,10 @@ drug_criteria(
 
 \item{min_days_supply}{Require \code{days_supply} (or end - start when unset) of at least this many days.}
 }
+\value{
+A phenotype expression: combine it with others using \code{\link[=phenotype_union]{phenotype_union()}}, \code{\link[=phenotype_intersect]{phenotype_intersect()}} and
+\code{\link[=phenotype_not]{phenotype_not()}}, then run it with \code{\link[=execute_phenotype]{execute_phenotype()}}.
+}
 \description{
 Build a cohort definition from clinical criteria and logical operators, then compile it to one DuckDB
 query (or run it into a cohort table) - the R mirror of \code{omop_etl.phenotype_dsl} in Python:

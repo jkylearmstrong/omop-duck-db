@@ -38,8 +38,9 @@ What is in the package and what has been run:
 - **Defaults can drift the manuscript.** The 0.18 options (`tie_break`, `table5`, `sdi_missing_term`, `attrition_mode`) change
   the published numbers. Done: the named presets in *Decisions that move the numbers*. Done: a golden-workbook test (synthetic, committed) and `scripts/check_golden.py` for the real delivered workbook.
 - **R**: `derive_geography_features(tie_break=, undated=)` and `extract_benchmark_features(address_tie_break=, address_undated=)` take the same options as Python (tested in `tests/testthat/test-geography.R`). Not yet checked: that R and Python give identical ZIPs on the real sites under `arbitrary` (engine order is not guaranteed to agree).
-- **Deep models and the DGX Spark**: see the DGX Spark section. The CPU path is tested; the GPU path, the arm64 container tag and
-  real-cohort training are not. The existing SARD and DeepPLP trainers (`pipeline/dgx_spark_sard_trainer.py`,
+- **Deep models and the DGX Spark**: see `vignette("deep_learning_and_benchmarks")`. The CPU path is tested in CI. The GPU path passed its
+  checks on synthetic data on one DGX Spark (`testing/tested-environments.md`). Real-cohort training is experimental; its results are
+  reported by the maintainer and not reviewed (`validation/results/POST_C510_DEEP_MODEL_FINDINGS.md`). The existing SARD and DeepPLP trainers (`pipeline/dgx_spark_sard_trainer.py`,
   `ederri_sard_deep_model.py`, `train_clinical_deep_dgx.py`, `train_residual_deep_dgx.py`) still need `fit_predict` wrappers
   before `deep_study_tables` can use them. The deep-model report builder exists since 0.50.0 (`scripts/render_deep_report.py`, spec in `testing/deep-model-report-spec.md`); its first real-data render is run C501.
 - **Data quality**: run DataQualityDashboard and Achilles on each site database and record the vocabulary version in the manifest.

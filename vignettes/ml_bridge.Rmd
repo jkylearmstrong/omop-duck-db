@@ -13,6 +13,8 @@ knitr::opts_chunk$set(eval = FALSE, collapse = TRUE, comment = "#>")
 
 Hand OMOP data to scikit-learn, omop-learn, OHDSI PatientLevelPrediction / DeepPLP and tidymodels.
 
+**Who this is for:** a modeller who already uses scikit-learn, omop-learn, PatientLevelPrediction or tidymodels. **You need:** a built OMOP DuckDB file with a cohort table. **You end with:** a feature matrix in the format your tool reads.
+
 Code blocks on this page are illustrative and are not run when the package is built. R and Python examples are labelled; a feature marked "Python only" has no R counterpart.
 
 omop-duck-db connects an OMOP-on-DuckDB database to three modelling

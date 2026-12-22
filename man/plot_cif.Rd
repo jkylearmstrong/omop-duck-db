@@ -11,7 +11,10 @@ plot_cif(x, title = NULL, ...)
 
 \item{title}{Optional plot title.}
 
-\item{...}{Additional arguments passed to \code{\link[graphics:plot]{graphics::plot()}}.}
+\item{...}{Additional arguments passed to \code{\link[graphics:plot.default]{graphics::plot()}}.}
+}
+\value{
+Called for its side effect: draws the plot on the current device.
 }
 \description{
 Plot Cumulative Incidence Function (CIF)

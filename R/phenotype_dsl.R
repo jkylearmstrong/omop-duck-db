@@ -38,6 +38,8 @@
 #' @param include_descendants Expand `concept_ids` through `concept_ancestor`.
 #' @param min_occurrences Require at least this many qualifying records; the index date is the n-th one.
 #' @param lookback_days,lookahead_days Window around the index table's date (requires `index_table`).
+#' @return A phenotype expression: combine it with others using [phenotype_union()], [phenotype_intersect()] and
+#'   [phenotype_not()], then run it with [execute_phenotype()].
 #' @name phenotype_criteria
 NULL
 

@@ -47,5 +47,6 @@
 ^SECURITY\.md$
 ^CODE_OF_CONDUCT\.md$
 ^AGENTS\.md$
+^CITATION\.cff$
 ^codecov\.yml$
 ^validation$

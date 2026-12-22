@@ -100,6 +100,7 @@ isotonic_apply <- function(p, params) stats::approx(params$x, params$y, xout = .
 #'
 #' @param p probabilities
 #' @param train_prevalence,target_prevalence base rates in (0, 1).
+#' @return A numeric vector of corrected probabilities, one per element of `p`.
 #' @export
 adjust_for_prevalence <- function(p, train_prevalence, target_prevalence) {
   for (v in list(train_prevalence, target_prevalence)) if (!(v > 0 && v < 1)) stop("prevalences must be in (0, 1).", call. = FALSE)
@@ -140,6 +141,7 @@ fit_recalibrator <- function(method, y = NULL, p = NULL, train_prevalence = NULL
 #'
 #' @param prob probabilities
 #' @param top_fraction share in (0, 1) to flag, e.g. 0.10. Flag `p >= cutoff`; ties cannot be split.
+#' @return One number: the cut-off probability.
 #' @export
 capacity_threshold <- function(prob, top_fraction) {
   if (!(top_fraction > 0 && top_fraction < 1)) stop("top_fraction must be in (0, 1).", call. = FALSE)

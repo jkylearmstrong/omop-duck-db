@@ -33,6 +33,9 @@ site's concept).}
 measurements, observations, devices and death, so a period never ends before a recorded death. \code{"legacy"} uses only
 the first five, as before 0.50.0 (the shallow-models paper's site databases were built that way).}
 }
+\value{
+\code{NULL}, invisibly. Called for its side effect: \code{observation_period} is emptied and rebuilt.
+}
 \description{
 The period is the span from a person's first to last \emph{plausible} event, not a real enrolment window. Events dated
 before \code{min_date} (SAS/Excel zero dates such as 1840-12-31 and 1899-12-30, \code{1900-01-01} placeholders) or after

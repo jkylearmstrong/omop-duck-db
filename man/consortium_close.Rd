@@ -9,6 +9,9 @@ consortium_close(fc)
 \arguments{
 \item{fc}{A \code{federated_consortium} object.}
 }
+\value{
+Called for its side effect; do not use the value.
+}
 \description{
 Close Federated Consortium DuckDB Connection
 }

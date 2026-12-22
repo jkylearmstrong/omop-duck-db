@@ -756,7 +756,7 @@ plot_multisite_attrition_heatmap <- function(attrition_df,
   margin_l <- 150
   margin_t <- 80
   margin_b <- 60
-  margin_r = 50
+  margin_r <- 50
 
   width <- margin_l + n_steps * cell_w + margin_r
   height <- margin_t + n_sites * cell_h + margin_b

@@ -9,6 +9,9 @@ build_condition_era(con)
 \arguments{
 \item{con}{Active DuckDB connection}
 }
+\value{
+The number of \code{condition_era} rows written. The table is emptied and rebuilt.
+}
 \description{
 Synthesize Condition Eras
 }

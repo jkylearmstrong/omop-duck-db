@@ -34,13 +34,14 @@ otherwise the file name.}
 
 \item{preflight}{Run \code{\link[=hades_preflight]{hades_preflight()}} first and stop on failure (default \code{TRUE}).}
 
-\item{integer64}{\code{"auto"} (default) sets \code{databaseConnectorInteger64AsNumeric = FALSE} only when the CDM holds ids >= 2^53 (see \code{\link[=hades_needs_integer64]{hades_needs_integer64()}}); \code{"always"} sets it unconditionally, \code{"never"} leaves it alone.}
+\item{integer64}{\code{"auto"} (default) sets \code{databaseConnectorInteger64AsNumeric = FALSE} only when the CDM holds ids
+at least 2^53 (see \code{\link[=hades_needs_integer64]{hades_needs_integer64()}}); \code{"always"} sets it unconditionally, \code{"never"} leaves it alone.}
 }
 \value{
 A \code{databaseDetails} object from PatientLevelPrediction.
 }
 \description{
-Wires DuckDB defaults into \code{\link[PatientLevelPrediction:createDatabaseDetails]{PatientLevelPrediction::createDatabaseDetails()}}: DatabaseConnector's native
+Wires DuckDB defaults into \code{PatientLevelPrediction::createDatabaseDetails()}: DatabaseConnector's native
 DuckDB connection to \code{db_path}, the \code{main} schema, and the standard OHDSI \code{cohort} table that
 \code{\link[=create_cohort]{create_cohort()}}, \code{\link[=build_readmission_cohort]{build_readmission_cohort()}} and friends write. The result works with
 \code{PatientLevelPrediction::getPlpData()} and \code{runPlp()}, and with DeepPatientLevelPrediction models

@@ -40,7 +40,7 @@ Python's \code{omop_etl.causal_audit.estimate_ate_aipw()} is the counterpart. It
 folds differ, so the two estimates agree within sampling error, not to the digit.
 }
 \examples{
-\dontshow{if (requireNamespace("rsample", quietly = TRUE) && requireNamespace("xgboost", quietly = TRUE)) withAutoprint(\{ # examplesIf}
+\dontshow{if (requireNamespace("rsample", quietly = TRUE) && requireNamespace("xgboost", quietly = TRUE)) (if (getRversion() >= "3.4") withAutoprint else force)(\{ # examplesIf}
 set.seed(1)
 d <- data.frame(age = rnorm(300))
 d$treated <- rbinom(300, 1, plogis(d$age))

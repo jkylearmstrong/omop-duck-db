@@ -20,6 +20,10 @@ load_drug_exposure(
 
 \item{disambiguate_patids}{Logical, whether to disambiguate patient IDs with site ID suffix.}
 }
+\value{
+Invisibly, a list with one source-date audit per PCORnet table read. Called for its side effect: rows are
+added to \code{drug_exposure}.
+}
 \description{
 Load Drug Exposure Records from PCORnet Extract
 }
