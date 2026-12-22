@@ -1382,8 +1382,14 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
                                    label: str = "", site_names: Sequence[str] | str | Path | None = None, generated: str | None = None,
                                    max_rows: int = 500, strict_findings: bool = True) -> dict[str, Path]:
     """Writes the deep-model report under ``out_dir`` (see the module docstring). ``config`` (dict or JSON file): ``champion_id``,
-    ``primary_comparisons`` (1-3 ledger model ids, C2), ``registry_ids`` ({ledger model id: registry id}), ``pairs`` (D4: ``[{name, kind,
-    a, b}]``), ``findings`` (T3 text; every number must be in the facts file, else :class:`ValueError` with ``strict_findings``),
+    ``primary_comparisons`` (1-3 ledger model ids, C2), ``headline_models`` (extra ledger model ids to include in D1),
+    ``display_names`` ({ledger model id: readable label}), ``registry_ids`` ({ledger model id: registry id}), ``pairs`` (D4:
+    ``[{name, kind, a, b}]``), ``findings`` (T3 text; every number must be in the facts file, else :class:`ValueError` with
+    ``strict_findings``), ``banner`` (extra scope-note text appended after :data:`BANNER`, never replacing it), ``executive_narrative``
+    (custom narrative paragraphs), ``narrative_chapter`` (``{title, sections: [{heading, paragraphs}]}`` placed before A0),
+    ``formalizations`` (``{title, intro, items: [{name, formula, parameters, interpretation}]}`` placed before A0),
+    ``section_leads`` (``{table_key: lead_text}`` shown under each main table heading D1-D13, D1a, A1, A2; warns on unknown keys),
+    ``recommendation`` (``{title, paragraphs}`` placed right after Summary), ``operational_notes`` (A2: ``[{scope, note}]``),
     ``known_issues`` (A2: ``[{model, what, fixed}]``), ``loso`` (D7), ``next_steps`` (T5), ``title``, ``attribution`` ({ledger model id:
     an attribution JSON, for example one written by ``scripts/backfill_attribution.py`` for a registered model}). ``site_names``: real names (list
     or a names file) the output is scanned for. Returns ``{kind: path}``."""
@@ -1442,9 +1448,21 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
     gate_show = list(dict.fromkeys(registered + primaries + [m for m in ranked if m not in registered][:3]))
 
     facts = comparison_facts(led, config=cfg, registry=reg, package_version=__version__, generated=generated)
-    bad = check_findings(cfg.get("findings", []), facts)
+    nav_chap = cfg.get("narrative_chapter") or None
+    form_block = cfg.get("formalizations") or None
+    sec_leads: Mapping[str, str] = dict(cfg.get("section_leads") or {})
+    rec_block = cfg.get("recommendation") or None
+    prose_to_check: list[str] = [str(x) for x in cfg.get("findings", [])]
+    if nav_chap:
+        for sec in nav_chap.get("sections", []):
+            prose_to_check.extend(str(p) for p in sec.get("paragraphs", []))
+    if sec_leads:
+        prose_to_check.extend(str(v) for v in sec_leads.values() if v)
+    if rec_block:
+        prose_to_check.extend(str(p) for p in rec_block.get("paragraphs", []))
+    bad = check_findings(prose_to_check, facts)
     if bad and strict_findings:
-        raise ValueError(f"numbers in the findings that the facts file does not hold: {bad}")
+        raise ValueError(f"numbers in the findings/narrative that the facts file does not hold: {bad}")
 
     extra_attr_ids = list((cfg.get("attribution") or {}).keys()) + list((ledger.attrs.get("tune") or {}).keys())
     name_map = build_display_names(led, overrides=cfg.get("display_names"), extra_ids=extra_attr_ids)
@@ -1536,6 +1554,11 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
             caveats.append(f"Models were fitted on different devices ({', '.join(plats)}); GPU and CPU results differ in the last digits.")
         if facts["inferred_columns"]:
             caveats.append(f"Some ledger columns were inferred, not recorded (older run records): {', '.join(facts['inferred_columns'])}.")
+        if len(champ_aucs) > 1:
+            caveats.append(
+                f"Runs in this report use different champion_auroc values ({champ_aucs}): "
+                "verify that every model is judged against the same comparator."
+            )
         if not isinstance(facts["n_heldout"], int):
             caveats.append("The records do not share one hold-out size: some were judged on different stays.")
         status = []
@@ -1546,17 +1569,25 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
 
         guide_keys = ("A0a_feature_guide", "A0b_model_guide")
         main_table_keys = [k for k in clean if k not in guide_keys and not (k == "A2_operational_notes" and len(clean[k]) == 0)]
+        unknown_leads = sorted(set(sec_leads) - set(main_table_keys))
+        if unknown_leads:
+            warnings.warn(
+                f"Unknown section_leads key(s) ignored (only main table keys are rendered): {unknown_leads}",
+                UserWarning,
+                stacklevel=2,
+            )
 
-        banner_text = str(cfg.get("banner") or BANNER)
-        nav_chap = cfg.get("narrative_chapter") or None
-        form_block = cfg.get("formalizations") or None
-        sec_leads: Mapping[str, str] = dict(cfg.get("section_leads") or {})
-        rec_block = cfg.get("recommendation") or None
+        banner_extra = str(cfg.get("banner") or "").strip()
+        banner_text = f"{BANNER} {banner_extra}".strip() if banner_extra else BANNER
 
         md = [f"# {title}", "", f"> *{banner_text}*", "",
               f"Generated {facts['generated']} with omop-duck-db {facts['package_version']}; comparator {facts['champion_id']}"
-              + (f"; run label {label}" if label else "") + ".", "", "## Summary", "", " ".join(sent), "",
-              "## Executive Narrative", ""]
+              + (f"; run label {label}" if label else "") + ".", "", "## Summary", "", " ".join(sent), ""]
+        if rec_block:
+            md += [f"## {rec_block.get('title', 'Recommendation')}", ""]
+            for p in rec_block.get("paragraphs", []):
+                md += [str(p), ""]
+        md += ["## Executive Narrative", ""]
         for para in exec_paras:
             md += [para, ""]
         if nav_chap:
@@ -1591,10 +1622,6 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
             md += [_md_table(clean[key]), ""]
         for cap, p in figs:
             md += [f"## {cap}", "", f"![{cap}](figures/{p.name})", ""]
-        if rec_block:
-            md += [f"## {rec_block.get('title', 'Recommendation')}", ""]
-            for p in rec_block.get("paragraphs", []):
-                md += [str(p), ""]
         (stage / f"DeepReport{sfx}.md").write_text("\n".join(md), encoding="utf-8")
 
         style = ("body{font-family:Arial,Helvetica,sans-serif;max-width:1240px;margin:2em auto;color:#191919;font-size:14px;line-height:1.55}"
@@ -1605,15 +1632,20 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
                  ".formal-card{background:#f9fafb;border-left:3px solid #257de0;padding:.65em 1em;margin:.8em 0;border-radius:0 4px 4px 0}"
                  ".formula{background:#f1f3f5;border:1px solid #e2e6ea;border-radius:3px;padding:.5em .8em;font-family:'Cascadia Mono','Consolas','Courier New',monospace;font-size:12.5px;white-space:pre-wrap;margin:.4em 0}"
                  ".lead{color:#343a40;font-style:italic;margin:.1em 0 .6em 0}"
-                 ".rec-box{background:#f0f6ff;border:1px solid #b8d4f8;border-left:4px solid #257de0;border-radius:4px;padding:1em 1.25em;margin:1.5em 0}"
+                 ".rec-box{background:#f0f6ff;border:1px solid #b8d4f8;border-left:4px solid #257de0;border-radius:4px;padding:1em 1.25em;margin:1em 0}"
                  "figcaption{color:#666;font-size:12px}")
         esc = html.escape
         body = [f"<h1>{esc(title)}</h1>", f"<div class='scope-note'>{esc(banner_text)}</div>",
                 f"<p>Generated {esc(str(facts['generated']))} with omop-duck-db {esc(str(facts['package_version']))}; comparator {esc(str(facts['champion_id']))}.</p>",
-                "<h2>Summary</h2>", f"<p>{esc(' '.join(sent))}</p>",
-                "<h2>Executive Narrative</h2><div class='narrative'>",
-                *[f"<p>{esc(para)}</p>" for para in exec_paras],
-                "</div>"]
+                "<h2>Summary</h2>", f"<p>{esc(' '.join(sent))}</p>"]
+        if rec_block:
+            body.append(f"<div class='rec-box'><h2>{esc(str(rec_block.get('title', 'Recommendation')))}</h2>")
+            for p in rec_block.get("paragraphs", []):
+                body.append(f"<p>{esc(str(p))}</p>")
+            body.append("</div>")
+        body += ["<h2>Executive Narrative</h2><div class='narrative'>",
+                 *[f"<p>{esc(para)}</p>" for para in exec_paras],
+                 "</div>"]
         if nav_chap:
             body.append(f"<h2>{esc(str(nav_chap.get('title', 'How we got here')))}</h2>")
             for sec in nav_chap.get("sections", []):
@@ -1655,11 +1687,6 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
         for cap, p in figs:
             src = "data:image/png;base64," + base64.b64encode(p.read_bytes()).decode()
             body.append(f'<figure><img style="max-width:100%" src="{src}" alt="{esc(cap)}"><figcaption>{esc(cap)}</figcaption></figure>')
-        if rec_block:
-            body.append(f"<div class='rec-box'><h2>{esc(str(rec_block.get('title', 'Recommendation')))}</h2>")
-            for p in rec_block.get("paragraphs", []):
-                body.append(f"<p>{esc(str(p))}</p>")
-            body.append("</div>")
         (stage / f"DeepReport{sfx}.html").write_text(f"<!doctype html><meta charset='utf-8'><title>{esc(title)}</title><style>{style}</style>"
                                                        + "\n".join(body), encoding="utf-8")
 

@@ -514,3 +514,61 @@ def test_facts_name_disagreeing_cutoffs_instead_of_the_first(records):
     f = M.comparison_facts(led)
     assert f["cutoff"] == ["2021-08-01", "2022-01-01"] and f["n_train"] == [1000, 1200]
     assert "different cutoffs" in M._cutoff_text(f["cutoff"])
+
+
+def test_narrative_banner_recommendation_formalizations_and_leads(records, tmp_path):
+    led = M.collect_results([f"R1={records / 'R1'}", f"R2={records / 'R2'}"])
+    extra_banner = "Parent study context note."
+    cfg = {
+        "champion_id": "champion v1",
+        "banner": extra_banner,
+        "recommendation": {"title": "Recommendation", "paragraphs": ["Keep the baseline comparator."]},
+        "narrative_chapter": {
+            "title": "How we got here",
+            "sections": [{"heading": "Step one", "paragraphs": ["We started from baseline features."]}],
+        },
+        "formalizations": {
+            "title": "Formalizations",
+            "intro": "Exact mathematical definitions.",
+            "items": [{"name": "Gate", "formula": "delta > 0", "parameters": "paired bootstrap", "interpretation": "blocks regressions"}],
+        },
+        "section_leads": {
+            "D1_leaderboard": "What led the benchmark? See the leaderboard below.",
+            "A0a_feature_guide": "This key is not a main table key and should warn.",
+        },
+    }
+    with pytest.warns(UserWarning, match="Unknown section_leads key"):
+        out = M.render_model_comparison_report(led, tmp_path / "rep", config=cfg, figures=False, label="HOOKS")
+    md = out["md"].read_text(encoding="utf-8")
+    html = out["html"].read_text(encoding="utf-8")
+    # BANNER always printed and custom banner appended (not replacing it)
+    assert M.BANNER in md and extra_banner in md
+    assert M.BANNER in html and extra_banner in html
+    # Recommendation appears right after Summary and before Executive Narrative
+    assert md.index("## Summary") < md.index("## Recommendation") < md.index("## Executive Narrative")
+    assert html.index("<h2>Summary</h2>") < html.index("<h2>Recommendation</h2>") < html.index("<h2>Executive Narrative</h2>")
+    # Narrative chapter, formalizations, and valid section lead rendered
+    assert "## How we got here" in md and "## Formalizations" in md and "What led the benchmark?" in md
+    assert "<h2>How we got here</h2>" in html and "<h2>Formalizations</h2>" in html
+
+
+def test_findings_number_check_covers_narrative_leads_and_recommendation(records, tmp_path):
+    led = M.collect_results([f"R1={records / 'R1'}"])
+    for bad_cfg in (
+        {"narrative_chapter": {"title": "Story", "sections": [{"heading": "A", "paragraphs": ["Unbacked 0.98765."]}]}},
+        {"section_leads": {"D1_leaderboard": "Unbacked lead 0.98765."}},
+        {"recommendation": {"title": "Rec", "paragraphs": ["Unbacked rec 0.98765."]}},
+    ):
+        with pytest.raises(ValueError, match="0.98765"):
+            M.render_model_comparison_report(led, tmp_path / "bad", config=bad_cfg, figures=False, strict_findings=True)
+
+
+def test_differing_champion_auroc_appears_in_caveats(records, tmp_path):
+    led = M.collect_results([f"R1={records / 'R1'}", f"R2={records / 'R2'}"])
+    led.loc[led.index[0], "champion_auroc"] = 0.683
+    led.loc[led.index[1], "champion_auroc"] = 0.713
+    with pytest.warns(UserWarning, match="different champion_auroc values"):
+        out = M.render_model_comparison_report(led, tmp_path / "cav", figures=False, label="CAV")
+    md = out["md"].read_text(encoding="utf-8")
+    caveats_block = md.split("## Caveats", 1)[1].split("## Status", 1)[0]
+    assert "different champion_auroc values" in caveats_block and "0.683" in caveats_block and "0.713" in caveats_block
