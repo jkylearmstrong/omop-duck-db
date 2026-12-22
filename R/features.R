@@ -27,6 +27,16 @@
 #'   stays of one patient never collapse or fan out).
 #' @param ... Additional arguments.
 #' @return A `data.frame`, Arrow Table, or sparse covariate data.frame.
+#' @examples
+#' source(system.file("examples", "small_cdm.R", package = "omopduckdb"))   # small_cdm(): a synthetic database
+#' db <- small_cdm()
+#' con <- DBI::dbConnect(duckdb::duckdb(), dbdir = db)
+#' cohort <- define_study_cohort(con, target_outcome = "all_cause_readmission_30d", table_name = "study_cohort")
+#' # Counts of earlier records per look-back window; define_study_cohort() wrote cohort 1
+#' features <- extract_patient_features(con, cohort_id = 1, lookback_days = c(30, 365))
+#' head(features[, c("person_id", "age_at_index", "condition_count_365d", "drug_count_365d")])
+#' DBI::dbDisconnect(con, shutdown = TRUE)
+#' unlink(db)
 #' @export
 extract_patient_features <- function(con,
                                      cohort_id = NULL,

@@ -251,6 +251,15 @@ evaluate_at_capacity <- function(y, prob, top_fraction = 0.10, cutoff = NULL) {
 #' @param l2 ridge penalty.
 #' @return A list of class `omop_loso_transport` with `per_site`, `summary`, `predictions` and `settings`.
 #'   The R sampling and bootstrap draws come from R's RNG, so they differ from the Python twin for the same seed.
+#' @examples
+#' source(system.file("examples", "small_cdm.R", package = "omopduckdb"))   # small_cdm(): a synthetic database
+#' # Does the model travel? Train on two sites, score the third, for each site in turn
+#' sites <- c("Site A" = small_cdm(seed = 1), "Site B" = small_cdm(seed = 2), "Site C" = small_cdm(seed = 3))
+#' rows <- do.call(rbind, lapply(names(sites), function(s) cbind(site_anon = s, small_cohort(sites[[s]]))))
+#' loso <- evaluate_loso_transport(rows, n_bootstraps = 20)
+#' loso$per_site[, c("site", "n", "n_events", "auroc", "auroc_lo", "auroc_hi", "oe_ratio")]
+#' loso$summary
+#' unlink(sites)
 #' @export
 evaluate_loso_transport <- function(features_df, site_col = "site_anon", feature_cols = NULL, label_col = "y",
                                     balance_ratio = 1.0, score_natural = TRUE, calibration = "prior_shift",

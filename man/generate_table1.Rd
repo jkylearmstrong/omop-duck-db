@@ -52,3 +52,17 @@ A list containing:
 \description{
 Generates standard epidemiological Table 1 descriptive statistics and Table 1b completeness audit.
 }
+\examples{
+source(system.file("examples", "small_cdm.R", package = "omopduckdb"))   # small_cdm(): a synthetic database
+db <- small_cdm()
+con <- DBI::dbConnect(duckdb::duckdb(), dbdir = db)
+cohort <- define_study_cohort(con, target_outcome = "all_cause_readmission_30d", table_name = "study_cohort")
+features <- extract_benchmark_features(con, "study_cohort")
+tables <- generate_table1(features, strata_col = "y", continuous_vars = c("age_at_index", "lab_creatinine"),
+                          categorical_vars = c("female", "elix_chf"),
+                          strata_labels = list("0" = "Not readmitted", "1" = "Readmitted"))
+tables$table1
+tables$table1b    # completeness of the same variables
+DBI::dbDisconnect(con, shutdown = TRUE)
+unlink(db)
+}

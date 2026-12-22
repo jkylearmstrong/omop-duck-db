@@ -37,7 +37,29 @@ NULL
 #' @param competing_event Integer indicator value representing competing event (default 2L).
 #' @param competing_risk_col Optional separate binary column indicating competing event.
 #'
+#' @section What to pass:
+#' Pass one summary per site, `list(log_hr =, se =, n_patients =, n_events =)`, from a Cox model fitted there, as in the example.
+#' **Known limitation:** when it is given patient rows, it does not fit a Cox model. The site value is then the log ratio of the two
+#' groups' event proportions, which ignores follow-up time and is usually closer to 1 than the hazard ratio (without `group_col`, it
+#' is the log event proportion); the cause-specific and Fine-Gray columns hold that same number. Do not report it as a hazard ratio.
+#'
 #' @return An object of class `c("omop_federated_survival", "list")`.
+#' @examples
+#' # At each site: a Cox model on local rows; only the log hazard ratio, its standard error and two counts are shared
+#' site_summary <- function(seed) {
+#'   set.seed(seed)
+#'   treated <- rbinom(200, 1, 0.5)
+#'   days <- rexp(200, 0.02 * exp(0.5 * treated))
+#'   local <- data.frame(treated, time = pmin(days, 90), event = as.integer(days < 90))
+#'   cox <- summary(survival::coxph(survival::Surv(time, event) ~ treated, data = local))$coefficients
+#'   list(log_hr = cox[1, "coef"], se = cox[1, "se(coef)"], n_patients = nrow(local), n_events = sum(local$event))
+#' }
+#' if (requireNamespace("survival", quietly = TRUE)) {
+#'   pooled <- consortium_survival_meta_analysis(list("Site A" = site_summary(1), "Site B" = site_summary(2), "Site C" = site_summary(3)))
+#'   print(pooled$pooled_hr)
+#'   print(pooled$pooled_hr_ci)
+#'   print(pooled$site_estimates)
+#' }
 #' @export
 consortium_survival_meta_analysis <- function(site_data,
                                              time_col = "time",

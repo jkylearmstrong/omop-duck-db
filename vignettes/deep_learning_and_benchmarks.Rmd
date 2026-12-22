@@ -45,6 +45,8 @@ tiers = capacity_risk_tiers(res.predictions["p"], top_fraction=0.10)       # "th
 ```
 
 
+To train across sites without pooling the rows (FedAvg / FedProx, experimental), see `vignette("sister_site_guide")`, section 5b.
+
 ## Area features in the tensors
 
 How to build area-level features, and why they are fitted on the training sites only, is in `vignette("ml_bridge")`, "Add your own

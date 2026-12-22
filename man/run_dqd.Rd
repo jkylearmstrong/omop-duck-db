@@ -38,3 +38,14 @@ A list with \code{Metadata}, \code{Overview}, and \code{CheckResults}.
 Executes vectorized pure-SQL OHDSI DQD checks (conformance, completeness, plausibility,
 and temporal logic) directly in DuckDB and optionally writes standard OHDSI DQD JSON.
 }
+\examples{
+source(system.file("examples", "small_cdm.R", package = "omopduckdb"))   # small_cdm(): a synthetic database
+db <- small_cdm()
+con <- DBI::dbConnect(duckdb::duckdb(), dbdir = db)
+dqd <- run_dqd(con)
+unlist(dqd$Overview)
+# The checks that failed, if any
+Filter(function(check) check$failed, dqd$CheckResults)
+DBI::dbDisconnect(con, shutdown = TRUE)
+unlink(db)
+}

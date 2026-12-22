@@ -52,16 +52,27 @@
 #' @return Invisibly, `db_path`, with attributes `date_audit` and `orphans_dropped` (rows dropped per table because
 #'   their patient is missing from DEMOGRAPHIC).
 #' @examples
-#' \dontrun{
-#' # source_dir holds the PCORnet CSVs (demographic.csv, encounter.csv, diagnosis.csv, ...)
-#' db <- "omop_site.duckdb"
-#' build_schema(db_path = db)
-#' load_vocabulary("path/to/athena_vocabulary", db_path = db)
-#' res <- etl_pcornet("path/to/pcornet_csv", db, site_id = 1)
-#' attr(res, "orphans_dropped")   # rows dropped because their patient is missing from DEMOGRAPHIC
-#' # a second full run refuses unless overwrite = TRUE
-#' etl_pcornet("path/to/pcornet_csv", db, site_id = 1, overwrite = TRUE)
-#' }
+#' # Two patients in PCORnet's CSV layout
+#' raw <- tempfile("pcornet")
+#' dir.create(raw)
+#' writeLines(c("PATID,BIRTH_DATE,SEX,RACE,HISPANIC", "P1,1960-06-15,F,05,N", "P2,1975-02-01,M,03,N"),
+#'            file.path(raw, "demographic.csv"))
+#' writeLines(c("ENCOUNTERID,PATID,ENC_TYPE,ADMIT_DATE,DISCHARGE_DATE,DISCHARGE_STATUS",
+#'              "E1,P1,IP,2019-03-01,2019-03-05,HO", "E2,P2,AV,2019-04-02,2019-04-02,HO"), file.path(raw, "encounter.csv"))
+#' writeLines(c("DIAGNOSISID,PATID,ENCOUNTERID,DX_TYPE,DX,DX_DATE,PDX", "D1,P1,E1,10,E11.9,2019-03-01,P"),
+#'            file.path(raw, "diagnosis.csv"))
+#'
+#' db <- tempfile(fileext = ".duckdb")
+#' build_schema(db_path = db)      # then load_vocabulary(), so that codes reach standard concepts
+#' res <- etl_pcornet(raw, db, site_id = 1, site_anon = "Site A")
+#' attr(res, "orphans_dropped")    # rows dropped because their patient is missing from DEMOGRAPHIC
+#' con <- omop_connect(db, read_only = TRUE, auto_attach_vocab = FALSE)
+#' DBI::dbGetQuery(con, "SELECT visit_occurrence_id, person_id, visit_concept_id, visit_start_date FROM visit_occurrence")
+#' DBI::dbDisconnect(con, shutdown = TRUE)
+#'
+#' # A second full run refuses unless overwrite = TRUE
+#' try(etl_pcornet(raw, db, site_id = 1))
+#' unlink(c(db, raw), recursive = TRUE)
 #' @export
 etl_pcornet <- function(
     source_dir,

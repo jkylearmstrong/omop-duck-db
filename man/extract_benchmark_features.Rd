@@ -151,3 +151,14 @@ Chains the Elixhauser, prior-utilization and medication-class extractors and add
 lab means \strong{and} latest in-stay values (\verb{lab_<name>}, \verb{lab_<name>_last}), CKD-EPI 2021 eGFR, anion gap and the
 discharge disposition. Same function as \code{omop_etl.extract_benchmark_features}.
 }
+\examples{
+source(system.file("examples", "small_cdm.R", package = "omopduckdb"))   # small_cdm(): a synthetic database
+db <- small_cdm()
+con <- DBI::dbConnect(duckdb::duckdb(), dbdir = db)
+cohort <- define_study_cohort(con, target_outcome = "all_cause_readmission_30d", table_name = "study_cohort")
+features <- extract_benchmark_features(con, "study_cohort")
+dim(features)
+head(features[, c("person_id", "y", "age_at_index", "elix_chf", "med_metformin", "lab_creatinine", "lab_egfr")])
+DBI::dbDisconnect(con, shutdown = TRUE)
+unlink(db)
+}
