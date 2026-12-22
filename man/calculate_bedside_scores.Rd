@@ -29,3 +29,12 @@ Calculates standardized clinical risk scores directly in DuckDB:
 \item CHA2DS2-VASc (Thromboembolism and stroke risk in cardiovascular disease)
 }
 }
+\details{
+Labs are the bundled concept sets (\code{load_concept_set("labs/<name>")}), looked up by LOINC code in the connected vocabulary;
+the source text of a row is read only when the row has no standard concept. Conditions are SNOMED ancestors with everything
+below them in \code{concept_ancestor} (without that table, only the ancestors themselves and a few common codes count).
+Values are taken to be in conventional units (g/dL, mmol/L, mg/dL): run \code{\link[=detect_unit_discordance]{detect_unit_discordance()}} first when sites differ.
+HOSPITAL gives 0 points for 0-1 admissions in the previous year, 2 for 2-5 and 5 for more than 5; it uses the lowest
+hemoglobin and sodium of the stay (the published score uses the value at discharge) and counts every index stay as urgent.
+SOFA covers four of its six organ systems (platelets, bilirubin, creatinine, mean arterial pressure).
+}

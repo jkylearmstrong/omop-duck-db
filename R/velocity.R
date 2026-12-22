@@ -27,16 +27,15 @@ REQUIRED_VELOCITY_INPUTS <- c(
 
 #' Default measurement concepts used by [extract_velocity_features()]
 #'
-#' Standard OMOP concepts (LOINC): heart rate, systolic BP, diastolic BP, BUN, serum creatinine.
+#' Vitals are one standard concept each (heart rate, systolic BP, diastolic BP); labs are the bundled concept sets
+#' (`load_concept_set("labs/<name>")`).
 #' @format A named list of integer vectors.
 #' @export
-VELOCITY_CONCEPTS <- list(heart_rate = 3027018L, systolic_bp = 3004249L, diastolic_bp = 3012888L,
-                          lab_bun = 3013682L, lab_creatinine = 3016723L,
-                          lab_sodium = c(3019550L, 3014576L), lab_potassium = c(3023103L, 3028437L),
-                          lab_chloride = c(3014576L, 3010813L), lab_bicarbonate = c(3007220L, 3016462L),
-                          lab_anion_gap = c(3037278L, 3013444L, 3020564L),
-                          lab_egfr = c(40764999L, 1619025L, 36306178L, 36303797L),
-                          lab_glucose = c(3004501L, 3000483L))
+VELOCITY_CONCEPTS <- c(
+  list(heart_rate = 3027018L, systolic_bp = 3004249L, diastolic_bp = 3012888L),
+  lapply(c(lab_bun = "bun", lab_creatinine = "creatinine", lab_sodium = "sodium", lab_potassium = "potassium",
+           lab_chloride = "chloride", lab_bicarbonate = "bicarbonate", lab_anion_gap = "anion_gap", lab_egfr = "egfr",
+           lab_glucose = "glucose"), .lab_ids))
 
 .fill <- function(x, v) { x[is.na(x)] <- v; x }
 .clip <- function(x, lower = -Inf, upper = Inf) pmin(pmax(x, lower), upper)  # NA stays NA

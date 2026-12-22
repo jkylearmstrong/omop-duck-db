@@ -13,8 +13,17 @@ from typing import Any, Sequence
 import duckdb
 import pandas as pd
 
+from omop_etl.clinical_concepts import condition_predicate, lab_predicate
 from omop_etl.comorbidity import extract_charlson_index
-from omop_etl._log import get_logger as _debug_log
+
+
+#: ICD-10-CM C00-C97 and ICD-9-CM 140-209 source codes, with or without the dot.
+_CANCER_ICD = r"^(C[0-9][0-9A-B]|(1[4-9][0-9]|20[0-9])([.]?[0-9]{1,2})?$)"
+
+
+def _hospital_admissions(n: int) -> int:
+    """HOSPITAL points for admissions in the previous year: 0-1 -> 0, 2-5 -> 2, more than 5 -> 5 (Donze et al. 2016)."""
+    return 5 if n > 5 else 2 if n >= 2 else 0
 
 
 def calculate_bedside_scores(
@@ -23,6 +32,14 @@ def calculate_bedside_scores(
     scores: Sequence[str] = ("lace", "hospital", "chads_vasc", "sofa"),
 ) -> pd.DataFrame:
     """Calculate clinical bedside risk scores for an index cohort in DuckDB.
+
+    Labs are the bundled concept sets (``concept_sets/labs``), looked up by LOINC code in the connected vocabulary; the source
+    text of a row is read only when the row has no standard concept. Conditions are SNOMED ancestors with everything below them
+    in ``concept_ancestor`` (without that table, only the ancestors themselves and a few common codes count). Values are taken to
+    be in conventional units (g/dL, mmol/L, mg/dL): run ``detect_unit_discordance`` first when sites differ. HOSPITAL gives 0
+    points for 0-1 admissions in the previous year, 2 for 2-5 and 5 for more than 5; it uses the lowest hemoglobin and sodium of
+    the stay (the published score uses the value at discharge) and counts every index stay as urgent. SOFA covers four of its six
+    organ systems (platelets, bilirubin, creatinine, mean arterial pressure).
 
     Args:
         con: Active DuckDB connection with populated OMOP CDM tables.
@@ -143,37 +160,19 @@ def calculate_bedside_scores(
             # Check labs during stay (Hemoglobin < 12, Sodium < 135)
             # Procedures during stay
             # Oncology diagnosis in prior 365 days
-            # Defensive check for concept_ancestor table
-            anc_ref = None
-            for cand in ("concept_ancestor", "central_vocab.main.concept_ancestor", "central_vocab.concept_ancestor"):
-                try:
-                    con.execute(f"SELECT 1 FROM {cand} LIMIT 0")
-                    anc_ref = cand
-                    break
-                except Exception as _exc:
-                    _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
-            onc_anc_expr = (
-                f"cond.condition_concept_id IN (SELECT descendant_concept_id FROM {anc_ref} WHERE ancestor_concept_id = 443392)"
-                if anc_ref
-                else "cond.condition_concept_id = 443392"
-            )
-
             hosp_metrics = con.execute(f"""
                 SELECT 
                     c.person_id,
                     c.cohort_start_date,
                     -- Low hemoglobin (< 12 g/dL) during stay
                     MAX(CASE 
-                        WHEN m.measurement_concept_id IN (3000963, 3004501, 3010813, 3023103, 3023599) 
-                             OR m.measurement_source_value ILIKE '%hemo%' 
-                             OR m.measurement_source_value ILIKE '%hgb%'
+                        WHEN {lab_predicate(con, "hemoglobin")}
                         THEN CASE WHEN m.value_as_number < 12.0 THEN 1 ELSE 0 END
                         ELSE 0 
                     END) AS low_hemoglobin,
                     -- Low sodium (< 135 mEq/L) during stay
                     MAX(CASE 
-                        WHEN m.measurement_concept_id IN (3019550, 3000285, 3014576) 
-                             OR m.measurement_source_value ILIKE '%sodium%'
+                        WHEN {lab_predicate(con, "sodium")}
                         THEN CASE WHEN m.value_as_number < 135.0 THEN 1 ELSE 0 END
                         ELSE 0 
                     END) AS low_sodium,
@@ -181,15 +180,8 @@ def calculate_bedside_scores(
                     MAX(CASE WHEN pr.procedure_occurrence_id IS NOT NULL THEN 1 ELSE 0 END) AS had_procedure,
                     -- Oncology diagnosis in 1-year lookback (neoplasm / cancer)
                     MAX(CASE 
-                        WHEN {onc_anc_expr}
-                             OR cond.condition_source_value ILIKE 'C%' 
-                             OR cond.condition_source_value ILIKE '14%'
-                             OR cond.condition_source_value ILIKE '15%'
-                             OR cond.condition_source_value ILIKE '16%'
-                             OR cond.condition_source_value ILIKE '17%'
-                             OR cond.condition_source_value ILIKE '18%'
-                             OR cond.condition_source_value ILIKE '19%'
-                             OR cond.condition_source_value ILIKE '20%'
+                        WHEN {condition_predicate(con, "malignancy")}
+                             OR regexp_matches(upper(cond.condition_source_value), '{_CANCER_ICD}')
                         THEN 1 ELSE 0 
                     END) AS oncology_history,
                     -- Prior inpatient admissions in past 365 days
@@ -227,7 +219,7 @@ def calculate_bedside_scores(
             s_pts = base_df["low_sodium"] * 1
             p_pts = base_df["had_procedure"] * 1
             i_pts = 1  # Inpatient index stay acuity
-            t_pts = base_df["prior_admissions"].apply(lambda n: 2 if n >= 2 else (1 if n == 1 else 0))
+            t_pts = base_df["prior_admissions"].apply(_hospital_admissions)
             los_pts = base_df["los_days"].apply(lambda d: 2 if d >= 5 else 0)
 
             base_df["hospital_score"] = (h_pts + o_pts + s_pts + p_pts + i_pts + t_pts + los_pts).astype(int)
@@ -237,26 +229,26 @@ def calculate_bedside_scores(
 
         # ------------------------------------------------------------- CHA2DS2-VASc
         if any(k in scores_lower for k in ("chads_vasc", "cha_ds_vasc", "cha2ds2_vasc")):
-            chads_df = con.execute("""
+            chads_df = con.execute(f"""
                 SELECT 
                     c.person_id,
                     c.cohort_start_date,
                     date_sub('year', make_date(p.year_of_birth, COALESCE(p.month_of_birth, 1), COALESCE(p.day_of_birth, 1)), c.cohort_start_date) AS age,
                     CASE WHEN p.gender_concept_id = 8532 THEN 1 ELSE 0 END AS is_female,
                     -- Congestive heart failure (1 pt)
-                    MAX(CASE WHEN cond.condition_concept_id IN (316139, 434056, 433435, 4185932, 314378) 
+                    MAX(CASE WHEN {condition_predicate(con, "heart_failure")} 
                              OR cond.condition_source_value ILIKE 'I50%' OR cond.condition_source_value ILIKE '428%' THEN 1 ELSE 0 END) AS chf,
                     -- Hypertension (1 pt)
-                    MAX(CASE WHEN cond.condition_concept_id IN (316866, 320128, 4326442) 
+                    MAX(CASE WHEN {condition_predicate(con, "hypertension")} 
                              OR cond.condition_source_value ILIKE 'I10%' OR cond.condition_source_value ILIKE '401%' THEN 1 ELSE 0 END) AS ht,
                     -- Diabetes (1 pt)
-                    MAX(CASE WHEN cond.condition_concept_id IN (201826, 443238, 316866) 
+                    MAX(CASE WHEN {condition_predicate(con, "diabetes")} 
                              OR cond.condition_source_value ILIKE 'E11%' OR cond.condition_source_value ILIKE '250%' THEN 1 ELSE 0 END) AS dm,
                     -- Stroke / TIA / Thromboembolism (2 pts)
-                    MAX(CASE WHEN cond.condition_concept_id IN (443454, 4253880, 372924, 375557, 4310564) 
+                    MAX(CASE WHEN {condition_predicate(con, "stroke_tia")} 
                              OR cond.condition_source_value ILIKE 'I63%' OR cond.condition_source_value ILIKE 'G45%' OR cond.condition_source_value ILIKE '434%' THEN 1 ELSE 0 END) AS stroke,
                     -- Vascular disease (1 pt)
-                    MAX(CASE WHEN cond.condition_concept_id IN (312327, 4329847, 4030506) 
+                    MAX(CASE WHEN {condition_predicate(con, "vascular_disease")} 
                              OR cond.condition_source_value ILIKE 'I21%' OR cond.condition_source_value ILIKE 'I70%' OR cond.condition_source_value ILIKE '410%' THEN 1 ELSE 0 END) AS vasc
                 FROM _score_cohort c
                 JOIN person p ON p.person_id = c.person_id
@@ -290,18 +282,18 @@ def calculate_bedside_scores(
         # ------------------------------------------------------------- SOFA Score
         if "sofa" in scores_lower:
             # Derives organ failure components from acute stay labs and vitals
-            sofa_metrics = con.execute("""
+            sofa_metrics = con.execute(f"""
                 SELECT 
                     c.person_id,
                     c.cohort_start_date,
                     -- Platelets (< 150 -> 1, < 100 -> 2, < 50 -> 3, < 20 -> 4)
-                    MIN(CASE WHEN m.measurement_concept_id IN (3024929, 3013650, 3007461) OR m.measurement_source_value ILIKE '%platelet%' THEN m.value_as_number END) AS min_platelets,
+                    MIN(CASE WHEN {lab_predicate(con, "platelets")} THEN m.value_as_number END) AS min_platelets,
                     -- Bilirubin (1.2-1.9 -> 1, 2.0-5.9 -> 2, 6.0-11.9 -> 3, >= 12 -> 4)
-                    MAX(CASE WHEN m.measurement_concept_id IN (3024128, 3017614) OR m.measurement_source_value ILIKE '%bilirubin%' THEN m.value_as_number END) AS max_bilirubin,
+                    MAX(CASE WHEN {lab_predicate(con, "bilirubin_total")} THEN m.value_as_number END) AS max_bilirubin,
                     -- Creatinine (1.2-1.9 -> 1, 2.0-3.4 -> 2, 3.5-4.9 -> 3, >= 5.0 -> 4)
-                    MAX(CASE WHEN m.measurement_concept_id IN (3016723, 3001802) OR m.measurement_source_value ILIKE '%creatinine%' THEN m.value_as_number END) AS max_creatinine,
+                    MAX(CASE WHEN {lab_predicate(con, "creatinine")} THEN m.value_as_number END) AS max_creatinine,
                     -- Mean Arterial Pressure (MAP < 70 -> 1)
-                    MIN(CASE WHEN m.measurement_concept_id IN (3027597, 21492241) OR m.measurement_source_value ILIKE '%map%' THEN m.value_as_number END) AS min_map
+                    MIN(CASE WHEN {lab_predicate(con, "mean_bp")} THEN m.value_as_number END) AS min_map
                 FROM _score_cohort c
                 LEFT JOIN measurement m
                   ON m.person_id = c.person_id

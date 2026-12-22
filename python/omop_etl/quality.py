@@ -20,6 +20,7 @@ from omop_etl.measurement_filter import DEFAULT_PHYSIOLOGIC_BOUNDS
 from omop_etl.sqlsafe import check_ident
 from omop_etl._duckdb_compat import fetchone
 from omop_etl._log import get_logger as _debug_log
+from omop_etl.clinical_concepts import lab_ids
 
 __all__ = [
     "audit_code_list_coverage",
@@ -686,14 +687,14 @@ def dqd_summary(
 
 
 KNOWN_UNIT_CONVERSIONS = {
-    "creatinine": {"ratio": 88.42, "target": "mg/dL", "alt": "umol/L", "concept_ids": (3016723, 3015632, 3020564), "thresh": 15.0},
-    "glucose": {"ratio": 18.016, "target": "mg/dL", "alt": "mmol/L", "concept_ids": (3004501, 3000483), "thresh": 25.0},
-    "bilirubin_total": {"ratio": 17.1, "target": "mg/dL", "alt": "umol/L", "concept_ids": (3024128, 3024561), "thresh": 10.0},
-    "calcium": {"ratio": 4.008, "target": "mg/dL", "alt": "mmol/L", "concept_ids": (3019550, 3014576), "thresh": 5.0},
-    "bun": {"ratio": 2.801, "target": "mg/dL", "alt": "mmol/L", "concept_ids": (3013682, 3004295), "thresh": 15.0},
-    "albumin": {"ratio": 10.0, "target": "g/dL", "alt": "g/L", "concept_ids": (3024561, 3013721), "thresh": 12.0},
-    "wbc": {"ratio": 1000.0, "target": "10*3/uL", "alt": "cells/uL", "concept_ids": (3000905, 3010813), "thresh": 300.0},
-    "platelets": {"ratio": 1000.0, "target": "10*3/uL", "alt": "cells/uL", "concept_ids": (3024929, 3007461), "thresh": 1500.0},
+    "creatinine": {"ratio": 88.42, "target": "mg/dL", "alt": "umol/L", "concept_ids": (*lab_ids("creatinine"), 3020564), "thresh": 15.0},
+    "glucose": {"ratio": 18.016, "target": "mg/dL", "alt": "mmol/L", "concept_ids": lab_ids("glucose"), "thresh": 25.0},
+    "bilirubin_total": {"ratio": 17.1, "target": "mg/dL", "alt": "umol/L", "concept_ids": lab_ids("bilirubin_total"), "thresh": 10.0},
+    "calcium": {"ratio": 4.008, "target": "mg/dL", "alt": "mmol/L", "concept_ids": lab_ids("calcium"), "thresh": 5.0},
+    "bun": {"ratio": 2.801, "target": "mg/dL", "alt": "mmol/L", "concept_ids": lab_ids("bun"), "thresh": 15.0},
+    "albumin": {"ratio": 10.0, "target": "g/dL", "alt": "g/L", "concept_ids": lab_ids("albumin"), "thresh": 12.0},
+    "wbc": {"ratio": 1000.0, "target": "10*3/uL", "alt": "cells/uL", "concept_ids": lab_ids("wbc"), "thresh": 300.0},
+    "platelets": {"ratio": 1000.0, "target": "10*3/uL", "alt": "cells/uL", "concept_ids": lab_ids("platelets"), "thresh": 1500.0},
 }
 
 
