@@ -48,13 +48,22 @@ When \code{sanitize_cpt4 = TRUE}, CPT4 concept names are automatically
 sanitized to \code{'CPT4 ' || concept_code}.
 }
 \examples{
-\dontrun{
-# vocab_dir holds the Athena download (CONCEPT.csv, CONCEPT_RELATIONSHIP.csv, ... tab-separated)
-db <- "omop_cdm.duckdb"
+# A two-concept vocabulary folder in Athena's format (tab-separated); a real one is downloaded from athena.ohdsi.org
+vocab_dir <- tempfile("vocabulary")
+dir.create(vocab_dir)
+concept <- data.frame(
+  concept_id = c(201826, 35206882),
+  concept_name = c("Type 2 diabetes mellitus", "Type 2 diabetes mellitus without complications"),
+  domain_id = "Condition", vocabulary_id = c("SNOMED", "ICD10CM"), concept_class_id = c("Disorder", "5-char billing code"),
+  standard_concept = c("S", ""), concept_code = c("44054006", "E11.9"),
+  valid_start_date = "19700101", valid_end_date = "20991231", invalid_reason = "")
+write.table(concept, file.path(vocab_dir, "CONCEPT.csv"), sep = "\t", quote = FALSE, row.names = FALSE)
+
+db <- tempfile(fileext = ".duckdb")
 build_schema(db_path = db)
-ok <- load_vocabulary("path/to/athena_vocabulary", db_path = db)
+ok <- load_vocabulary(vocab_dir, db_path = db)
 if (!ok) stop("the vocabulary is incomplete: see the warning for the tables that failed")
-# reload two tables only
-load_vocabulary("path/to/athena_vocabulary", db_path = db, tables = c("concept", "concept_relationship"))
-}
+# After a new Athena release, reload one table only
+load_vocabulary(vocab_dir, db_path = db, tables = "concept")
+unlink(c(db, vocab_dir), recursive = TRUE)
 }

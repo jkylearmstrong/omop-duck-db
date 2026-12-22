@@ -463,6 +463,16 @@
 #'   Sites with a far-future sentinel (e.g. 2099-12-31) should pass an explicit upper bound.
 #' @param date_fail_threshold_pct The check fails when the violating share exceeds this percentage (default 0).
 #' @return A list with `Metadata`, `Overview`, and `CheckResults`.
+#' @examples
+#' source(system.file("examples", "small_cdm.R", package = "omopduckdb"))   # small_cdm(): a synthetic database
+#' db <- small_cdm()
+#' con <- DBI::dbConnect(duckdb::duckdb(), dbdir = db)
+#' dqd <- run_dqd(con)
+#' unlist(dqd$Overview)
+#' # The checks that failed, if any
+#' Filter(function(check) check$failed, dqd$CheckResults)
+#' DBI::dbDisconnect(con, shutdown = TRUE)
+#' unlink(db)
 #' @export
 run_dqd <- function(con,
                     output_json = NULL,

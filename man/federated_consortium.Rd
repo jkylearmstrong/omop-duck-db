@@ -22,3 +22,14 @@ Orchestrates multi-site observational analytics across independent site database
 Provides unified querying and one-call generation of federated Table 1 (demographics & clinical profiles)
 and Table 2 (missingness audits).
 }
+\examples{
+source(system.file("examples", "small_cdm.R", package = "omopduckdb"))   # small_cdm(): a synthetic database
+# For a hub that may hold every site's database; see federated_meta_analysis() when it may not
+sites <- c("Site A" = small_cdm(seed = 1), "Site B" = small_cdm(seed = 2), "Site C" = small_cdm(seed = 3))
+fc <- federated_consortium(sites)
+consortium_site_summaries(fc)
+consortium_query(fc, "SELECT site_anon, avg(value_as_number) AS mean_creatinine FROM v_measurement
+                      WHERE measurement_concept_id = 3016723 GROUP BY ALL ORDER BY ALL")
+consortium_close(fc)
+unlink(sites)
+}

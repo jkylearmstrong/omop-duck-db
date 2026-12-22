@@ -26,3 +26,12 @@ Attaches multiple site DuckDB databases in read-only mode and generates unified
 \verb{v_*} views (e.g. \code{v_person}, \code{v_visit_occurrence}) with \code{site_id} and \code{site_anon}
 provenance columns. Optionally attaches a central Athena vocabulary.
 }
+\examples{
+source(system.file("examples", "small_cdm.R", package = "omopduckdb"))   # small_cdm(): a synthetic database
+sites <- c("Site A" = small_cdm(seed = 1), "Site B" = small_cdm(seed = 2), "Site C" = small_cdm(seed = 3))
+con <- create_federated_consortium(sites)
+# Every v_ view holds the rows of all sites, labelled by site_anon
+DBI::dbGetQuery(con, "SELECT site_anon, count(*) AS stays FROM v_visit_occurrence GROUP BY ALL ORDER BY ALL")
+DBI::dbDisconnect(con, shutdown = TRUE)
+unlink(sites)
+}

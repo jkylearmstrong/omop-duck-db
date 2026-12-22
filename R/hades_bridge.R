@@ -144,6 +144,16 @@ checkpoint_database <- function(db_path) {
 #' @param cohort_table Cohort table name in OHDSI cohort format (default `"cohort"`).
 #' @return A data.frame with columns `check`, `ok`, `detail` and class `hades_preflight`; the attribute
 #'   `all_ok` is `TRUE` when every check passed.
+#' @examples
+#' source(system.file("examples", "small_cdm.R", package = "omopduckdb"))   # small_cdm(): a synthetic database
+#' db <- small_cdm()
+#' con <- DBI::dbConnect(duckdb::duckdb(), dbdir = db)
+#' cohort <- define_study_cohort(con, target_outcome = "all_cause_readmission_30d")   # writes the OMOP cohort table
+#' DBI::dbDisconnect(con, shutdown = TRUE)    # DatabaseConnector opens the file itself, so close it first
+#' check <- hades_preflight(db)
+#' check
+#' attr(check, "all_ok")
+#' unlink(db)
 #' @export
 hades_preflight <- function(db_path,
                             cdm_database_schema = "main",

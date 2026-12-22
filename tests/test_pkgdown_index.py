@@ -85,3 +85,15 @@ def test_every_guide_is_listed_once_and_old_addresses_redirect():
 def test_titles_are_not_numbered():
     """pkgdown renders titles as markdown, so "1. ETL" would become a list item inside the heading."""
     assert not [t for t in [*PARTS, *SECTIONS] if re.match(r"\d+\.\s", t)]
+
+
+def test_start_here_functions_have_an_example_that_runs():
+    without = []
+    for entry in SECTIONS[START]:
+        if entry == "omopduckdb-package":  # the package overview
+            continue
+        text = (ROOT / "man" / f"{PAGE[entry]}.Rd").read_text(encoding="utf-8")
+        _, _, example = text.partition("\\examples{")
+        if not example.strip() or example.lstrip().startswith("\\dontrun{"):
+            without.append(entry)
+    assert not without, f"add an example that runs in R CMD check (inst/examples/small_cdm.R has a small database): {without}"

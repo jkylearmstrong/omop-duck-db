@@ -44,3 +44,28 @@ Pools Cox Proportional Hazard Ratios across participating consortium sites using
 DerSimonian-Laird random-effects meta-analysis and builds pooled Kaplan-Meier survival curves
 and Aalen-Johansen Cumulative Incidence Functions (CIF) for competing risks with automatic small-cell suppression (< 11).
 }
+\section{What to pass}{
+
+Pass one summary per site, \code{list(log_hr =, se =, n_patients =, n_events =)}, from a Cox model fitted there, as in the example.
+\strong{Known limitation:} when it is given patient rows, it does not fit a Cox model. The site value is then the log ratio of the two
+groups' event proportions, which ignores follow-up time and is usually closer to 1 than the hazard ratio (without \code{group_col}, it
+is the log event proportion); the cause-specific and Fine-Gray columns hold that same number. Do not report it as a hazard ratio.
+}
+
+\examples{
+# At each site: a Cox model on local rows; only the log hazard ratio, its standard error and two counts are shared
+site_summary <- function(seed) {
+  set.seed(seed)
+  treated <- rbinom(200, 1, 0.5)
+  days <- rexp(200, 0.02 * exp(0.5 * treated))
+  local <- data.frame(treated, time = pmin(days, 90), event = as.integer(days < 90))
+  cox <- summary(survival::coxph(survival::Surv(time, event) ~ treated, data = local))$coefficients
+  list(log_hr = cox[1, "coef"], se = cox[1, "se(coef)"], n_patients = nrow(local), n_events = sum(local$event))
+}
+if (requireNamespace("survival", quietly = TRUE)) {
+  pooled <- consortium_survival_meta_analysis(list("Site A" = site_summary(1), "Site B" = site_summary(2), "Site C" = site_summary(3)))
+  print(pooled$pooled_hr)
+  print(pooled$pooled_hr_ci)
+  print(pooled$site_estimates)
+}
+}

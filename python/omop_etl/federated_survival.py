@@ -136,6 +136,11 @@ def consortium_survival_meta_analysis(
     - Cumulative Incidence Functions (CIF) via Aalen-Johansen estimator under competing risks.
     - Cause-specific hazards and Fine-Gray subdistribution hazard meta-analysis across consortium partners.
 
+    Pass one summary per site (``{"log_hr": ..., "se": ..., "n_patients": ..., "n_events": ...}``) from a Cox model fitted there.
+    Known limitation: given patient rows, no Cox model is fitted. The site value is then the log ratio of the two groups' event
+    proportions, which ignores follow-up time (without ``group_col``, the log event proportion), and the cause-specific and Fine-Gray
+    columns hold that same number. Do not report it as a hazard ratio; use :func:`omop_etl.federated_learning.federated_cox` instead.
+
     Args:
         site_data: Combined DataFrame with site, time, event columns, or mapping of site names to
             site DataFrames or site summary dictionaries containing log_hr, se, and risk tables.

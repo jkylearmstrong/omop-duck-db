@@ -133,3 +133,15 @@ test_that("from_sql / import_omop stream a DBI source to Parquet and DuckDB", {
   expect_equal(res$rows[res$table == "person"], 2)
   expect_true(is.na(res$rows[res$table == "measurement"]))
 })
+
+test_that("import_omop works when the server has every requested table", {
+  skip_if_not_installed("duckdb")
+  source(system.file("examples", "small_cdm.R", package = "omopduckdb"), local = TRUE)
+  server <- small_cdm(n = 20)
+  out <- tempfile(fileext = ".duckdb")
+  src <- DBI::dbConnect(duckdb::duckdb(), dbdir = server, read_only = TRUE)
+  on.exit({ DBI::dbDisconnect(src, shutdown = TRUE); unlink(c(server, out)) })
+  res <- import_omop(src, out, schema = "main", tables = c("person", "visit_occurrence"))
+  expect_setequal(res$table, c("person", "visit_occurrence"))
+  expect_equal(res$rows[res$table == "person"], 20)
+})
