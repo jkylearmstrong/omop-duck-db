@@ -554,13 +554,44 @@ def test_narrative_banner_recommendation_formalizations_and_leads(records, tmp_p
 
 def test_findings_number_check_covers_narrative_leads_and_recommendation(records, tmp_path):
     led = M.collect_results([f"R1={records / 'R1'}"])
-    for bad_cfg in (
-        {"narrative_chapter": {"title": "Story", "sections": [{"heading": "A", "paragraphs": ["Unbacked 0.98765."]}]}},
-        {"section_leads": {"D1_leaderboard": "Unbacked lead 0.98765."}},
-        {"recommendation": {"title": "Rec", "paragraphs": ["Unbacked rec 0.98765."]}},
-    ):
-        with pytest.raises(ValueError, match="0.98765"):
+    # Standard whole phrases pass in every checked field, including custom allowed_numbers
+    ok_cfg = {
+        "findings": ["30-day readmission with 95% CI at top 10% capacity."],
+        "banner": "30-day readmission and 365-day lookback with top 5% and top 20% tiers.",
+        "executive_narrative": ["Tracks 30-day readmission across 95% CI bounds (v99.1)."],
+        "narrative_chapter": {"title": "Story", "sections": [{"heading": "A", "paragraphs": ["30-day readmission at top 10%."]}]},
+        "formalizations": {
+            "title": "Math",
+            "intro": "30-day readmission formulation.",
+            "items": [{"name": "Gate", "formula": "x", "parameters": "p", "interpretation": "Evaluates 30-day readmission (95% CI)."}],
+        },
+        "section_leads": {"D1_leaderboard": "30-day readmission overview over 365-day history."},
+        "recommendation": {"title": "Rec", "paragraphs": ["Evaluate 30-day readmission at top 10%."]},
+        "allowed_numbers": ["v99.1"],
+    }
+    M.render_model_comparison_report(led, tmp_path / "ok", config=ok_cfg, figures=False, strict_findings=True)
+
+    # Bare "30" or bare "95%" are NOT exempted by "30-day" / "95% CI"
+    with pytest.raises(ValueError, match="findings: 30"):
+        M.render_model_comparison_report(led, tmp_path / "bare30", config={"findings": ["Flagged 30 stays."]}, figures=False, strict_findings=True)
+    with pytest.raises(ValueError, match="findings: 95%"):
+        M.render_model_comparison_report(led, tmp_path / "bare95", config={"findings": ["Reached 95% coverage."]}, figures=False, strict_findings=True)
+
+    # An unbacked "AUROC 0.98765" fails in every checked field and names the section
+    field_cases = [
+        ("findings", {"findings": ["AUROC 0.98765."]}),
+        ("banner", {"banner": "AUROC 0.98765."}),
+        ("executive_narrative", {"executive_narrative": ["AUROC 0.98765."]}),
+        ("narrative_chapter", {"narrative_chapter": {"title": "Story", "sections": [{"heading": "A", "paragraphs": ["AUROC 0.98765."]}]}}),
+        ("formalizations.intro", {"formalizations": {"title": "Math", "intro": "AUROC 0.98765.", "items": []}}),
+        ("formalizations.interpretation", {"formalizations": {"title": "Math", "items": [{"name": "G", "interpretation": "AUROC 0.98765."}]}}),
+        ("section_leads.D1_leaderboard", {"section_leads": {"D1_leaderboard": "AUROC 0.98765."}}),
+        ("recommendation", {"recommendation": {"title": "Rec", "paragraphs": ["AUROC 0.98765."]}}),
+    ]
+    for expected_section, bad_cfg in field_cases:
+        with pytest.raises(ValueError) as exc_info:
             M.render_model_comparison_report(led, tmp_path / "bad", config=bad_cfg, figures=False, strict_findings=True)
+        assert f"{expected_section}: 0.98765" in str(exc_info.value)
 
 
 def test_differing_champion_auroc_appears_in_caveats(records, tmp_path):

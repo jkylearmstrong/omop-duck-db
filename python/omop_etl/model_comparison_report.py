@@ -40,7 +40,7 @@ import pandas as pd
 from omop_etl.manuscript_report import _check_aggregate, _md_table, _suppress_small
 from omop_etl.run_record import FAMILIES, INPUT_SETS, model_family
 
-__all__ = ["LEDGER_COLUMNS", "BANNER", "ARCH_DISPLAY_NAMES", "format_model_name", "build_display_names", "collect_results", "load_ledger_csv",
+__all__ = ["LEDGER_COLUMNS", "BANNER", "DEFAULT_ALLOWED_NUMBERS", "ARCH_DISPLAY_NAMES", "format_model_name", "build_display_names", "collect_results", "load_ledger_csv",
            "merge_ledgers", "registry_summary", "comparison_facts", "check_findings", "scrub_site_labels", "render_model_comparison_report"]
 
 LEDGER_COLUMNS = ["run", "model_id", "family", "arch", "inputs", "feature_set_hash", "n_features", "seeds", "tuned", "platform", "n_heldout",
@@ -688,15 +688,32 @@ def _fact_numbers(obj: Any) -> set[str]:
     return out
 
 
-def check_findings(findings: Sequence[str], facts: Mapping[str, Any]) -> list[str]:
+DEFAULT_ALLOWED_NUMBERS: tuple[str, ...] = ("30-day", "365-day", "95% CI", "top 5%", "top 10%", "top 20%")
+
+
+def _strip_allowed_phrases(text: str, allowed_numbers: Sequence[str]) -> str:
+    """Blank out exact whole-phrase matches from ``allowed_numbers`` before checking numeric tokens."""
+    out = str(text)
+    phrases = sorted({str(p).strip() for p in allowed_numbers if str(p).strip()}, key=len, reverse=True)
+    for ph in phrases:
+        pat = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(ph) + r"(?![A-Za-z0-9_%])", re.IGNORECASE)
+        out = pat.sub(" ", out)
+    return out
+
+
+def check_findings(findings: Sequence[str], facts: Mapping[str, Any], *, allowed_numbers: Sequence[str] | None = None) -> list[str]:
     """Numbers quoted in the person-written findings (T3) that are not in the facts file (like ``check_manuscript_text.py`` does for
-    the manuscript). Returns the unmatched numbers; an empty list means every number is backed."""
+    the manuscript). Whole phrases in ``allowed_numbers`` (defaults to :data:`DEFAULT_ALLOWED_NUMBERS`) are ignored; bare numbers
+    such as ``30`` or ``95%`` must still appear in ``facts``. Returns the unmatched numbers; an empty list means every number is backed."""
     known = _fact_numbers(facts)
+    known_nocomma = {k.replace(",", "") for k in known}
+    phrases = list(DEFAULT_ALLOWED_NUMBERS) + ([str(x) for x in allowed_numbers] if allowed_numbers else [])
     bad = []
     for text in findings:
-        for n in re.findall(r"(?<![\w.])-?\d[\d,]*\.?\d*%?", str(text)):
+        cleaned = _strip_allowed_phrases(str(text), phrases)
+        for n in re.findall(r"(?<![\w.])-?\d[\d,]*\.?\d*%?", cleaned):
             core = n.rstrip("%").rstrip(".")
-            if core in known or core.replace(",", "") in {k.replace(",", "") for k in known}:
+            if core in known or core.replace(",", "") in known_nocomma:
                 continue
             bad.append(n)
     return bad
@@ -1385,7 +1402,8 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
     ``primary_comparisons`` (1-3 ledger model ids, C2), ``headline_models`` (extra ledger model ids to include in D1),
     ``display_names`` ({ledger model id: readable label}), ``registry_ids`` ({ledger model id: registry id}), ``pairs`` (D4:
     ``[{name, kind, a, b}]``), ``findings`` (T3 text; every number must be in the facts file, else :class:`ValueError` with
-    ``strict_findings``), ``banner`` (extra scope-note text appended after :data:`BANNER`, never replacing it), ``executive_narrative``
+    ``strict_findings``), ``allowed_numbers`` (extra whole-phrase terms ignored by :func:`check_findings`, extending
+    :data:`DEFAULT_ALLOWED_NUMBERS`), ``banner`` (extra scope-note text appended after :data:`BANNER`, never replacing it), ``executive_narrative``
     (custom narrative paragraphs), ``narrative_chapter`` (``{title, sections: [{heading, paragraphs}]}`` placed before A0),
     ``formalizations`` (``{title, intro, items: [{name, formula, parameters, interpretation}]}`` placed before A0),
     ``section_leads`` (``{table_key: lead_text}`` shown under each main table heading D1-D13, D1a, A1, A2; warns on unknown keys),
@@ -1452,17 +1470,38 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
     form_block = cfg.get("formalizations") or None
     sec_leads: Mapping[str, str] = dict(cfg.get("section_leads") or {})
     rec_block = cfg.get("recommendation") or None
-    prose_to_check: list[str] = [str(x) for x in cfg.get("findings", [])]
+    allowed_cfg = cfg.get("allowed_numbers")
+    extra_allowed = [str(allowed_cfg)] if isinstance(allowed_cfg, str) else [str(x) for x in (allowed_cfg or [])]
+
+    section_texts: list[tuple[str, str]] = [("findings", str(x)) for x in cfg.get("findings", [])]
+    if str(cfg.get("banner") or "").strip():
+        section_texts.append(("banner", str(cfg["banner"])))
+    custom_exec = cfg.get("executive_narrative")
+    if custom_exec:
+        exec_list = [str(custom_exec)] if isinstance(custom_exec, str) else [str(x) for x in custom_exec if str(x).strip()]
+        section_texts.extend(("executive_narrative", p) for p in exec_list)
     if nav_chap:
         for sec in nav_chap.get("sections", []):
-            prose_to_check.extend(str(p) for p in sec.get("paragraphs", []))
+            section_texts.extend(("narrative_chapter", str(p)) for p in sec.get("paragraphs", []))
+    if form_block:
+        if form_block.get("intro"):
+            section_texts.append(("formalizations.intro", str(form_block["intro"])))
+        for item in form_block.get("items", []):
+            if item.get("interpretation"):
+                section_texts.append(("formalizations.interpretation", str(item["interpretation"])))
     if sec_leads:
-        prose_to_check.extend(str(v) for v in sec_leads.values() if v)
+        for lead_k, lead_v in sec_leads.items():
+            if lead_v:
+                section_texts.append((f"section_leads.{lead_k}", str(lead_v)))
     if rec_block:
-        prose_to_check.extend(str(p) for p in rec_block.get("paragraphs", []))
-    bad = check_findings(prose_to_check, facts)
+        section_texts.extend(("recommendation", str(p)) for p in rec_block.get("paragraphs", []))
+
+    bad: list[str] = []
+    for sec_name, sec_text in section_texts:
+        for num in check_findings([sec_text], facts, allowed_numbers=extra_allowed):
+            bad.append(f"{sec_name}: {num}")
     if bad and strict_findings:
-        raise ValueError(f"numbers in the findings/narrative that the facts file does not hold: {bad}")
+        raise ValueError(f"numbers in the report text that the facts file does not hold: {bad}")
 
     extra_attr_ids = list((cfg.get("attribution") or {}).keys()) + list((ledger.attrs.get("tune") or {}).keys())
     name_map = build_display_names(led, overrides=cfg.get("display_names"), extra_ids=extra_attr_ids)
