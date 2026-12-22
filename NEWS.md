@@ -1,5 +1,24 @@
 # omopduckdb (development version)
 
+- **Functions that work over several sites (results change).** Person ids are unique only within a site, and three functions
+  ignored that or gave a number under the wrong name:
+  - `consortium_calculate_scores()` / `FederatedConsortium.calculate_scores()` joined on the person id alone, so a patient could get
+    the labs, visits and diagnoses of another site's patient with the same id. Each site is now scored on its own database, and
+    equals the score computed there alone. A cohort without a site column is refused when ids repeat across sites; a site without
+    cohort rows shows missing means, not 0; an empty cohort gives a clear error.
+  - `consortium_generate_table1()` / `generate_table1()` of the consortium counted visits as "Total Patients" and gave only that
+    row by default. It now has age and sex, one column per site with `stratify_by = "site"`, and `domain =` works without a
+    central vocabulary. `generate_table1()` in general: when a patient has several rows, the header is "Total Stays" and a
+    "Distinct Patients" row follows; one row per patient is unchanged.
+  - `consortium_survival_meta_analysis()` on patient rows returned a ratio of event proportions as hazard ratio, and repeated it as
+    cause-specific and Fine-Gray. It now fits a Cox model (equal to `survival::coxph`) and a Fine-Gray model (equal to
+    `cmprsk::crr`) at each site and pools them. Without `group_col` the hazard ratio is missing. The curves count every site's
+    patients at risk at every time (a site without an event at that time was left out). Small event counts are merged over time
+    instead of printed as "<11" beside values that gave them away, also in `site_cifs`. A summary without `log_hr` or `se` is
+    refused (0 and 0.2 were assumed), and rows and summaries can be mixed. A summary can say what it estimated (`model`, `outcome`, `term`, `adjusted_for`, `se_type`,
+    `ties`), and unlike estimates are then refused. `site_estimates` shows these fields and a proportional-hazards test per site
+    (`ph_p`, equal to `survival::cox.zph`). The pooled value of summaries of the same kind is unchanged.
+
 - **Deep-model comparison report redesign (`omop_etl.model_comparison_report`).** Raw `run/arch` identifiers are mapped to
   human-readable display names across tables `D1`, `D3`–`D13`, `A1`, `A2` and figures `F1`–`F9` (`format_model_name()`,
   `build_display_names()`, configurable via `config["display_names"]`), while the raw `Run ID` is preserved as a secondary

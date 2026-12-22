@@ -16,31 +16,58 @@ consortium_survival_meta_analysis(
 )
 }
 \arguments{
-\item{site_data}{Combined data.frame or list of site data/estimates.}
+\item{site_data}{Data frame of rows with a site column, or a named list of data frames or summaries (they may be mixed).}
 
-\item{time_col}{Name of time column (default "time").}
+\item{time_col}{Name of the follow-up time column (default "time").}
 
-\item{event_col}{Name of event column (default "event").}
+\item{event_col}{Name of the event column (default "event"): 0 = censored, 1 = event, \code{competing_event} = competing event. Other
+codes are refused.}
 
-\item{strata_col}{Name of site identifier column (default "site_id").}
+\item{strata_col}{Name of the site column of a combined data frame (default "site_id").}
 
-\item{group_col}{Optional name of binary treatment/group column.}
+\item{group_col}{Optional exposure column, 1 = exposed and 0 = reference.}
 
-\item{min_cell_size}{Minimum cell count for privacy suppression (default 11L).}
+\item{min_cell_size}{Smallest event count a curve row or a site count may show (default 11L).}
 
-\item{competing_event}{Integer indicator value representing competing event (default 2L).}
+\item{competing_event}{Code of the competing event (default 2L).}
 
-\item{competing_risk_col}{Optional separate binary column indicating competing event.}
+\item{competing_risk_col}{Optional 0/1 column that marks a competing event; \code{event_col} = 1 wins when both are set.}
 }
 \value{
-An object of class \code{c("omop_federated_survival", "list")}.
+An object of class \code{c("omop_federated_survival", "list")}: the pooled hazard ratio with its 95\% interval and heterogeneity,
+\code{site_estimates}, \code{km_table}, and with competing events \code{cif_table}, \code{site_cifs}, \code{cause_specific_hr} and \code{fine_gray_hr}.
 }
 \description{
-Pools Cox Proportional Hazard Ratios across participating consortium sites using
-DerSimonian-Laird random-effects meta-analysis and builds pooled Kaplan-Meier survival curves
-with automatic small-cell suppression (< 11).
-
-Pools Cox Proportional Hazard Ratios across participating consortium sites using
-DerSimonian-Laird random-effects meta-analysis and builds pooled Kaplan-Meier survival curves
-and Aalen-Johansen Cumulative Incidence Functions (CIF) for competing risks with automatic small-cell suppression (< 11).
+Pools each site's hazard ratio (DerSimonian-Laird random effects), and builds survival and cumulative incidence curves over all
+sites.
 }
+\section{What to pass}{
+
+A site gives either patient rows (a hub that may hold them) or a summary from a model fitted at the site.
+\itemize{
+\item \strong{Rows with \code{group_col}}: a Cox model per site (Efron ties, as \code{survival::coxph()}). With competing events those subjects are
+censored at their event, so \code{pooled_hr} is the cause-specific hazard ratio, and a Fine-Gray model per site
+(\code{\link[=fine_gray_estimator]{fine_gray_estimator()}}, as \code{cmprsk::crr()}) gives \code{fine_gray_hr}. A site whose ratio cannot be estimated (no events, or
+events in one group only) is shown with missing values, left out of the pooling and named in a warning.
+\item \strong{Rows without \code{group_col}}: curves only. There is no hazard ratio, and \code{pooled_hr} is \code{NA}.
+\item \strong{Summary}: \code{list(log_hr =, se =, n_patients =, n_events =)}; the first two are required. Say what was estimated with
+\code{model} ("cox", "fine_gray", ...), \code{outcome}, \code{term} (with its reference, such as "treated (1 vs 0)"), \code{adjusted_for} (the other
+covariates), \code{se_type} ("model" or "robust") and \code{ties}. Sites that differ in one of the first five are refused, different \code{ties}
+give a warning, and so does a field that only some sites give. When every site sends Fine-Gray estimates, \code{pooled_hr} is a
+subdistribution hazard ratio. Optional risk tables \code{km} (time, n_risk, n_events) and \code{cif} (also n_competing) add the site to
+the curves. Send them at a time grid agreed between sites:
+between a site's own times its number at risk is taken from its next time.
+}
+
+Rows are one per patient, with the first event only; recurrent readmissions need a model fitted at the site. The site models are not
+adjusted for covariates. \code{ph_p} in \code{site_estimates} is each site's test of proportional hazards (as \code{survival::cox.zph()}), and
+\code{ph_violated} marks p < 0.05: there, one hazard ratio does not describe the whole follow-up.
+}
+
+\section{Small cells}{
+
+A curve row covers all times since the row before it, and each row holds 0 or at least \code{min_cell_size} events of each kind; the
+survival and incidence values are exact at the row's time. Smaller event totals leave the curve empty, and counts below the limit
+are missing in \code{site_estimates}. Censoring counts are not protected, and \code{min_cell_size = 1} turns the rule off.
+}
+

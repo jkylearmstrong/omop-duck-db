@@ -150,7 +150,9 @@ table1_generator <- function(db_path = NULL, con = NULL, read_only = TRUE, bound
   generate <- function(cohort_table, stratify_by = NULL, lab_strategy = "last_before_discharge",
                        med_window = "pre_admission", extra_continuous = character(0),
                        extra_categorical = character(0), ...) {
-    df <- extract(cohort_table, lab_strategy, med_window)
+    summarise(extract(cohort_table, lab_strategy, med_window), stratify_by, extra_continuous, extra_categorical, ...)
+  }
+  summarise <- function(df, stratify_by = NULL, extra_continuous = character(0), extra_categorical = character(0), ...) {
     st$features <- df
     cat_vars <- c(grep("^(rx_|dx_)", names(df), value = TRUE), extra_categorical)
     res <- generate_table1(df, strata_col = stratify_by, continuous_vars = c(names(st$labs), extra_continuous),
@@ -174,6 +176,7 @@ table1_generator <- function(db_path = NULL, con = NULL, read_only = TRUE, bound
   self$add_custom_condition <- add_custom_condition
   self$extract <- extract
   self$generate <- generate
+  self$summarise <- summarise
   self$to_quarto <- to_quarto
   self$to_typst <- to_typst
   self$state <- st

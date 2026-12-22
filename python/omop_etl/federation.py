@@ -7,7 +7,7 @@ views (v_person, v_visit_occurrence, etc.) with site provenance.
 
 from __future__ import annotations
 
-from typing import Any, Dict, Mapping, Optional, Sequence, Union
+from typing import Any, Dict, Iterator, Mapping, Optional, Sequence, Union
 import math
 import os
 import warnings
@@ -16,7 +16,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 from omop_etl.paths import sql_path_literal
-from .build_omop_cdm import attach_central_vocabulary
+from .build_omop_cdm import VOCABULARY_TABLES, attach_central_vocabulary
 from omop_etl._duckdb_compat import fetchone
 from omop_etl._log import get_logger as _debug_log
 
@@ -798,12 +798,100 @@ class FederatedConsortium:
         stratify_by: str | None = None,
         **kwargs,
     ) -> pd.DataFrame:
-        """Generates federated Table 1 baseline characteristics across all participating sites."""
+        """Table 1 over all sites: age, sex and, with ``domain``, that profile's labs, medications and comorbidities.
+
+        Each site's rows are read from its own database, so patients who share an id at two sites stay apart, and
+        ``stratify_by="site"`` gives one column per site. When the cohort holds several stays of one patient (the default
+        cohort, every visit, does), the header counts stays and a second row counts patients.
+
+        Args:
+            cohort_table: Hub table or view with ``person_id`` / ``subject_id``, start and end dates, and a ``site_anon`` or
+                ``site`` column (needed unless person ids are unique across sites).
+            domain: Name of a built-in profile (``DOMAIN_PROFILES``: heart_failure, nephrology, sepsis_icu, oncology,
+                pulmonary, pharmacotherapy_safety), or a profile dict / YAML path.
+            stratify_by: Column of the cohort, or ``"site"``.
+            **kwargs: Passed on to ``Table1Generator.generate``.
+        """
         from omop_etl.table1_profiles import Table1Generator
+
+        extract_kw = {k: kwargs.pop(k) for k in ("lab_strategy", "med_window") if k in kwargs}
         t1 = Table1Generator(con=self.con)
         if domain:
             t1.add_domain_profile(domain)
-        return t1.generate(cohort_table=cohort_table, stratify_by=stratify_by, **kwargs)
+        frames = []
+        for site, table in self._each_site(cohort_table):
+            df = t1.extract(table, **extract_kw)
+            demo = self.con.execute("SELECT person_id AS subject_id, year_of_birth, CASE gender_concept_id WHEN 8507 THEN 'Male' "
+                                    "WHEN 8532 THEN 'Female' ELSE 'Unknown' END AS sex FROM person").df()
+            demo = demo[["subject_id", *(c for c in ("year_of_birth", "sex") if c not in df.columns)]]
+            df = df.merge(demo, on="subject_id", how="left")
+            if "age" not in df.columns:
+                df["age"] = pd.to_datetime(df["cohort_start_date"]).dt.year - df["year_of_birth"]
+            df["subject_id"] = site + ":" + df["subject_id"].astype(str)  # an id means one patient only within its site
+            df["site"] = site
+            frames.append(df)
+        extra = {"extra_continuous": ["age", *(c for c in kwargs.pop("extra_continuous", ()) if c != "age")],
+                 "extra_categorical": ["sex", *(c for c in kwargs.pop("extra_categorical", ()) if c != "sex")]}
+        if stratify_by == "site":
+            kwargs.setdefault("strata_labels", {label: label for label in map(str, self.sites)})
+        return t1._summarise(pd.concat(frames, ignore_index=True), stratify_by, **extra, **kwargs)
+
+    def _each_site(self, cohort_table: str) -> Iterator[tuple[str, str]]:
+        """Yield ``(site label, temporary cohort table)`` with the site's own database as the default one.
+
+        Inside the loop ``person``, ``measurement`` etc. are that site's tables, so nothing joins across sites. The cohort
+        table holds the site's rows of ``cohort_table`` with ``subject_id``, ``cohort_start_date`` and ``cohort_end_date``.
+        """
+        con, tmp = self.con, "_one_site_cohort"
+        known = {r[0].lower() for r in con.execute("SELECT table_name FROM information_schema.tables").fetchall()}
+        if "." not in cohort_table and cohort_table.lower() not in known and f"v_{cohort_table}".lower() in known:
+            cohort_table = f"v_{cohort_table}"
+        cols = {r[0].lower(): r[0] for r in con.execute(f"DESCRIBE SELECT * FROM {cohort_table}").fetchall()}
+        names = {"subject_id": ("subject_id", "person_id"), "cohort_start_date": ("cohort_start_date", "visit_start_date"),
+                 "cohort_end_date": ("cohort_end_date", "visit_end_date")}
+        have = {out: next((cols[c] for c in options if c in cols), None) for out, options in names.items()}
+        missing = [" / ".join(names[k]) for k, v in have.items() if v is None]
+        if missing:
+            raise ValueError(f"{cohort_table} needs the column(s) {', '.join(missing)}.")
+        labels = [str(k) for k in self.sites]
+        site_col = next((cols[c] for c in ("site_anon", "site") if c in cols), None)
+        if site_col is not None:
+            found = {r[0] for r in con.execute(f'SELECT DISTINCT CAST("{site_col}" AS VARCHAR) FROM {cohort_table}').fetchall()}
+            if found - set(labels):
+                raise ValueError(f"{cohort_table}.{site_col} holds values that are not sites of this consortium: "
+                                 f"{sorted(map(str, found - set(labels)))}; expected {labels}.")
+            pick = f'CAST("{site_col}" AS VARCHAR) = ?'
+        else:
+            shared = con.execute("SELECT count(*) FROM (SELECT person_id FROM v_person GROUP BY 1 "
+                                 "HAVING count(DISTINCT site_anon) > 1)").fetchall()[0][0]
+            if shared:
+                raise ValueError(f"{cohort_table} has no site_anon or site column, and {shared} person id(s) occur at more than one "
+                                 "site, so its rows cannot be assigned to a site. Add the site_anon column of the v_ views.")
+            pick = f'"{have["subject_id"]}" IN (SELECT person_id FROM v_person WHERE site_anon = ?)'
+        renames = ", ".join(f'"{src}" AS {out}' for out, src in have.items() if src != out)
+        drop = ", ".join(f'"{cols[c]}"' for c in ("site", "site_anon", "site_id") if c in cols)
+        select = "*" + (f" EXCLUDE ({drop})" if drop else "") + (f", {renames}" if renames else "")
+        home = ".".join('"' + str(p).replace('"', '""') + '"' for p in
+                        con.execute("SELECT current_database(), current_schema()").fetchall()[0])
+        # the central vocabulary, when there is one, instead of the site's own (often empty) vocabulary tables
+        central = con.execute(
+            "SELECT table_name FROM information_schema.tables WHERE table_catalog = 'central_vocab' AND table_name NOT IN "
+            "(SELECT table_name FROM information_schema.tables WHERE table_catalog = 'temp')").fetchall()
+        central = [t for (t,) in central if t in VOCABULARY_TABLES]
+        try:
+            for t in central:
+                con.execute(f"CREATE TEMP VIEW {t} AS SELECT * FROM central_vocab.{t}")
+            for i, label in enumerate(labels, start=1):
+                con.execute(f"CREATE OR REPLACE TEMP TABLE {tmp} AS SELECT {select} FROM {cohort_table} WHERE {pick}", [label])
+                con.execute(f"USE site_{i}")
+                try:
+                    yield label, tmp
+                finally:
+                    con.execute(f"USE {home}")
+        finally:
+            con.execute(f"DROP TABLE IF EXISTS {tmp}")
+            for t in central:
+                con.execute(f"DROP VIEW IF EXISTS temp.{t}")
 
     def generate_table2(
         self,
@@ -826,12 +914,12 @@ class FederatedConsortium:
     ) -> ConsortiumScoreResult:
         """Calculates consortium-wide and site-stratified LACE Index and HOSPITAL scores.
 
-        In a multi-center study (e.g. eDERRI), computes patient-level risk predictions and
-        site-stratified bedside score distributions across all sites in a single pass.
+        Each site is scored on its own database: person ids are only unique within a site, so a join over all sites would give a
+        patient the labs, visits and diagnoses of someone else with the same id.
 
         Args:
-            cohort_table: Name of cohort table or view. Must contain subject_id / person_id,
-                cohort_start_date, and cohort_end_date.
+            cohort_table: Name of cohort table or view. Must contain subject_id / person_id, cohort_start_date and
+                cohort_end_date, and a site_anon or site column unless person ids are unique across sites.
             scores: Sequence of scores to calculate: 'lace', 'hospital' (or both).
             stratify_by_site: Whether to generate site-stratified audit statistics.
 
@@ -842,42 +930,12 @@ class FederatedConsortium:
         from omop_etl.risk_scores import calculate_bedside_scores
 
         scores_lower = [s.lower() for s in scores]
-        actual_table = cohort_table
-        has_table = fetchone(self.con.execute(
-            f"SELECT 1 FROM information_schema.tables WHERE table_name = '{actual_table}'"
-        ))
-        if not has_table:
-            has_v = fetchone(self.con.execute(
-                f"SELECT 1 FROM information_schema.tables WHERE table_name = 'v_{actual_table}'"
-            ))
-            if has_v:
-                actual_table = f"v_{actual_table}"
-
-        scores_df = calculate_bedside_scores(self.con, cohort_table=actual_table, scores=scores)
-
-        # Attach site provenance if available
-        cols = {c.lower() for c in scores_df.columns}
-        if "site" not in cols and "site_anon" in cols:
-            scores_df["site"] = scores_df["site_anon"]
-        elif "site" not in cols:
-            try:
-                cohort_cols = {c[0].lower() for c in self.con.execute(f"DESCRIBE SELECT * FROM {cohort_table} LIMIT 0;").fetchall()}
-                if "site" in cohort_cols or "site_anon" in cohort_cols:
-                    s_col = "site" if "site" in cohort_cols else "site_anon"
-                    person_col = "subject_id" if "subject_id" in cohort_cols else "person_id"
-                    start_col = "cohort_start_date" if "cohort_start_date" in cohort_cols else "visit_start_date"
-                    site_map = self.con.execute(f"SELECT DISTINCT {person_col} AS person_id, {start_col} AS cohort_start_date, {s_col} AS site FROM {cohort_table}").df()
-                    scores_df = scores_df.merge(site_map, on=["person_id", "cohort_start_date"], how="left")
-                else:
-                    site_map = self.con.execute("SELECT DISTINCT person_id, site_anon AS site FROM v_person").df()
-                    scores_df = scores_df.merge(site_map, on="person_id", how="left")
-            except Exception:
-                scores_df["site"] = "Consortium"
-
-        if "site" not in scores_df.columns or scores_df["site"].isna().all():
-            scores_df["site"] = "Site 1"
-        else:
-            scores_df["site"] = scores_df["site"].fillna("Unknown")
+        frames = []
+        for site, table in self._each_site(cohort_table):
+            frames.append(calculate_bedside_scores(self.con, cohort_table=table, scores=scores).assign(site=site))
+        if all(f.empty for f in frames):
+            raise ValueError(f"{cohort_table} has no rows at any site; fill the cohort before scoring it.")
+        scores_df = pd.concat([f for f in frames if not f.empty], ignore_index=True)
 
         # Summary statistics per site and overall
         def _calc_stats(df_sub: pd.DataFrame, site_name: str) -> dict[str, Any]:
@@ -885,30 +943,30 @@ class FederatedConsortium:
             row = {
                 "site": site_name,
                 "n_patients": n_pts,
-                "los_mean": float(df_sub["los_days"].mean()) if n_pts > 0 and "los_days" in df_sub else 0.0,
-                "los_median": float(df_sub["los_days"].median()) if n_pts > 0 and "los_days" in df_sub else 0.0,
+                "los_mean": float(df_sub["los_days"].mean()) if n_pts > 0 and "los_days" in df_sub else float("nan"),
+                "los_median": float(df_sub["los_days"].median()) if n_pts > 0 and "los_days" in df_sub else float("nan"),
             }
             if "lace" in scores_lower and "lace_score" in df_sub:
-                row["mean_lace_score"] = float(df_sub["lace_score"].mean()) if n_pts > 0 else 0.0
-                row["median_lace_score"] = float(df_sub["lace_score"].median()) if n_pts > 0 else 0.0
+                row["mean_lace_score"] = float(df_sub["lace_score"].mean()) if n_pts > 0 else float("nan")
+                row["median_lace_score"] = float(df_sub["lace_score"].median()) if n_pts > 0 else float("nan")
                 high_lace = (df_sub["lace_score"] >= 10).sum() if n_pts > 0 else 0
                 mod_lace = ((df_sub["lace_score"] >= 5) & (df_sub["lace_score"] <= 9)).sum() if n_pts > 0 else 0
                 row["high_lace_count"] = int(high_lace)
-                row["high_lace_pct"] = float(high_lace / n_pts * 100.0) if n_pts > 0 else 0.0
-                row["moderate_lace_pct"] = float(mod_lace / n_pts * 100.0) if n_pts > 0 else 0.0
+                row["high_lace_pct"] = float(high_lace / n_pts * 100.0) if n_pts > 0 else float("nan")
+                row["moderate_lace_pct"] = float(mod_lace / n_pts * 100.0) if n_pts > 0 else float("nan")
             if "hospital" in scores_lower and "hospital_score" in df_sub:
-                row["mean_hospital_score"] = float(df_sub["hospital_score"].mean()) if n_pts > 0 else 0.0
-                row["median_hospital_score"] = float(df_sub["hospital_score"].median()) if n_pts > 0 else 0.0
+                row["mean_hospital_score"] = float(df_sub["hospital_score"].mean()) if n_pts > 0 else float("nan")
+                row["median_hospital_score"] = float(df_sub["hospital_score"].median()) if n_pts > 0 else float("nan")
                 high_hosp = (df_sub["hospital_score"] >= 7).sum() if n_pts > 0 else 0
                 int_hosp = ((df_sub["hospital_score"] >= 5) & (df_sub["hospital_score"] <= 6)).sum() if n_pts > 0 else 0
                 row["high_hospital_count"] = int(high_hosp)
-                row["high_hospital_pct"] = float(high_hosp / n_pts * 100.0) if n_pts > 0 else 0.0
-                row["intermediate_hospital_pct"] = float(int_hosp / n_pts * 100.0) if n_pts > 0 else 0.0
+                row["high_hospital_pct"] = float(high_hosp / n_pts * 100.0) if n_pts > 0 else float("nan")
+                row["intermediate_hospital_pct"] = float(int_hosp / n_pts * 100.0) if n_pts > 0 else float("nan")
             return row
 
         site_rows = []
-        for s_val, group in scores_df.groupby("site"):
-            site_rows.append(_calc_stats(group, str(s_val)))
+        for label in map(str, self.sites):
+            site_rows.append(_calc_stats(scores_df[scores_df["site"] == label], label))
 
         site_summary_df = pd.DataFrame(site_rows)
         consortium_summary_df = pd.DataFrame([_calc_stats(scores_df, "Consortium (All Sites)")])

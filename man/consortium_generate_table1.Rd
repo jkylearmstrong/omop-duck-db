@@ -15,17 +15,21 @@ consortium_generate_table1(
 \arguments{
 \item{fc}{A \code{federated_consortium} object.}
 
-\item{cohort_table}{Name of the cohort table or view (default \code{"v_visit_occurrence"}).}
+\item{cohort_table}{Hub table or view (default \code{"v_visit_occurrence"}) with \code{person_id} or \code{subject_id}, start and end dates, and a
+\code{site_anon} or \code{site} column (needed unless person ids are unique across sites).}
 
-\item{domain}{Optional domain profile to add (e.g. \code{"heart_failure"}, \code{"diabetes"}).}
+\item{domain}{Optional built-in profile, one of \code{\link[=domain_profile_names]{domain_profile_names()}} (e.g. \code{"heart_failure"}), or a profile list / YAML path.}
 
-\item{stratify_by}{Optional stratification column.}
+\item{stratify_by}{Optional stratification column of the cohort, or \code{"site"}.}
 
 \item{...}{Additional arguments passed to \code{table1_generator()$generate()}.}
 }
 \value{
-A \code{data.frame} representing Table 1.
+A list as \code{\link[=generate_table1]{generate_table1()}} returns it (\code{table1}, \code{table1b}).
 }
 \description{
-Generate Federated Table 1 Baseline Demographics and Clinical Profiles
+Age, sex and, with \code{domain}, that profile's labs, medications and comorbidities over all sites. Each site's rows are read from its
+own database, so patients who share an id at two sites stay apart, and \code{stratify_by = "site"} gives one column per site. When the
+cohort holds several stays of one patient (the default cohort, every visit, does), the header counts stays and a second row
+counts patients.
 }

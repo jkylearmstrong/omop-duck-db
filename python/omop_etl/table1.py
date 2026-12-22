@@ -231,10 +231,12 @@ def generate_table1(
     decimal_places = default_dp  # header row and anything not tied to one variable
     table1b_rows: list[dict[str, Any]] = []
 
-    # Header Row: Cohort Counts
+    # Header Row: Cohort Counts (rows; when a patient has several, they are stays and the patients get a row of their own)
+    id_col = next((c for c in ("subject_id", "person_id") if c in df.columns), None)
+    repeated = id_col is not None and bool(df[id_col].dropna().duplicated().any())
     overall_header = f"Overall (N={total_n:,})"
     header_row = {
-        "Variable": "Total Patients",
+        "Variable": "Total Stays" if repeated else "Total Patients",
         "Category": "Count",
         overall_header: f"{total_n:,} (100.0%)",
     }
@@ -247,6 +249,14 @@ def generate_table1(
         if compute_pvalues:
             header_row["p_value"] = "-"
     table1_rows.append(header_row)
+    if repeated:
+        def _patients(d: pd.DataFrame) -> str:
+            return f"{d[id_col].nunique():,}"
+
+        row = {**header_row, "Variable": "Distinct Patients", overall_header: _patients(df)}
+        for val in strata_values if has_strata else ():
+            row[f"{strata_map.get(val, f'Stratum {val}')} (N={strata_ns[val]:,})"] = _patients(strata_dfs[val])
+        table1_rows.append(row)
 
     # 1. Continuous Variables
     for var in cont_vars:

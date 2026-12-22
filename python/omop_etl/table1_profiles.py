@@ -253,6 +253,10 @@ class Table1Generator:
         ``self.features`` and ``self.unit_report`` hold the analysed frame and the unit preflight report.
         """
         df = self.extract(cohort_table, lab_strategy=lab_strategy, med_window=med_window)
+        return self._summarise(df, stratify_by, extra_continuous, extra_categorical, **table1_kwargs)
+
+    def _summarise(self, df: pd.DataFrame, stratify_by: str | None, extra_continuous: Sequence[str] = (),
+                   extra_categorical: Sequence[str] = (), **table1_kwargs) -> dict[str, pd.DataFrame]:
         self.features = df
         cont = list(self.labs) + list(extra_continuous)
         cat = [c for c in df.columns if c.startswith(("rx_", "dx_"))] + list(extra_categorical)
