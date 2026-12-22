@@ -72,7 +72,17 @@ ARCH_DISPLAY_NAMES: dict[str, str] = {
     "seq_alone": "Seq (Intra-Stay Tokens)",
     "sard": "SARD (Prior-Visit History)",
     "fused": "Fused (Tabular + Tokens + History)",
-    "grud": "GRU-D",
+    "grud": "GRU-D (Irregular Lab/Vital Decay)",
+    "omop_learn_lr": "omop-learn Multi-Window Sparse L1",
+    "omop_learn_vtf": "omop-learn SARD VisitTransformer",
+    "plp_lasso": "OHDSI PLP Cyclops Sparse Concept LASSO",
+    "tidymodels_glmnet": "R tidymodels / glmnet Sparse Concept LASSO",
+    "plp_concepts_hybrid": "R glmnet Hybrid (365d Concepts + Clinical)",
+    "groupdro": "GroupDRO (Worst-Site Robust MLP)",
+    "dann": "DANN (Domain-Adversarial Network)",
+    "site_adapters": "Site-Adapter Network",
+    "deephit": "DeepHit (Competing-Risks Readmission vs. Mortality)",
+    "deepsurv": "DeepSurv (Neural Cox PH)",
     "chronosite_net": "ChronoSite-Net",
     "chronosite_net_ef463": "ChronoSite-Net",
     "chronosite_net_ef464": "ChronoSite-Net",
@@ -110,6 +120,17 @@ _SHORT_BLEND_PART: dict[str, str] = {
     "seq": "Seq",
     "sard": "SARD",
     "fused": "Fused",
+    "grud": "GRU-D",
+    "omop_learn_lr": "omop-learn Windowed L1",
+    "omop_learn_vtf": "omop-learn VisitTransformer",
+    "plp_lasso": "OHDSI PLP LASSO",
+    "tidymodels_glmnet": "R tidymodels glmnet",
+    "plp_concepts_hybrid": "Hybrid Concepts + Clinical",
+    "groupdro": "GroupDRO",
+    "dann": "DANN",
+    "site_adapters": "Site-Adapters",
+    "deephit": "DeepHit",
+    "deepsurv": "DeepSurv",
     "chronosite_net": "ChronoSite-Net",
     "chronosite_recal": "ChronoSite-Net",
     "chronosite_tokens": "ChronoSite-Net + Tokens",
@@ -159,9 +180,24 @@ MODEL_GUIDE_ROWS: tuple[dict[str, str], ...] = (
     {"Architecture": "Seq (Intra-Stay Token Network)",
      "Family": "Multi-modal sequence",
      "Plain-English Description": "Embeds daily inpatient clinical tokens, runs a day-level gated recurrent unit (GRU) over the stay trajectory, and fuses the trajectory state with tabular features."},
+    {"Architecture": "GRU-D (Irregular Lab/Vital Decay)",
+     "Family": "Multi-modal sequence",
+     "Plain-English Description": "Che et al. (2018) gated recurrent unit with learned exponential input decay toward empirical channel means and hidden-state decay across daily inpatient lab and vital trajectories."},
     {"Architecture": "SARD & Fused",
      "Family": "Longitudinal / multi-modal",
      "Plain-English Description": "SARD applies self-attention with reverse linear distillation over prior hospital visits; Fused jointly combines tabular features, intra-stay daily tokens, and prior-visit history."},
+    {"Architecture": "Upstream omop-learn (Windowed L1 & SARD VisitTransformer)",
+     "Family": "Parity-bridged OMOP concept models",
+     "Plain-English Description": "Kodialam et al. omop-learn estimators executed via omop-duck-db's DuckDBBackend: multi-window sparse L1 logistic regression (OMOPLogisticRegression) and BERT-backed VisitTransformer + AdaptiveLinear multi-pool VisitClassifier."},
+    {"Architecture": "OHDSI PLP & R tidymodels Sparse Concept LASSO",
+     "Family": "Parity-bridged OHDSI / R ecosystems",
+     "Plain-English Description": "High-dimensional L1/Elastic-Net logistic regression over thousands of 365-day standard OMOP condition, drug, and procedure concepts via as_plp_data() (OHDSI Cyclops PLP) and as_tidymodels_data() (R parsnip/glmnet)."},
+    {"Architecture": "Cross-site domain adaptation (GroupDRO / DANN / Site-Adapters)",
+     "Family": "Cross-site invariance",
+     "Plain-English Description": "Worst-site exponentiated-gradient optimization (GroupDRO), gradient-reversal site-invariant representations (DANN), and shared backbones with per-site affine calibration heads."},
+    {"Architecture": "DeepHit & DeepSurv",
+     "Family": "Competing-risks & neural survival",
+     "Plain-English Description": "Discrete-time competing-risks cumulative incidence network separating 30-day readmission from competing post-discharge mortality (DeepHit), and neural Cox proportional-hazards scoring (DeepSurv)."},
     {"Architecture": "ChronoSite-Net",
      "Family": "Domain-disentangled tabular + sequence",
      "Plain-English Description": "Separates patient-level informative missingness from site-level ETL missingness, projects onto 5 clinical concept axes with site-decorrelation and low-rank few-shot site adaptation, predicts multi-horizon competing-risk hazards, and applies validation Platt/temperature recalibration."},
@@ -1381,7 +1417,8 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
             newest = inv[ch["registry_id"].iloc[-1]]
     registered = [inv[r] for r in (reg["registry_id"] if reg is not None else []) if r in inv]
     best_by_family = [g.sort_values("auroc", ascending=False)["model_id"].iloc[0] for _, g in _family_order(led).groupby("family", sort=False)]
-    focus = list(dict.fromkeys(primaries + registered + best_by_family))
+    headline_extra = [m for m in (cfg.get("headline_models") or []) if m in set(led["model_id"])]
+    focus = list(dict.fromkeys(primaries + registered + best_by_family + headline_extra))
     focus_rec = [m for m in focus if m in recs]
     ranked = led.sort_values("auroc", ascending=False)["model_id"].tolist()
     gate_show = list(dict.fromkeys(registered + primaries + [m for m in ranked if m not in registered][:3]))
@@ -1397,7 +1434,7 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
 
     tables: dict[str, tuple[str, pd.DataFrame]] = {}
     lb_all = _leaderboard(led, primaries=primaries, newest=newest, name_map=name_map, include_run_id=True)
-    focus_ids = set(best_by_family) | set(primaries) | set(registered)
+    focus_ids = set(best_by_family) | set(primaries) | set(registered) | set(headline_extra)
     short = lb_all.loc[lb_all["Run ID"].isin(focus_ids)].drop(columns=["Run ID"]).reset_index(drop=True)
     tables["D1_leaderboard"] = ("D1. Held-out leaderboard: best per family, registered and primary models (full ledger with Run IDs in appendix D1a)", short)
     tables["D2_gate_criteria"] = ("D2. Promotion gate criteria", _criteria_table(recs))

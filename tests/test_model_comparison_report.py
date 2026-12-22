@@ -311,6 +311,25 @@ def test_human_readable_model_name_mapping():
     assert "Champion v3 Blend" in M.format_model_name("D07_v3/v3_bundle", {"n_features": 463, "seeds": "42,43,44,45,46"})
     assert "135f" in M.format_model_name("E01/e01_enc_135", {"inputs": "manuscript features; encounter fields"})
     assert "no-DRG" in M.format_model_name("ablation_nodrg/tabm", {"n_features": 438, "seeds": "42 43 44 45 46"})
+    assert "omop-learn" in M.format_model_name("c520_parity/omop_learn_vtf", {"seeds": "42,43,44"})
+    assert "OHDSI PLP" in M.format_model_name("c520_parity/plp_lasso", {"seeds": "42"})
+    assert "GRU-D" in M.format_model_name("c520_parity/grud", {"seeds": "42,43,44,45,46"})
+
+
+def test_headline_models_surfaces_additional_architectures_in_d1(records, tmp_path):
+    led = M.collect_results([f"R1={records / 'R1'}", f"R2={records / 'R2'}"])
+    # Without headline_models, non-best-in-family entries live only in D1a; with headline_models, every listed entry appears in D1
+    all_ids = list(led["model_id"])
+    out = M.render_model_comparison_report(
+        led,
+        tmp_path / "rep_hl",
+        label="HL",
+        figures=False,
+        config={"primary_comparisons": ["R1/mlp"], "headline_models": all_ids},
+    )
+    nmap = json.loads(out["facts"].read_text())["display_names"]
+    d1 = pd.read_csv(out["tables"] / "D1_leaderboard_HL.csv")
+    assert set(d1["Model"]) == {nmap[m] for m in all_ids}
 
 
 def test_small_counts_are_suppressed(records, tmp_path):
