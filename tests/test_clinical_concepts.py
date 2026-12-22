@@ -106,7 +106,8 @@ _TYPED_LISTS = {
 def test_no_new_typed_concept_lists_in_sql(folder, ext):
     """A query that names measurement or condition ids itself is how the wrong ids got in; use ``clinical_concepts``."""
     typed = re.compile(r"(?:measurement|condition)_concept_id\s*(?:IN\s*\(\s*[1-9]\d{4,}|=\s*[1-9]\d{4,})", re.I)
-    bad = {f.stem for f in (ROOT / folder).glob(f"*.{ext}") if typed.search(f.read_text(encoding="utf-8"))}
+    comment = re.compile(r"^\s*#.*$", re.M)  # a help page example may show a query with an id
+    bad = {f.stem for f in (ROOT / folder).glob(f"*.{ext}") if typed.search(comment.sub("", f.read_text(encoding="utf-8")))}
     assert bad <= set(_TYPED_LISTS), f"typed concept ids in {sorted(bad - set(_TYPED_LISTS))}"
 
 
