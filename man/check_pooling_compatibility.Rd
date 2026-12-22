@@ -30,3 +30,20 @@ read from their \code{packages} and \code{vocabulary} entries, then from top-lev
 check: every entry point that pools site outputs calls it. Mirror of Python's
 \code{omop_etl.run_manifest.check_pooling_compatibility()}.
 }
+\examples{
+source(system.file("examples", "small_cdm.R", package = "omopduckdb"))   # small_cdm(): a synthetic database
+db <- small_cdm()
+con <- omop_connect(db, read_only = TRUE)
+manifest <- function(followup_days) {
+  path <- tempfile(fileext = ".json")
+  write_run_manifest(run_manifest("example", con = con, options = list(followup_days = followup_days)), path)
+  path
+}
+# Same versions and options: passes
+report <- check_pooling_compatibility(list("Site A" = manifest(30), "Site B" = manifest(30)))
+report$sites
+# Another follow-up window at one site: refused, with the reason
+try(check_pooling_compatibility(list("Site A" = manifest(30), "Site B" = manifest(90))))
+DBI::dbDisconnect(con, shutdown = TRUE)
+unlink(db)
+}

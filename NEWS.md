@@ -40,6 +40,14 @@
   `vignette("disclosure_and_site_packages")` is the "Disclosure control" section of `vignette("sister_site_guide")`. The two old web
   addresses redirect; `vignette()` no longer finds the two old names. The clinical and study-design toolkits stay whole and the
   stage guides link to them. Text and code were moved, not rewritten.
+- **Runnable examples for the "Start here" and multi-site functions.** Fifteen help pages have an example that runs in
+  `R CMD check` on a synthetic database (`inst/examples/small_cdm.R`), among them `federated_consortium()`,
+  `federated_meta_analysis()` with its manifest check, and `evaluate_loso_transport()`. `vignette("sister_site_guide")` has a new section 5b on
+  fitting one model across sites (`federated_logistic_regression()`, `federated_cox()`, `run_flower_simulation()`). Writing them showed that
+  `consortium_survival_meta_analysis()` does not fit a Cox model when it is given patient rows; its help page now says so and shows
+  the correct use with per-site summaries.
+- **`import_omop()` (R) stopped with "arguments imply differing number of rows" when the server had every requested table.** It worked
+  only when at least one was missing. Fixed; found by its new example.
 
 # omopduckdb 0.52.0
 

@@ -55,3 +55,28 @@ Computes pooled effect estimates across federated DuckDB nodes using the
 DerSimonian-Laird random-effects or inverse-variance fixed-effect method,
 without sharing patient-level data. Computes Cochran's Q, tau^2, and Higgins' I^2.
 }
+\examples{
+source(system.file("examples", "small_cdm.R", package = "omopduckdb"))   # small_cdm(): a synthetic database
+# At each site: fit the model, keep one estimate, its standard error and the run manifest. No patient row leaves.
+site_result <- function(db) {
+  fit <- glm(y ~ heart_failure + age, family = binomial, data = small_cohort(db))
+  est <- summary(fit)$coefficients["heart_failure", ]
+  con <- omop_connect(db, read_only = TRUE)
+  on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
+  manifest <- tempfile(fileext = ".json")
+  write_run_manifest(run_manifest("readmission model", con = con, options = list(followup_days = 30)), manifest)
+  list(estimate = est[["Estimate"]], std_error = est[["Std. Error"]], manifest = manifest)
+}
+sites <- c("Site A" = small_cdm(seed = 1), "Site B" = small_cdm(seed = 2), "Site C" = small_cdm(seed = 3))
+results <- lapply(sites, site_result)
+
+# At the hub: check that the sites ran the same versions and options, then pool
+pooled <- federated_meta_analysis(
+  estimates = vapply(results, function(r) r$estimate, numeric(1)),
+  std_errors = vapply(results, function(r) r$std_error, numeric(1)),
+  sites = names(results), effect_type = "log_or",
+  manifests = lapply(results, function(r) r$manifest))
+pooled
+pooled$pooled_exp_estimate    # the pooled odds ratio
+unlink(sites)
+}

@@ -281,6 +281,76 @@ A difference, or a version or options that no site recorded, raises `PoolingComp
 
 In R, `write_run_manifest()`, `check_pooling_compatibility()` and `federated_meta_analysis()` do the same, and manifests from R and Python can be pooled together.
 
+## 5b. Fit one model across sites without sharing rows
+
+Section 5 pools finished estimates. When the sites want one shared model instead, three functions fit it from aggregates or model weights;
+the rows stay at each site.
+
+| You want | Use | What each site shares | How it was checked |
+|---|---|---|---|
+| One pooled effect | `federated_meta_analysis()` (R and Python), section 5 | an estimate and its standard error, once | simplest to approve |
+| Logistic or Cox coefficients, as if the rows were in one table | `federated_logistic_regression()`, `federated_cox()` (Python only) | sums (gradients, Hessians, risk-set totals), each round | equals the pooled fit in the tests |
+| A neural network | `run_flower_simulation()` (Python only, experimental) | model weights, each round | in one process only, never between real sites |
+
+These functions run every site in **one process**: use them to try a protocol, or where one team may hold every site's data. They do not
+move anything between hospitals; a real exchange needs a secure channel and an agreement on what is sent. Aggregates and model weights are
+not anonymous: read [Disclosure control](#disclosure-control) first.
+
+The first example runs on made-up data in every CI run. Each site has the same columns in the same units; use
+`vignette("ml_bridge")` to build them the same way everywhere.
+
+<!-- ci: run -->
+```python
+import numpy as np
+import pandas as pd
+from omop_etl import federated_cox, federated_logistic_regression
+
+def make_site(seed, n=300):
+    rng = np.random.default_rng(seed)
+    age10, hf = rng.normal(6.5, 1.2, n), rng.binomial(1, 0.3, n)          # age in decades, heart failure
+    readmitted = rng.binomial(1, 1 / (1 + np.exp(-(-3.5 + 0.2 * age10 + 0.8 * hf))))
+    days = rng.exponential(1 / (0.01 * np.exp(0.6 * hf)))
+    return pd.DataFrame({"age10": age10, "heart_failure": hf, "readmitted": readmitted,
+                         "days": np.minimum(days, 90).round(1), "event": (days < 90).astype(int)})
+
+sites = {"Site A": make_site(1), "Site B": make_site(2), "Site C": make_site(3)}
+
+fit = federated_logistic_regression(sites, ["age10", "heart_failure"], "readmitted")
+print(fit.converged, fit.sites)
+print(fit.coefficients[["term", "odds_ratio", "odds_ratio_lower", "odds_ratio_upper"]])
+
+# Cox: event times are shared too, so round them to a week (time_bin) before they leave
+cox = federated_cox(sites, ["age10", "heart_failure"], "days", "event", time_bin=7)
+print(cox.coefficients[["term", "hazard_ratio", "hazard_ratio_lower", "hazard_ratio_upper"]])
+```
+
+A neural network needs PyTorch (`pip install "omop-duck-db[deep]"`), so this one is not run in CI. `proximal_mu=0` is FedAvg; a positive
+value is FedProx, which holds each site's update near the shared model when sites differ. Compare it with a model trained at one site
+and with the logistic fit above before you trust it.
+
+```python
+import torch
+from omop_etl.flower_federation import run_flower_simulation
+
+def arrays(df):
+    x = df[["age10", "heart_failure"]].to_numpy("float32")
+    x[:, 0] = (x[:, 0] - 6.5) / 1.2                       # one fixed scale agreed by all sites, not each site's own
+    y = df["readmitted"].to_numpy("float32")
+    cut = int(0.8 * len(df))
+    return x[:cut], y[:cut], x[cut:], y[cut:]
+
+def small_net():
+    return torch.nn.Sequential(torch.nn.Linear(2, 8), torch.nn.ReLU(), torch.nn.Linear(8, 1))
+
+result = run_flower_simulation({name: arrays(df) for name, df in sites.items()}, small_net,
+                               num_rounds=20, local_epochs=5, lr=0.01, proximal_mu=0.01, backend="local")
+last = result.history[-1]
+print(last.round_num, round(last.val_loss, 3), round(last.val_auroc, 3))   # too few rounds leave it untrained: check the loss has settled
+```
+
+Pass `manifests={"Site A": manifest_a, ...}` to have the versions and options compared before training, as in section 5. To ask whether a
+model travels to a site it has not seen, use `evaluate_loso_transport()` (R and Python).
+
 ## 6. Run the anonymous multi-site study and verify zero name leaks
 
 This needs every site's database in one folder, so it is for the hub. Keep `site_names.txt` (one institution name or alias per line) and `labels.json` outside the shareable output directory:

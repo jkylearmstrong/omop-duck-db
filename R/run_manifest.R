@@ -241,6 +241,22 @@ run_provenance <- function(con = NULL) {
 #' @param checks Which of `package_version`, `duckdb_version`, `vocabulary_version`, `cdm_version`, `options` to compare.
 #' @return The report, invisibly, when nothing fails: `sites`, `values` (per check: value -> labels), `differences`,
 #'   `allowed`, `unrecorded`. Otherwise an error of class `pooling_compatibility_error` whose `report` element holds the same.
+#' @examples
+#' source(system.file("examples", "small_cdm.R", package = "omopduckdb"))   # small_cdm(): a synthetic database
+#' db <- small_cdm()
+#' con <- omop_connect(db, read_only = TRUE)
+#' manifest <- function(followup_days) {
+#'   path <- tempfile(fileext = ".json")
+#'   write_run_manifest(run_manifest("example", con = con, options = list(followup_days = followup_days)), path)
+#'   path
+#' }
+#' # Same versions and options: passes
+#' report <- check_pooling_compatibility(list("Site A" = manifest(30), "Site B" = manifest(30)))
+#' report$sites
+#' # Another follow-up window at one site: refused, with the reason
+#' try(check_pooling_compatibility(list("Site A" = manifest(30), "Site B" = manifest(90))))
+#' DBI::dbDisconnect(con, shutdown = TRUE)
+#' unlink(db)
 #' @export
 check_pooling_compatibility <- function(manifests, allow = character(), checks = names(.pooling_checks)) {
   if (is.null(names(manifests)) || any(!nzchar(names(manifests)))) stop("manifests must be a named list (site label -> manifest).")

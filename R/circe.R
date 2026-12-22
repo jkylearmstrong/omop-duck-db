@@ -692,6 +692,17 @@ compile_circe_to_duckdb <- function(circe_json,
 #' @param cohort_table Target cohort table name (default `"cohort"`).
 #' @param cdm_schema Schema holding CDM tables (default `"main"`).
 #' @return A `data.frame` of resulting cohort records.
+#' @examples
+#' source(system.file("examples", "small_cdm.R", package = "omopduckdb"))   # small_cdm(): a synthetic database
+#' db <- small_cdm()
+#' con <- DBI::dbConnect(duckdb::duckdb(), dbdir = db)
+#' # The shipped definition: adults' inpatient stays with a year of prior observation
+#' target <- file.path(cohort_definitions_dir(), "target_cohort.circe.json")
+#' cohort <- execute_circe_cohort(con, target, target_cohort_id = 7)
+#' nrow(cohort)
+#' head(cohort)
+#' DBI::dbDisconnect(con, shutdown = TRUE)
+#' unlink(db)
 #' @export
 execute_circe_cohort <- function(con,
                                  circe_json,
