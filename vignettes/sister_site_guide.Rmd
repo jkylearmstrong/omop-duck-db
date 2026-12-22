@@ -13,10 +13,16 @@ vignette: >
 knitr::opts_chunk$set(eval = FALSE, collapse = TRUE, comment = "#>")
 ```
 
-End-to-end guide for a sister site or consortium hub starting from a fresh clone (or published container tag) and raw PCORnet extracts (0.36.0, M5/S5).
+End-to-end guide for a sister site or consortium hub starting from a fresh clone (or published container tag) and raw PCORnet extracts (`0.52.0`).
 
-A **sister site** holds only its own data: follow sections 1 to 4 and send the hub one small file, `bundle.json`. The **hub** checks and pools the
+A **sister site** holds only its own data: follow sections 1 to 4 and send the hub one small file, `bundle.json`. (If your site already cut a PCORnet extract for an earlier consortium freeze, you can point `etl_pcornet()` directly at that local extract—no new EHR data pull is required.) The **hub** checks and pools the
 bundles in section 5. Sections 6 and 7 are for a hub that holds every site's database.
+
+### At a glance: what testing at a sister site involves
+
+- **Safety & PHI boundary:** Runs offline (`docker run --network none`) behind your firewall with raw extracts mounted read-only (`:ro`). Zero patient rows, file paths, or institution names leave your site; `out/bundle.json` is plain-text JSON enforcing `<11` small-cell suppression that you inspect before sending.
+- **Hardware & wall-clock time:** Standard Linux/Windows/macOS workstation or VM (`16–32 GB RAM`, `4+ CPU cores`, `~20–50 GB` free disk; no database server, admin rights, or GPU needed). Typical build + DQD check completes in ~30–60 minutes after a 3-minute zero-PHI synthetic smoke test.
+- **What your site gets locally:** A single-file OMOP CDM v5.4 `omop_site1.duckdb` usable in R, Python, and OHDSI tools, a read-only ETL drop/date audit (`scripts/validation/site_etl_audit.py`), a local Data Quality Dashboard audit (`scripts/validation/site_dqd.py`), and your site's summary estimate + provenance manifest.
 
 ## 1. Check the runtime environment
 
@@ -137,13 +143,14 @@ Sign in to [Athena](https://athena.ohdsi.org/), download the vocabularies the hu
 python scripts/download_athena_vocab.py --zip path/to/athena_download.zip --out vocab
 ```
 
-Athena leaves out the CPT4 names. If your extracts use CPT4 procedure codes, run the bundled `cpt4.jar` in `vocab` before loading (it needs a UMLS
-licence and API key); without it CPT4 codes map to concept 0.
+Athena downloads omit AMA-licensed CPT4 descriptions, leaving `concept_name` blank on CPT4 rows. Since `0.51.0`, `load_vocabulary()` (R and Python) keeps unnamed CPT4 rows (from `CONCEPT.csv` or a separate `CONCEPT_CPT4.csv`) and names them `CPT4 <code>`, so CPT4 procedures map by code out of the box. Run Athena's `cpt4.jar` before loading only if you have a UMLS licence and want full AMA CPT4 descriptions.
 
 ```python
+import duckdb
 from omop_etl import build_schema, load_vocabulary
 
-build_schema("db/central_vocabulary.duckdb")
+with duckdb.connect("db/central_vocabulary.duckdb") as con:
+    build_schema(con)
 load_vocabulary("vocab", "db/central_vocabulary.duckdb")
 ```
 

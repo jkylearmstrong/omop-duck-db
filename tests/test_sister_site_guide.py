@@ -32,6 +32,21 @@ def _run_site(folder, index, label, monkeypatch, release="v5.0 29-AUG-26"):
     return scope
 
 
+def test_section_2b_schema_and_vocab_load_snippet_runs(tmp_path, monkeypatch):
+    """The first Python block of section 2b creates central_vocabulary.duckdb and loads a vocabulary folder."""
+    (tmp_path / "db").mkdir()
+    (tmp_path / "vocab").mkdir()
+    head = ("concept_id\tconcept_name\tdomain_id\tvocabulary_id\tconcept_class_id\tstandard_concept\tconcept_code\t"
+            "valid_start_date\tvalid_end_date\tinvalid_reason\n")
+    (tmp_path / "vocab" / "CONCEPT.csv").write_text(
+        head + "2414397\t\tProcedure\tCPT4\tCPT4\tS\t99223\t19700101\t20991231\t\n", encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+    exec(compile(_blocks("2b")[0], str(GUIDE), "exec"), {})
+    with duckdb.connect(str(tmp_path / "db" / "central_vocabulary.duckdb"), read_only=True) as con:
+        assert con.execute("SELECT concept_name FROM concept WHERE concept_id = 2414397").fetchone() == ("CPT4 99223",)
+
+
 def test_the_guide_runs_from_raw_files_to_a_pooled_estimate(tmp_path, monkeypatch):
     inbox = tmp_path / "hub" / "inbox"
     inbox.mkdir(parents=True)

@@ -46,5 +46,6 @@
 ^CONTRIBUTING\.md$
 ^SECURITY\.md$
 ^CODE_OF_CONDUCT\.md$
+^AGENTS\.md$
 ^codecov\.yml$
 ^validation$

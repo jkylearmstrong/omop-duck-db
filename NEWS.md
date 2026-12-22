@@ -19,6 +19,11 @@
   registered DuckDB relations instead of inline SQL `IN (...)` literals, and `pretrain_next_event_encoder()` supports GPU
   execution, top-K vocabulary capping (`max_vocab`), tail windowing (`tail=True`), and `NextEventPretrainResult.encode_sequences()`
   for leak-free downstream fine-tuning.
+- **Sister-site onboarding, README synchronization, and agent guidelines (`README.Rmd`, `vignettes/sister_site_guide.Rmd`, `AGENTS.md`).**
+  Added an upfront live-consortium and local-by-default privacy posture summary, a `"Try it at your site"` overview table, a
+  15-second zero-PHI synthetic smoke test, and `r-universe` binary installation instructions to `README.Rmd` (re-synchronizing
+  `README.Rmd` and `README.md`), fixed the Python `build_schema(con)` connection snippet and `0.51.0+` CPT4 vocabulary guidance in
+  `vignettes/sister_site_guide.Rmd`, and added `AGENTS.md` (listed in `.Rbuildignore`).
 
 # omopduckdb 0.52.0
 

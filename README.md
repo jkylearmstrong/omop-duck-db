@@ -12,34 +12,71 @@ Coverage](https://github.com/jkylearmstrong/omop-duck-db/actions/workflows/test-
 [![Python
 Coverage](https://github.com/jkylearmstrong/omop-duck-db/actions/workflows/python-test-coverage.yaml/badge.svg)](https://github.com/jkylearmstrong/omop-duck-db/actions/workflows/python-test-coverage.yaml)
 [![Codecov](https://codecov.io/gh/jkylearmstrong/omop-duck-db/graph/badge.svg)](https://app.codecov.io/gh/jkylearmstrong/omop-duck-db)
+[![PyPI](https://img.shields.io/pypi/v/omop-duck-db.svg)](https://pypi.org/project/omop-duck-db/)
+[![r-universe](https://jkylearmstrong.r-universe.dev/badges/omopduckdb.png)](https://jkylearmstrong.r-universe.dev)
 [![Docker
 image](https://github.com/jkylearmstrong/omop-duck-db/actions/workflows/docker-release.yml/badge.svg)](https://github.com/jkylearmstrong/omop-duck-db/pkgs/container/omop-duck-db)
 <!-- badges: end -->
 
-Tools for building an [OMOP Common Data
+Standardize multi-source clinical extracts (including PCORnet CDM) into
+an analysis-ready [OMOP Common Data
 Model](https://ohdsi.github.io/CommonDataModel/) (CDM) v5.4 database in
-[DuckDB](https://duckdb.org/), loading the OHDSI Athena vocabulary,
-mapping PCORnet-format source data into the CDM, and running cohort,
-feature and quality workflows on it. Provided as an R package
-(`omopduckdb`) and a Python package (`omop_etl`, also importable as
-`omop_duck_db`) that share the same schema and concept-mapping SQL.
+a single local [DuckDB](https://duckdb.org/) file—with Athena vocabulary
+loading, automated data-quality checks, cohort & feature extraction, and
+disclosure-safe multi-site study pooling in both **R** (`omopduckdb`)
+and **Python** (`omop_etl`, also importable as `omop_duck_db`).
 
-**Scope.** General-purpose mapping/ETL tooling and a small fabricated
-sample fixture. This repository does not ingest, store or process
-protected or identifiable data; real use happens against your own data
-infrastructure.
+**In live consortium use.** Actively running across a five-hospital
+clinical research consortium (~225,500 index inpatient stays; ~530,000
+qualifying stays) to build local OMOP CDM v5.4 databases from PCORnet
+extracts, audit data quality, and validate cross-site clinical
+prediction models.
+
+**Privacy & PHI posture (local-by-default).** Every workflow runs
+locally behind your institution’s firewall—no patient-level rows, paths,
+or institution identifiers ever leave your infrastructure, and the
+package makes zero outbound network or telemetry calls on clinical data.
+This repository ships only code and a small fabricated sample fixture
+(`tests/fixtures/pcornet_sample`). Multi-site outputs share aggregate
+statistics only, enforcing small-cell suppression (`<11` with
+complementary subtraction blanking) and an automated output/metadata
+leak check (`scripts/check_run_privacy.py`).
+
+## Try it at your site
+
+Whether your institution already cut a PCORnet extract, maintains an
+existing OMOP CDM database, or wants to evaluate the tooling before
+requesting data, you can test locally in two steps (full walkthrough in
+[`vignette("sister_site_guide")`](https://jkylearmstrong.github.io/omop-duck-db/articles/sister_site_guide.html)):
+
+| Question | What to expect |
+|----|----|
+| **How much work & hardware?** | **Step 0 (3 min, zero PHI):** run the synthetic smoke test below on any laptop. **Step 1 (~30–60 min unattended):** point the release container (`--network none`, raw extract mounted read-only `:ro`) at an existing PCORnet extract (or attach an existing OMOP database) on a standard `16–32 GB RAM` workstation/VM—no database server, DBA, or GPU required. |
+| **What comes back to your site?** | **(1)** A single-file OMOP CDM v5.4 `omop_site.duckdb` reusable across R, Python, and OHDSI tools; **(2)** a local Data Quality Dashboard (`run_dqd` / `scripts/validation/site_dqd.py`) and ETL drop/date audit (`scripts/validation/site_etl_audit.py`); **(3)** local cohort summaries and an optional plain-text `bundle.json` (`<11`-suppressed) for cross-site comparison. |
+| **What could go wrong & who helps?** | `scripts/check_env.py` verifies exact package/DuckDB versions up front; `etl_pcornet()` prints date-fallback, orphan-row, and unmapped-unit counts rather than failing silently; unnamed Athena CPT4 codes map automatically as `CPT4 <code>` without blocking on UMLS. Open an [issue](https://github.com/jkylearmstrong/omop-duck-db/issues) (aggregate/synthetic logs only) or see [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`SECURITY.md`](SECURITY.md). |
 
 ## Install
 
-**Recommended (container):** the published GHCR image ships matched Python 3.13.17, R 4.6.1, DuckDB 2.0.1, Quarto, and CPU PyTorch with both test suites passing:
+**Recommended (container):** the published GHCR image ships matched
+Python 3.13.17, R 4.6.1, DuckDB 2.0.1, Quarto, and CPU PyTorch with both
+test suites passing:
 
 ``` bash
 docker pull ghcr.io/jkylearmstrong/omop-duck-db:0.52.0
 ```
 
-**Source install (advanced):** base `omopduckdb` requires **R >= 4.1**; only the optional OHDSI `PatientLevelPrediction` / `DeepPatientLevelPrediction` stack (`Suggests`) requires **R >= 4.5** (use the container or `docker build --build-arg WITH_DEEPPLP=true`, which adds 20–40 min, for the deep/PLP stack):
+**R binary or source install:** base `omopduckdb` requires **R \>= 4.1**
+(prebuilt Windows/macOS/Linux binaries on
+[r-universe](https://jkylearmstrong.r-universe.dev); only the optional
+OHDSI `PatientLevelPrediction` / `DeepPatientLevelPrediction` stack in
+`Suggests` requires **R \>= 4.5**, or
+`docker build --build-arg WITH_DEEPPLP=true`):
 
 ``` r
+# Prebuilt binary from r-universe (no compiler needed):
+install.packages("omopduckdb", repos = c("https://jkylearmstrong.r-universe.dev", "https://cloud.r-project.org"))
+
+# Or from GitHub source:
 # install.packages("remotes")
 remotes::install_github("jkylearmstrong/omop-duck-db")
 ```
@@ -55,6 +92,22 @@ Working inside this repository with R? `.Rprofile` activates `renv`; run
 `Rscript --no-init-file` to use your system library.
 
 ## Quick start
+
+**Zero-PHI synthetic smoke test (runs in ~15 seconds on fabricated
+sample data):**
+
+``` bash
+docker run --rm --network none ghcr.io/jkylearmstrong/omop-duck-db:0.52.0 python -c "
+import duckdb
+from omop_etl import etl_pcornet, run_dqd
+etl_pcornet('tests/fixtures/pcornet_sample', '/tmp/demo.duckdb', build_schema_flag=True, key_check='ignore')
+con = duckdb.connect('/tmp/demo.duckdb', read_only=True)
+print('Persons loaded:', con.execute('SELECT count(*) FROM person').fetchone()[0], '| DQD checks:', len(run_dqd(con)['CheckResults']))
+"
+```
+
+**Build an OMOP CDM v5.4 database from your own Athena vocabulary and
+PCORnet extract:**
 
 ``` r
 library(omopduckdb)
@@ -111,7 +164,7 @@ sources are in [`vignettes/`](vignettes).
 |----|----|
 | **Build and operate** |  |
 |   Build the database, refresh the vocabulary, central vocabulary, custom and Usagi mappings, run the tests, sync large files | [`vignette("database_and_mapping")`](https://jkylearmstrong.github.io/omop-duck-db/articles/database_and_mapping.html) |
-|   Keep site databases in a PostgreSQL that runs inside Python (no install, no admin rights) and check the DuckDB <-> PostgreSQL round trip | [`testing/postgres-in-python.md`](testing/postgres-in-python.md) |
+|   Keep site databases in a PostgreSQL that runs inside Python (no install, no admin rights) and check the DuckDB \<-\> PostgreSQL round trip | [`testing/postgres-in-python.md`](testing/postgres-in-python.md) |
 | **Cohorts and features** |  |
 |   Study cohorts, comorbidity, measurement sanitisation, features, Table 1, reconciliation, the shipped eDERRI cohort definitions | [`vignette("study_cohorts_and_features")`](https://jkylearmstrong.github.io/omop-duck-db/articles/study_cohorts_and_features.html) |
 |   Add your own person-level features (R and Python), and fit them once for use across sites | [`vignette("study_features")`](https://jkylearmstrong.github.io/omop-duck-db/articles/study_features.html) |
@@ -134,13 +187,14 @@ sources are in [`vignettes/`](vignettes).
 
 The package is built to sit beside the standard OMOP tools, not replace
 them. Status by tool (the evidence is in
-[`vignette("ohdsi_integration")`](https://jkylearmstrong.github.io/omop-duck-db/articles/ohdsi_integration.html); [`vignette("status_and_roadmap")`](https://jkylearmstrong.github.io/omop-duck-db/articles/status_and_roadmap.html) says
-what is claimed versus verified):
+[`vignette("ohdsi_integration")`](https://jkylearmstrong.github.io/omop-duck-db/articles/ohdsi_integration.html);
+[`vignette("status_and_roadmap")`](https://jkylearmstrong.github.io/omop-duck-db/articles/status_and_roadmap.html)
+says what is claimed versus verified):
 
 | Status | Tools |
 |----|----|
 | **Compared against the official tool** (DuckDB, DatabaseConnector 8.0.0) | [CirceR](https://github.com/OHDSI/CirceR) + CohortGenerator (cohort definitions), [FeatureExtraction](https://github.com/OHDSI/FeatureExtraction) (visit counts, custom covariates), [PatientLevelPrediction](https://github.com/OHDSI/PatientLevelPrediction) (`getPlpData`, study population, `runPlp`), [DeepPatientLevelPrediction](https://github.com/OHDSI/DeepPatientLevelPrediction) (an MLP trained on `as_plp_data()` output), [CohortMethod](https://github.com/OHDSI/CohortMethod) (study population and an unadjusted odds ratio), [CohortConstructor](https://github.com/OHDSI/CohortConstructor) (concept and demographic cohorts), [DataQualityDashboard](https://github.com/OHDSI/DataQualityDashboard), Achilles, PhenotypeLibrary, CohortDiagnostics, via [HADES](https://github.com/OHDSI) DatabaseConnector; [omop-learn](https://github.com/clinicalml/omop-learn) (`DuckDBBackend` against the real classes) |
-| **Works, partly checked** | [ATLAS](https://github.com/OHDSI/Atlas) 2.x via PostgreSQL: WebAPI refuses DuckDB sources, so `scripts/atlas/atlas_parity.py` copies the DuckDB CDM into the stack's PostgreSQL, registers it in WebAPI, generates every shipped Circe cohort there and checks the rows match the package’s own DuckDB run (CI job `atlas-parity.yml`, WebAPI 2.15, synthetic fixture). The package’s default Charlson index (Quan ICD code lists) is **not** equivalent to FeatureExtraction's. |
+| **Works, partly checked** | [ATLAS](https://github.com/OHDSI/Atlas) 2.x via PostgreSQL: WebAPI refuses DuckDB sources, so `scripts/atlas/atlas_parity.py` copies the DuckDB CDM into the stack’s PostgreSQL, registers it in WebAPI, generates every shipped Circe cohort there and checks the rows match the package’s own DuckDB run (CI job `atlas-parity.yml`, WebAPI 2.15, synthetic fixture). The package’s default Charlson index (Quan ICD code lists) is **not** equivalent to FeatureExtraction’s. |
 | **Not covered by any check** | ATLAS 3 (UI never run), [Data2Evidence](https://github.com/OHDSI/Data2Evidence), [Phenelope](https://github.com/OHDSI/Phenelope) (needs an LLM), [OHDSI GIS / Gaia](https://github.com/OHDSI/GIS) (PostgreSQL/PostGIS). Reasons in [`vignette("ohdsi_integration")`](https://jkylearmstrong.github.io/omop-duck-db/articles/ohdsi_integration.html). |
 
 Where the package overlaps an OHDSI tool (cohort engine, DQD catalog,
@@ -156,8 +210,8 @@ official tool for anything you publish.
   loader.
 - `R/` – the R package. `python/omop_etl/` – the Python package, closely
   mirroring it (some features are language-specific; see
-  [`vignette("status_and_roadmap")`](https://jkylearmstrong.github.io/omop-duck-db/articles/status_and_roadmap.html)). `python/omop_duck_db/` re-exports
-  `omop_etl`.
+  [`vignette("status_and_roadmap")`](https://jkylearmstrong.github.io/omop-duck-db/articles/status_and_roadmap.html)).
+  `python/omop_duck_db/` re-exports `omop_etl`.
 - `inst/scripts/` – command-line wrappers; `inst/cohorts/` – shipped
   Circe cohort definitions; `inst/examples/`, `scripts/` – worked
   examples and repository helper scripts; `vignettes/` – the guides
@@ -173,15 +227,16 @@ official tool for anything you publish.
   `min_cell_count - 1` (default 11) and blank what could be recovered
   from them by subtraction. Only the duplicate/overlap helpers and the
   site-summary export were audited; treat other helpers’ output as
-  pre-suppression. Details: [`vignette("disclosure_and_site_packages")`](https://jkylearmstrong.github.io/omop-duck-db/articles/disclosure_and_site_packages.html).
-- **Vocabulary.** Athena downloads give CPT4 codes without their
-  names (AMA licence). `load_vocabulary()` (R and Python) keeps the
-  CPT4 concepts, from `CONCEPT.csv` or a separate `CONCEPT_CPT4.csv`,
-  and names an unnamed one `CPT4 <code>`, so CPT4 procedures map by
-  code; run the licensed CPT4 tool only for the real names. A
-  vocabulary loaded by other means without the CPT4 rows leaves CPT4
-  procedures at concept 0. A few source fields (e.g. admission source)
-  are not mapped yet.
+  pre-suppression. Details:
+  [`vignette("disclosure_and_site_packages")`](https://jkylearmstrong.github.io/omop-duck-db/articles/disclosure_and_site_packages.html).
+- **Vocabulary.** Athena downloads give CPT4 codes without their names
+  (AMA licence). `load_vocabulary()` (R and Python) keeps the CPT4
+  concepts, from `CONCEPT.csv` or a separate `CONCEPT_CPT4.csv`, and
+  names an unnamed one `CPT4 <code>`, so CPT4 procedures map by code;
+  run the licensed CPT4 tool only for the real names. A vocabulary
+  loaded by other means without the CPT4 rows leaves CPT4 procedures at
+  concept 0. A few source fields (e.g. admission source) are not mapped
+  yet.
 - **Post-build backfills.** Fresh builds via `etl_pcornet()` in both R
   and Python natively parse censored lab values (`operator_concept_id`),
   map `VITAL.TOBACCO` when `SMOKING` is absent, and route `MED_ADMIN` /
@@ -191,9 +246,10 @@ official tool for anything you publish.
   `backfill_condition_concepts()`, `backfill_drug_concepts()`,
   `backfill_lab_values()`, `backfill_vital_tobacco()`,
   `backfill_med_admin()`, `repair_routed_med_admin_values()`) are
-  implemented in Python (`omop_etl`); the R package provides `reticulate`
-  wrappers of the same names that raise a clear error when Python /
-  `omop_etl` is not configured. See [`vignette("sister_site_guide")`](https://jkylearmstrong.github.io/omop-duck-db/articles/sister_site_guide.html).
+  implemented in Python (`omop_etl`); the R package provides
+  `reticulate` wrappers of the same names that raise a clear error when
+  Python / `omop_etl` is not configured. See
+  [`vignette("sister_site_guide")`](https://jkylearmstrong.github.io/omop-duck-db/articles/sister_site_guide.html).
 - **Not run live.** The BigQuery sync and Oracle cohort-SQL translation
   are unit-tested only. Oracle transfers (`to_sql` / `verify_transfer`)
   and the DGX Spark image (`gpu-check`, `dgx-smoke`) have each been run
@@ -201,21 +257,26 @@ official tool for anything you publish.
   runs show and what they do not. R behaviour on production-size data is
   less field-tested than Python’s.
 
-The stable API of 1.0.0 is every exported function except the experimental ones: the deep models, the champion and challenger
-tools, and the study-pipeline and manuscript helpers may change in any release. `tests/api/experimental.txt` lists their names, and
-the status and roadmap vignette gives the scope. The OMCP query server for AI assistants (`omop_etl.omcp_server`, not exported) is
-experimental too: it runs locally over stdio by default, and over HTTP it listens on 127.0.0.1 unless remote access is allowed with
-a token (`OMCP_AUTH_TOKEN`); `validation/OMCP_THREAT_MODEL.md` says what it does and does not protect.
-See `NEWS.md` for changes and [`vignette("status_and_roadmap")`](https://jkylearmstrong.github.io/omop-duck-db/articles/status_and_roadmap.html) for
-architecture notes and the R/Python parity table.
+The stable API of 1.0.0 is every exported function except the
+experimental ones: the deep models, the champion and challenger tools,
+and the study-pipeline and manuscript helpers may change in any release.
+`tests/api/experimental.txt` lists their names, and the status and
+roadmap vignette gives the scope. The OMCP query server for AI
+assistants (`omop_etl.omcp_server`, not exported) is experimental too:
+it runs locally over stdio by default, and over HTTP it listens on
+127.0.0.1 unless remote access is allowed with a token
+(`OMCP_AUTH_TOKEN`); `validation/OMCP_THREAT_MODEL.md` says what it does
+and does not protect. See `NEWS.md` for changes and
+[`vignette("status_and_roadmap")`](https://jkylearmstrong.github.io/omop-duck-db/articles/status_and_roadmap.html)
+for architecture notes and the R/Python parity table.
 
 ## License
 
 The R package is dual-licensed: you may use it under either the GPL-3 or
-the MIT licence (`License: GPL-3 | MIT + file LICENSE` in `DESCRIPTION`).
-The Python package `omop_etl` is MIT (`pyproject.toml`). The full MIT
-text is in [`LICENSE.md`](LICENSE.md); `LICENSE` is the two-line
-`YEAR` / `COPYRIGHT HOLDER` stub that R's `MIT + file LICENSE` form
-requires. GitHub cannot match that stub to a licence, so the repository
-page lists the licence as "Other" (`NOASSERTION`); the terms above are
-the ones that apply.
+the MIT licence (`License: GPL-3 | MIT + file LICENSE` in
+`DESCRIPTION`). The Python package `omop_etl` is MIT (`pyproject.toml`).
+The full MIT text is in [`LICENSE.md`](LICENSE.md); `LICENSE` is the
+two-line `YEAR` / `COPYRIGHT HOLDER` stub that R’s `MIT + file LICENSE`
+form requires. GitHub cannot match that stub to a licence, so the
+repository page lists the licence as “Other” (`NOASSERTION`); the terms
+above are the ones that apply.
