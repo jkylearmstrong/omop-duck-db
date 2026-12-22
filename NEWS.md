@@ -21,9 +21,10 @@
   for leak-free downstream fine-tuning.
 - **Sister-site onboarding, README synchronization, and agent guidelines (`README.Rmd`, `vignettes/sister_site_guide.Rmd`, `AGENTS.md`).**
   Added an upfront live-consortium and local-by-default privacy posture summary, a `"Try it at your site"` overview table, a
-  15-second zero-PHI synthetic smoke test, and `r-universe` binary installation instructions to `README.Rmd` (re-synchronizing
+  zero-PHI synthetic smoke test, and `r-universe` binary installation instructions to `README.Rmd` (re-synchronizing
   `README.Rmd` and `README.md`), fixed the Python `build_schema(con)` connection snippet and `0.51.0+` CPT4 vocabulary guidance in
-  `vignettes/sister_site_guide.Rmd`, and added `AGENTS.md` (listed in `.Rbuildignore`).
+  `vignettes/sister_site_guide.Rmd`, and added `AGENTS.md` (listed in `.Rbuildignore`). The privacy text says which
+  features use the network, and the deep-model figures are in `validation/results/POST_C510_DEEP_MODEL_FINDINGS.md`.
 
 # omopduckdb 0.52.0
 

@@ -17,15 +17,15 @@ knitr::opts_chunk$set(eval = FALSE, collapse = TRUE, comment = "#>")
 [![Python Coverage](https://github.com/jkylearmstrong/omop-duck-db/actions/workflows/python-test-coverage.yaml/badge.svg)](https://github.com/jkylearmstrong/omop-duck-db/actions/workflows/python-test-coverage.yaml)
 [![Codecov](https://codecov.io/gh/jkylearmstrong/omop-duck-db/graph/badge.svg)](https://app.codecov.io/gh/jkylearmstrong/omop-duck-db)
 [![PyPI](https://img.shields.io/pypi/v/omop-duck-db.svg)](https://pypi.org/project/omop-duck-db/)
-[![r-universe](https://jkylearmstrong.r-universe.dev/badges/omopduckdb)](https://jkylearmstrong.r-universe.dev)
+<a href="https://jkylearmstrong.r-universe.dev/omopduckdb"><img src="https://jkylearmstrong.r-universe.dev/omopduckdb/badges/version" alt="r-universe" /></a>
 [![Docker image](https://github.com/jkylearmstrong/omop-duck-db/actions/workflows/docker-release.yml/badge.svg)](https://github.com/jkylearmstrong/omop-duck-db/pkgs/container/omop-duck-db)
 <!-- badges: end -->
 
 Standardize multi-source clinical extracts (including PCORnet CDM) into an analysis-ready [OMOP Common Data Model](https://ohdsi.github.io/CommonDataModel/) (CDM) v5.4 database in a single local [DuckDB](https://duckdb.org/) file—with Athena vocabulary loading, automated data-quality checks, cohort & feature extraction, and disclosure-safe multi-site study pooling in both **R** (`omopduckdb`) and **Python** (`omop_etl`, also importable as `omop_duck_db`).
 
-**In live consortium use.** Actively running across a five-hospital clinical research consortium (~225,500 index inpatient stays; ~530,000 qualifying stays) to build local OMOP CDM v5.4 databases from PCORnet extracts, audit data quality, and validate cross-site clinical prediction models.
+**In live consortium use.** Actively running across a five-site clinical research consortium (~225,500 index inpatient stays; ~530,000 qualifying stays) to build local OMOP CDM v5.4 databases from PCORnet extracts, audit data quality, and validate cross-site clinical prediction models.
 
-**Privacy & PHI posture (local-by-default).** Every workflow runs locally behind your institution's firewall—no patient-level rows, paths, or institution identifiers ever leave your infrastructure, and the package makes zero outbound network or telemetry calls on clinical data. This repository ships only code and a small fabricated sample fixture (`tests/fixtures/pcornet_sample`). Multi-site outputs share aggregate statistics only, enforcing small-cell suppression (`<11` with complementary subtraction blanking) and an automated output/metadata leak check (`scripts/check_run_privacy.py`).
+**Privacy & PHI posture (local-by-default).** The PCORnet build, data-quality checks and cohort and feature extraction run offline behind your institution's firewall, and the package sends no telemetry. Features that use the network are opt-in and never part of that build: exporting tables to a database you name (`to_sql()`), BigQuery sync, and downloads of public Census or vocabulary files. This repository ships only code and a small fabricated sample fixture (`tests/fixtures/pcornet_sample`). Multi-site study outputs are meant to hold aggregate statistics only: the study reports suppress small cells (`<11`, with complementary subtraction blanking), and `scripts/check_run_privacy.py` scans an output folder for site names before you share it. Review every file yourself before it leaves your site.
 
 ## Try it at your site
 
@@ -33,8 +33,8 @@ Whether your institution already cut a PCORnet extract, maintains an existing OM
 
 | Question | What to expect |
 |----|----|
-| **How much work & hardware?** | **Step 0 (3 min, zero PHI):** run the synthetic smoke test below on any laptop. **Step 1 (~30–60 min unattended):** point the release container (`--network none`, raw extract mounted read-only `:ro`) at an existing PCORnet extract (or attach an existing OMOP database) on a standard `16–32 GB RAM` workstation/VM—no database server, DBA, or GPU required. |
-| **What comes back to your site?** | **(1)** A single-file OMOP CDM v5.4 `omop_site.duckdb` reusable across R, Python, and OHDSI tools; **(2)** a local Data Quality Dashboard (`run_dqd` / `scripts/validation/site_dqd.py`) and ETL drop/date audit (`scripts/validation/site_etl_audit.py`); **(3)** local cohort summaries and an optional plain-text `bundle.json` (`<11`-suppressed) for cross-site comparison. |
+| **How much work & hardware?** | **Step 0 (3 min, zero PHI):** run the synthetic smoke test below on any laptop. **Step 1 (unattended; our estimate is 30–60 min, depending on extract size):** point the release container (`--network none`, raw extract mounted read-only `:ro`) at an existing PCORnet extract (or attach an existing OMOP database) on a workstation or VM (suggested 16–32 GB RAM, an estimate rather than a tested minimum)—no database server, DBA, or GPU required. |
+| **What comes back to your site?** | **(1)** A single-file OMOP CDM v5.4 `omop_site.duckdb` reusable across R, Python, and OHDSI tools; **(2)** a local Data Quality Dashboard (`run_dqd` / `scripts/validation/site_dqd.py`) and ETL drop/date audit (`scripts/validation/site_etl_audit.py`); **(3)** local cohort summaries and an optional plain-text `bundle.json` (one estimate, its standard error and a run manifest) for cross-site comparison, which you check for small counts and read before sending. |
 | **What could go wrong & who helps?** | `scripts/check_env.py` verifies exact package/DuckDB versions up front; `etl_pcornet()` prints date-fallback, orphan-row, and unmapped-unit counts rather than failing silently; unnamed Athena CPT4 codes map automatically as `CPT4 <code>` without blocking on UMLS. Open an [issue](https://github.com/jkylearmstrong/omop-duck-db/issues) (aggregate/synthetic logs only) or see [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`SECURITY.md`](SECURITY.md). |
 
 ## Install
@@ -45,10 +45,10 @@ Whether your institution already cut a PCORnet extract, maintains an existing OM
 docker pull ghcr.io/jkylearmstrong/omop-duck-db:0.52.0
 ```
 
-**R binary or source install:** base `omopduckdb` requires **R >= 4.1** (prebuilt Windows/macOS/Linux binaries on [r-universe](https://jkylearmstrong.r-universe.dev); only the optional OHDSI `PatientLevelPrediction` / `DeepPatientLevelPrediction` stack in `Suggests` requires **R >= 4.5**, or `docker build --build-arg WITH_DEEPPLP=true`):
+**R binary or source install:** base `omopduckdb` requires **R >= 4.1** (prebuilt Windows and macOS binaries on [r-universe](https://jkylearmstrong.r-universe.dev/omopduckdb); on Linux the same command installs from source, so the container is easier); only the optional OHDSI `PatientLevelPrediction` / `DeepPatientLevelPrediction` stack in `Suggests` requires **R >= 4.5**, or `docker build --build-arg WITH_DEEPPLP=true`):
 
 ``` r
-# Prebuilt binary from r-universe (no compiler needed):
+# From r-universe (prebuilt binary on Windows and macOS; source on Linux):
 install.packages("omopduckdb", repos = c("https://jkylearmstrong.r-universe.dev", "https://cloud.r-project.org"))
 
 # Or from GitHub source:
@@ -67,7 +67,7 @@ Working inside this repository with R? `.Rprofile` activates `renv`; run `renv::
 
 ## Quick start
 
-**Zero-PHI synthetic smoke test (runs in ~15 seconds on fabricated sample data):**
+**Zero-PHI synthetic smoke test (runs in seconds on fabricated sample data, after the first image download):**
 
 ``` bash
 docker run --rm --network none ghcr.io/jkylearmstrong/omop-duck-db:0.52.0 python -c "
