@@ -156,9 +156,12 @@ generate_table1 <- function(data,
   var_blocks <- list()
   table1b_rows <- list()
 
+  # When a patient has several rows they are stays, and the patients get a row of their own
+  id_col <- intersect(c("subject_id", "person_id"), names(df))[1]
+  repeated <- !is.na(id_col) && anyDuplicated(stats::na.omit(df[[id_col]])) > 0
   overall_header <- sprintf("Overall (N=%s)", format(total_n, big.mark = ","))
   header_row <- list(
-    Variable = "Total Patients",
+    Variable = if (repeated) "Total Stays" else "Total Patients",
     Category = "Count"
   )
   header_row[[overall_header]] <- sprintf("%s (100.0%%)", format(total_n, big.mark = ","))
@@ -175,6 +178,18 @@ generate_table1 <- function(data,
     if (compute_pvalues) header_row$p_value <- "-"
   }
   table1_rows[[length(table1_rows) + 1]] <- header_row
+  if (repeated) {
+    patients <- function(d) format(length(unique(d[[id_col]])), big.mark = ",")
+    patient_row <- header_row
+    patient_row$Variable <- "Distinct Patients"
+    patient_row[[overall_header]] <- patients(df)
+    if (has_strata) for (v in strata_values) {
+      v_char <- as.character(v)
+      lbl <- if (!is.null(strata_map[[v_char]])) strata_map[[v_char]] else sprintf("Stratum %s", v_char)
+      patient_row[[sprintf("%s (N=%s)", lbl, format(strata_ns[[v_char]], big.mark = ","))]] <- patients(strata_dfs[[v_char]])
+    }
+    table1_rows[[length(table1_rows) + 1]] <- patient_row
+  }
 
   # 1. Continuous Variables
   for (var in cont_vars) {

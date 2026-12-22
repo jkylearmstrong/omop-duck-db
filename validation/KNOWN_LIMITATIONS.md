@@ -15,10 +15,11 @@ removes a limitation.
 - **Same-time events.** Events of both types and censorings at the same time share one risk set; censored subjects are at risk at
   their censoring time, as in `survfit`. No ordering within a day is applied.
 - **Median survival** is the first time with S(t) ≤ 0.5; it is not interpolated, and no interval is given.
-- **Federated survival** (`consortium_survival_meta_analysis`) gives 95% intervals only (no `alpha`) and has no reference test.
-  Given patient rows (not per-site summaries) it does not fit a Cox model: its "hazard ratio" is the ratio of event proportions, and the
-  cause-specific and Fine-Gray values repeat it. On simulated data with a true hazard ratio of 1.65 (the example on its help page) it gave 1.17; `federated_cox()`
-  gave 1.85 and per-site `survival::coxph()` 1.77 to 1.96. Pass per-site Cox summaries. Closed by fitting a Cox model per site and a reference test.
+- **Federated survival** (`consortium_survival_meta_analysis`) gives 95% intervals only (no `alpha`), one 0/1 exposure without
+  covariates, and the first event per patient. Recurrent readmission models, and joint models of readmission and death, are not
+  included. An estimate that does not say what it estimated cannot be checked before pooling. Curves hide event counts below the
+  limit, not censoring counts. When sites send risk tables at their own event times, the number at risk between those times is
+  approximate (send an agreed time grid).
 - **Propensity model is a main-effects logistic regression.** It equals `WeightIt::weightit(method = "glm")`; there are no
   splines, interactions, or other estimators (GBM, CBPS, entropy balancing). Missing covariates are set to the median (with a
   warning); there is no multiple imputation or missingness indicator. Separation is warned about, not handled.

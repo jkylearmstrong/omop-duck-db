@@ -659,22 +659,114 @@ consortium_site_summaries <- function(fc) {
   do.call(rbind, rows)
 }
 
+# Calls f(site label, temporary cohort table) for each site, with the site's own database as the default one: person,
+# measurement etc. are then that site's tables, so nothing joins across sites. The cohort table holds the site's rows of
+# `cohort_table` with subject_id, cohort_start_date and cohort_end_date. Mirror of FederatedConsortium._each_site (Python).
+.consortium_each_site <- function(fc, cohort_table, f) {
+  con <- fc$con
+  tmp <- "_one_site_cohort"
+  q <- function(sql) DBI::dbGetQuery(con, sql)
+  lit <- function(x) paste0("'", gsub("'", "''", x, fixed = TRUE), "'")
+  known <- tolower(q("SELECT table_name FROM information_schema.tables")$table_name)
+  if (!grepl(".", cohort_table, fixed = TRUE) && !tolower(cohort_table) %in% known && tolower(paste0("v_", cohort_table)) %in% known) {
+    cohort_table <- paste0("v_", cohort_table)
+  }
+  cols <- q(sprintf("DESCRIBE SELECT * FROM %s", cohort_table))$column_name
+  pick_col <- function(options) { i <- match(options, tolower(cols)); cols[i[!is.na(i)][1]] }
+  options <- list(subject_id = c("subject_id", "person_id"), cohort_start_date = c("cohort_start_date", "visit_start_date"),
+                  cohort_end_date = c("cohort_end_date", "visit_end_date"))
+  have <- vapply(options, pick_col, character(1))
+  if (anyNA(have)) {
+    stop(cohort_table, " needs the column(s) ", paste(vapply(options[is.na(have)], paste, character(1), collapse = " / "), collapse = ", "),
+         ".", call. = FALSE)
+  }
+  labels <- names(fc$sites)
+  if (is.null(labels)) labels <- as.character(seq_along(fc$sites))
+  blank <- is.na(labels) | labels == ""
+  labels[blank] <- sprintf("Site %d", which(blank))
+  site_col <- pick_col(c("site_anon", "site"))
+  if (!is.na(site_col)) {
+    extra <- setdiff(q(sprintf('SELECT DISTINCT CAST("%s" AS VARCHAR) AS s FROM %s', site_col, cohort_table))$s, labels)
+    if (length(extra)) {
+      stop(sprintf("%s.%s holds values that are not sites of this consortium: %s; expected %s.", cohort_table, site_col,
+                   paste(sort(as.character(extra), na.last = TRUE), collapse = ", "), paste(labels, collapse = ", ")), call. = FALSE)
+    }
+    where <- sprintf('CAST("%s" AS VARCHAR) = %s', site_col, lit(labels))
+  } else {
+    shared <- q("SELECT count(*) AS n FROM (SELECT person_id FROM v_person GROUP BY 1 HAVING count(DISTINCT site_anon) > 1)")$n
+    if (shared > 0) {
+      stop(sprintf(paste0("%s has no site_anon or site column, and %d person id(s) occur at more than one site, so its rows cannot be ",
+                          "assigned to a site. Add the site_anon column of the v_ views."), cohort_table, as.integer(shared)), call. = FALSE)
+    }
+    where <- sprintf('"%s" IN (SELECT person_id FROM v_person WHERE site_anon = %s)', have[["subject_id"]], lit(labels))
+  }
+  drop <- cols[tolower(cols) %in% c("site", "site_anon", "site_id")]
+  renamed <- have[have != names(have)]
+  select <- paste0("*", if (length(drop)) sprintf(" EXCLUDE (%s)", paste0('"', drop, '"', collapse = ", ")),
+                   if (length(renamed)) paste0(", ", paste0('"', renamed, '" AS ', names(renamed), collapse = ", ")))
+  home <- unlist(q("SELECT current_database() AS d, current_schema() AS s"))
+  home <- paste0('"', gsub('"', '""', home, fixed = TRUE), '"', collapse = ".")
+  # the central vocabulary, when there is one, instead of the site's own (often empty) vocabulary tables
+  central <- q(paste("SELECT table_name FROM information_schema.tables WHERE table_catalog = 'central_vocab' AND table_name NOT IN",
+                     "(SELECT table_name FROM information_schema.tables WHERE table_catalog = 'temp')"))$table_name
+  central <- intersect(central, c("concept", "vocabulary", "domain", "concept_class", "relationship", "concept_relationship",
+                                  "concept_ancestor", "concept_synonym", "drug_strength"))
+  on.exit({
+    DBI::dbExecute(con, paste("USE", home))
+    DBI::dbExecute(con, paste("DROP TABLE IF EXISTS", tmp))
+    for (t in central) DBI::dbExecute(con, paste0("DROP VIEW IF EXISTS temp.", t))
+  }, add = TRUE)
+  for (t in central) DBI::dbExecute(con, sprintf("CREATE TEMP VIEW %s AS SELECT * FROM central_vocab.%s", t, t))
+  out <- list()
+  for (i in seq_along(labels)) {
+    DBI::dbExecute(con, sprintf("CREATE OR REPLACE TEMP TABLE %s AS SELECT %s FROM %s WHERE %s", tmp, select, cohort_table, where[i]))
+    DBI::dbExecute(con, sprintf("USE site_%d", i))
+    out[[i]] <- f(labels[i], tmp)
+    DBI::dbExecute(con, paste("USE", home))
+  }
+  stats::setNames(out, labels)
+}
+
 #' Generate Federated Table 1 Baseline Demographics and Clinical Profiles
 #'
+#' Age, sex and, with `domain`, that profile's labs, medications and comorbidities over all sites. Each site's rows are read from its
+#' own database, so patients who share an id at two sites stay apart, and `stratify_by = "site"` gives one column per site. When the
+#' cohort holds several stays of one patient (the default cohort, every visit, does), the header counts stays and a second row
+#' counts patients.
+#'
 #' @param fc A `federated_consortium` object.
-#' @param cohort_table Name of the cohort table or view (default `"v_visit_occurrence"`).
-#' @param domain Optional domain profile to add (e.g. `"heart_failure"`, `"diabetes"`).
-#' @param stratify_by Optional stratification column.
+#' @param cohort_table Hub table or view (default `"v_visit_occurrence"`) with `person_id` or `subject_id`, start and end dates, and a
+#'   `site_anon` or `site` column (needed unless person ids are unique across sites).
+#' @param domain Optional built-in profile, one of [domain_profile_names()] (e.g. `"heart_failure"`), or a profile list / YAML path.
+#' @param stratify_by Optional stratification column of the cohort, or `"site"`.
 #' @param ... Additional arguments passed to `table1_generator()$generate()`.
-#' @return A `data.frame` representing Table 1.
+#' @return A list as [generate_table1()] returns it (`table1`, `table1b`).
 #' @export
 consortium_generate_table1 <- function(fc, cohort_table = "v_visit_occurrence", domain = NULL, stratify_by = NULL, ...) {
   if (!inherits(fc, "federated_consortium")) stop("`fc` must be a federated_consortium object.", call. = FALSE)
+  args <- list(...)
   t1 <- table1_generator(con = fc$con)
   if (!is.null(domain)) {
     t1$add_domain_profile(domain)
   }
-  t1$generate(cohort_table = cohort_table, stratify_by = stratify_by, ...)
+  extract_args <- args[intersect(names(args), c("lab_strategy", "med_window"))]
+  args <- args[setdiff(names(args), names(extract_args))]
+  frames <- .consortium_each_site(fc, cohort_table, function(site, table) {
+    df <- do.call(t1$extract, c(list(table), extract_args))
+    demo <- DBI::dbGetQuery(fc$con, paste("SELECT person_id, year_of_birth, CASE gender_concept_id WHEN 8507 THEN 'Male'",
+                                          "WHEN 8532 THEN 'Female' ELSE 'Unknown' END AS sex FROM person"))
+    i <- match(df$subject_id, demo$person_id)
+    if (!"sex" %in% names(df)) df$sex <- demo$sex[i]
+    if (!"age" %in% names(df)) df$age <- as.integer(format(as.Date(df$cohort_start_date), "%Y")) - demo$year_of_birth[i]
+    df$subject_id <- paste0(rep(site, nrow(df)), ":", df$subject_id)  # an id means one patient only within its site
+    df$site <- rep(site, nrow(df))
+    df
+  })
+  if (identical(stratify_by, "site") && is.null(args$strata_labels)) args$strata_labels <- stats::setNames(as.list(names(frames)), names(frames))
+  args$extra_continuous <- unique(c("age", args$extra_continuous))
+  args$extra_categorical <- unique(c("sex", args$extra_categorical))
+  all_rows <- do.call(rbind, unname(frames))
+  do.call(t1$summarise, c(list(all_rows, stratify_by), args))
 }
 
 #' Generate Federated Table 2 Completeness and Missingness Audit
@@ -716,10 +808,12 @@ print.federated_consortium <- function(x, ...) {
 #' Generate Consortium-Wide and Site-Stratified Bedside Risk Scores
 #'
 #' Evaluates LACE Index and HOSPITAL bedside risk scores across all participating sites
-#' in a federated consortium in a single pass.
+#' in a federated consortium. Each site is scored on its own database: person ids are only unique within a site, so a join over all
+#' sites would give a patient the labs, visits and diagnoses of someone else with the same id.
 #'
 #' @param fc A `federated_consortium` object.
-#' @param cohort_table Name of the cohort table or view (default `"cohort"`).
+#' @param cohort_table Name of the cohort table or view (default `"cohort"`), with a `site_anon` or `site` column unless person ids are
+#'   unique across sites.
 #' @param scores Character vector of scores to compute (`"lace"`, `"hospital"`, or both).
 #' @param stratify_by_site Logical. If `TRUE` (default), produces site-stratified audit statistics.
 #' @return A `consortium_scores` S3 object containing `$scores`, `$site_summary`, and `$consortium_summary`.
@@ -727,75 +821,45 @@ print.federated_consortium <- function(x, ...) {
 consortium_calculate_scores <- function(fc, cohort_table = "cohort", scores = c("lace", "hospital"), stratify_by_site = TRUE) {
   if (!inherits(fc, "federated_consortium")) stop("`fc` must be a federated_consortium object.", call. = FALSE)
   scores_lower <- tolower(scores)
-  actual_table <- cohort_table
-  has_tbl <- nrow(DBI::dbGetQuery(fc$con, sprintf("SELECT 1 FROM information_schema.tables WHERE table_name = '%s'", actual_table))) > 0
-  if (!has_tbl) {
-    has_v <- nrow(DBI::dbGetQuery(fc$con, sprintf("SELECT 1 FROM information_schema.tables WHERE table_name = 'v_%s'", actual_table))) > 0
-    if (has_v) actual_table <- paste0("v_", actual_table)
-  }
-
-  scores_df <- calculate_bedside_scores(fc$con, cohort_table = actual_table, scores = scores)
-
-  # Attach site identifier if available
-  cols_lower <- tolower(names(scores_df))
-  if (!("site" %in% cols_lower) && ("site_anon" %in% cols_lower)) {
-    scores_df$site <- scores_df$site_anon
-  } else if (!("site" %in% cols_lower)) {
-    cohort_cols <- tolower(DBI::dbGetQuery(fc$con, sprintf("DESCRIBE SELECT * FROM %s LIMIT 0;", cohort_table))$column_name)
-    if ("site" %in% cohort_cols || "site_anon" %in% cohort_cols) {
-      s_col <- if ("site" %in% cohort_cols) "site" else "site_anon"
-      p_col <- if ("subject_id" %in% cohort_cols) "subject_id" else "person_id"
-      st_col <- if ("cohort_start_date" %in% cohort_cols) "cohort_start_date" else "visit_start_date"
-      site_map <- DBI::dbGetQuery(fc$con, sprintf("SELECT DISTINCT %s AS person_id, %s AS cohort_start_date, %s AS site FROM %s", p_col, st_col, s_col, cohort_table))
-      scores_df <- merge(scores_df, site_map, by = c("person_id", "cohort_start_date"), all.x = TRUE)
-    } else {
-      tryCatch({
-        site_map <- DBI::dbGetQuery(fc$con, "SELECT DISTINCT person_id, site_anon AS site FROM v_person")
-        scores_df <- merge(scores_df, site_map, by = "person_id", all.x = TRUE)
-      }, error = function(e) {
-        scores_df$site <<- "Consortium"
-      })
-    }
-  }
-
-  if (!("site" %in% names(scores_df)) || all(is.na(scores_df$site))) {
-    scores_df$site <- "Site 1"
-  } else {
-    scores_df$site[is.na(scores_df$site)] <- "Unknown"
-  }
+  frames <- .consortium_each_site(fc, cohort_table, function(site, table) {
+    df <- calculate_bedside_scores(fc$con, cohort_table = table, scores = scores)
+    df$site <- rep(site, nrow(df))
+    df
+  })
+  scores_df <- do.call(rbind, unname(Filter(nrow, frames)))
+  if (is.null(scores_df)) stop(cohort_table, " has no rows at any site; fill the cohort before scoring it.", call. = FALSE)
 
   calc_stats <- function(sub_df, site_name) {
     n_pts <- nrow(sub_df)
     row_data <- data.frame(
       site = site_name,
       n_patients = n_pts,
-      los_mean = if (n_pts > 0 && "los_days" %in% names(sub_df)) mean(sub_df$los_days, na.rm = TRUE) else 0.0,
-      los_median = if (n_pts > 0 && "los_days" %in% names(sub_df)) stats::median(sub_df$los_days, na.rm = TRUE) else 0.0,
+      los_mean = if (n_pts > 0 && "los_days" %in% names(sub_df)) mean(sub_df$los_days, na.rm = TRUE) else NA_real_,
+      los_median = if (n_pts > 0 && "los_days" %in% names(sub_df)) stats::median(sub_df$los_days, na.rm = TRUE) else NA_real_,
       stringsAsFactors = FALSE
     )
     if ("lace" %in% scores_lower && "lace_score" %in% names(sub_df)) {
-      row_data$mean_lace_score <- if (n_pts > 0) mean(sub_df$lace_score, na.rm = TRUE) else 0.0
-      row_data$median_lace_score <- if (n_pts > 0) stats::median(sub_df$lace_score, na.rm = TRUE) else 0.0
+      row_data$mean_lace_score <- if (n_pts > 0) mean(sub_df$lace_score, na.rm = TRUE) else NA_real_
+      row_data$median_lace_score <- if (n_pts > 0) stats::median(sub_df$lace_score, na.rm = TRUE) else NA_real_
       high_lace <- if (n_pts > 0) sum(sub_df$lace_score >= 10, na.rm = TRUE) else 0L
       mod_lace <- if (n_pts > 0) sum(sub_df$lace_score >= 5 & sub_df$lace_score <= 9, na.rm = TRUE) else 0L
       row_data$high_lace_count <- high_lace
-      row_data$high_lace_pct <- if (n_pts > 0) high_lace / n_pts * 100.0 else 0.0
-      row_data$moderate_lace_pct <- if (n_pts > 0) mod_lace / n_pts * 100.0 else 0.0
+      row_data$high_lace_pct <- if (n_pts > 0) high_lace / n_pts * 100.0 else NA_real_
+      row_data$moderate_lace_pct <- if (n_pts > 0) mod_lace / n_pts * 100.0 else NA_real_
     }
     if ("hospital" %in% scores_lower && "hospital_score" %in% names(sub_df)) {
-      row_data$mean_hospital_score <- if (n_pts > 0) mean(sub_df$hospital_score, na.rm = TRUE) else 0.0
-      row_data$median_hospital_score <- if (n_pts > 0) stats::median(sub_df$hospital_score, na.rm = TRUE) else 0.0
+      row_data$mean_hospital_score <- if (n_pts > 0) mean(sub_df$hospital_score, na.rm = TRUE) else NA_real_
+      row_data$median_hospital_score <- if (n_pts > 0) stats::median(sub_df$hospital_score, na.rm = TRUE) else NA_real_
       high_hosp <- if (n_pts > 0) sum(sub_df$hospital_score >= 7, na.rm = TRUE) else 0L
       int_hosp <- if (n_pts > 0) sum(sub_df$hospital_score >= 5 & sub_df$hospital_score <= 6, na.rm = TRUE) else 0L
       row_data$high_hospital_count <- high_hosp
-      row_data$high_hospital_pct <- if (n_pts > 0) high_hosp / n_pts * 100.0 else 0.0
-      row_data$intermediate_hospital_pct <- if (n_pts > 0) int_hosp / n_pts * 100.0 else 0.0
+      row_data$high_hospital_pct <- if (n_pts > 0) high_hosp / n_pts * 100.0 else NA_real_
+      row_data$intermediate_hospital_pct <- if (n_pts > 0) int_hosp / n_pts * 100.0 else NA_real_
     }
     row_data
   }
 
-  sites_unique <- sort(unique(scores_df$site))
-  site_rows <- lapply(sites_unique, function(s) calc_stats(scores_df[scores_df$site == s, , drop = FALSE], as.character(s)))
+  site_rows <- lapply(names(frames), function(s) calc_stats(scores_df[scores_df$site == s, , drop = FALSE], as.character(s)))
   site_summary_df <- do.call(rbind, site_rows)
   consortium_summary_df <- calc_stats(scores_df, "Consortium (All Sites)")
 

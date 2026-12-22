@@ -126,7 +126,7 @@ The **Repository evidence** column names what exists today. "None" means no evid
 | All-censored, all-event, single-event data | All-censored and all-event tested; single-event not yet |
 | Sparse events, small risk sets, survival reaching 0 | Survival reaching 0 tested; KM interval coverage simulated at n = 200 (SIM-01); sparse-event and small-sample simulation not yet |
 | Numbers at risk and events correct | Same tests |
-| Federated survival (`consortium_survival_meta_analysis`) | Fixed 95% intervals, no `alpha`; no reference test (see KNOWN_LIMITATIONS) |
+| Federated survival (`consortium_survival_meta_analysis`) | Fixed 95% intervals, no `alpha`; Cox, Fine-Gray and curves have reference tests (SV-05 to SV-08, CR-07; see KNOWN_LIMITATIONS) |
 
 ### 1.2 Competing risks
 

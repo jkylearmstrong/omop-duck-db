@@ -14,7 +14,8 @@ consortium_calculate_scores(
 \arguments{
 \item{fc}{A \code{federated_consortium} object.}
 
-\item{cohort_table}{Name of the cohort table or view (default \code{"cohort"}).}
+\item{cohort_table}{Name of the cohort table or view (default \code{"cohort"}), with a \code{site_anon} or \code{site} column unless person ids are
+unique across sites.}
 
 \item{scores}{Character vector of scores to compute (\code{"lace"}, \code{"hospital"}, or both).}
 
@@ -25,5 +26,6 @@ A \code{consortium_scores} S3 object containing \verb{$scores}, \verb{$site_summ
 }
 \description{
 Evaluates LACE Index and HOSPITAL bedside risk scores across all participating sites
-in a federated consortium in a single pass.
+in a federated consortium. Each site is scored on its own database: person ids are only unique within a site, so a join over all
+sites would give a patient the labs, visits and diagnoses of someone else with the same id.
 }

@@ -487,7 +487,6 @@ reference:
   - consortium_multivariable_risk_factors
   - consortium_propensity_score
   - federated_meta_analysis
-  - federated_survival
   - consortium_survival_meta_analysis
   - consortium_patient_overlap
   - consortium_cross_site_duplicates
