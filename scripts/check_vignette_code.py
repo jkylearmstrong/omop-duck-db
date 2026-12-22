@@ -16,7 +16,7 @@ Every vignette is checked; nothing in it needs a site database. For each fenced 
   the block must parse, and each call to an ``omopduckdb`` export may only use argument names in its formals.
 * Blocks preceded by the line ``<!-- ci: run -->`` are also **executed** (Python here, R with ``--r``), each vignette's marked
   blocks in order, in one namespace, in a temporary folder. Mark only blocks that need no site data. In a vignette that does
-  not set ``eval = FALSE`` globally (``study_features``), every ``{r}`` chunk knitr would run is run too (a chunk with an
+  not set ``eval = FALSE`` globally (``ml_bridge``), every ``{r}`` chunk knitr would run is run too (a chunk with an
   ``eval =`` condition is left to knitr; one with ``error = TRUE`` may fail).
 
 A finding is a line ``vignette:line: message``; the exit status is 1 when there is any.

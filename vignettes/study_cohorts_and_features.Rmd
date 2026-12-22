@@ -17,6 +17,9 @@ The cohort engine, comorbidity profiling, measurement sanitisation, readmission 
 
 Code blocks on this page are illustrative and are not run when the package is built. R and Python examples are labelled; a feature marked "Python only" has no R counterpart.
 
+Related steps are in the toolkits: phenotypes, medication changes and the LACE and HOSPITAL risk scores in
+`vignette("clinical_tools_and_consortium")`; Circe cohorts and reconciling a legacy patient list in `vignette("study_design_tools")`.
+
 The package provides an end-to-end epidemiological pipeline for
 observational studies, featuring flexible index stay definition,
 validated comorbidity profiling, physiologic range sanitization, Athena

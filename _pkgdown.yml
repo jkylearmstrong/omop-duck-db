@@ -30,7 +30,7 @@ navbar:
       href: https://github.com/jkylearmstrong/omop-duck-db/issues/new?template=feature_request.yml
 
 
-# Articles and reference share the same parts, in study order.
+# Articles and reference share the same parts, in study order; the toolkits serve several of them.
 articles:
 - title: "ETL: build the database"
   desc: Create the CDM, load the vocabulary, map concepts, run the tests.
@@ -43,8 +43,6 @@ articles:
 - title: "Models: features, evaluation and scoring"
   desc: Your own features, scikit-learn, tidymodels and the OHDSI tools.
   contents:
-  - study_features
-  - study_design_tools
   - ml_bridge
   - ohdsi_integration
 - title: "Deep models"
@@ -55,14 +53,22 @@ articles:
   desc: Take part as a site, pool results, and control what leaves.
   contents:
   - sister_site_guide
+- title: "Toolkits used across stages"
+  desc: Shorter recipes the stage guides link to.
+  contents:
   - clinical_tools_and_consortium
-  - disclosure_and_site_packages
+  - study_design_tools
 - title: Reference
   desc: The synthetic demo, the manuscript reproduction, and what is verified.
   contents:
   - bigquery_synthetic_demo
   - reproducing_the_manuscript
   - status_and_roadmap
+
+# Guides folded into another one; their old addresses still work.
+redirects:
+- ["articles/study_features.html", "articles/ml_bridge.html#add-your-own-features"]
+- ["articles/disclosure_and_site_packages.html", "articles/sister_site_guide.html#disclosure-control"]
 
 # Parts (title) hold one section per task (subtitle). Add a new export to the section a user would look in, never to a section
 # named after a release. tests/test_pkgdown_index.py checks that every help page is listed and that "Experimental" matches
