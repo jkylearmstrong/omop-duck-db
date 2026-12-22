@@ -45,5 +45,5 @@ of functions), so any R modelling package works. Mirror of \code{omop_etl.scorin
 Pair it with the leak-free feature extractors (\code{extract_elixhauser_comorbidities(exclude_index_diagnoses = TRUE)},
 \code{\link[=extract_prior_utilization]{extract_prior_utilization()}}) so the features available at training time are the ones available at the bedside.
 
-Bundles are saved with \code{\link[base:saveRDS]{base::saveRDS()}}; only load files you created or trust.
+Bundles are saved with \code{\link[base:readRDS]{base::saveRDS()}}; only load files you created or trust.
 }

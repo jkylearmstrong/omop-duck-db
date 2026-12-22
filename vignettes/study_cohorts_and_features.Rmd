@@ -13,6 +13,8 @@ knitr::opts_chunk$set(eval = FALSE, collapse = TRUE, comment = "#>")
 
 The cohort engine, comorbidity profiling, measurement sanitisation, readmission cohorts, temporal features, concept rollups, Table 1 and benchmark reconciliation.
 
+**Who this is for:** an analyst defining a cohort and describing it. **You need:** a built OMOP DuckDB file. **You end with:** a cohort table, its comorbidities and features, and a Table 1.
+
 Code blocks on this page are illustrative and are not run when the package is built. R and Python examples are labelled; a feature marked "Python only" has no R counterpart.
 
 The package provides an end-to-end epidemiological pipeline for

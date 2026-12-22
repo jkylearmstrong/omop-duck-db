@@ -18,10 +18,12 @@ import_usagi_mappings(
 
 \item{source_vocabulary_id}{Name of the source vocabulary to assign}
 
-\item{approved_only}{Only import records where mappingStatus is 'APPROVED'}
+\item{approved_only}{Only import records whose mappingStatus is exactly 'APPROVED' (a blank status is
+not approval). Rows with a missing or zero targetConceptId are never imported; when a code has several
+qualifying targets the lowest concept id is kept, deterministically.}
 }
 \value{
-Number of imported rows for this vocabulary
+Number of rows inserted
 }
 \description{
 Import mappings exported from OHDSI Usagi into source_to_concept_map

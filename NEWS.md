@@ -26,6 +26,16 @@
   `vignettes/sister_site_guide.Rmd`, and added `AGENTS.md` (listed in `.Rbuildignore`). The privacy text says which
   features use the network, and the deep-model figures are in `validation/results/POST_C510_DEEP_MODEL_FINDINGS.md`.
 
+- **Easier to find your way in (docs only: no function, default or result changes).** The website's function index is grouped by task
+  under the study's stages (ETL, Table 1, models, deep models, several sites), as are the guides, instead of by the release that added
+  a function, and starts with a short "Start here" list; the exports outside the
+  stable API have their own "Experimental" section and the constants are listed last. The README has a reading order by job, seven
+  guides say who they are for, and `vignette("study_design_tools")` links to `vignette("study_features")` instead of repeating it.
+  Added `CITATION.cff`. Help pages are regenerated from the source comments, which had drifted, and twelve more functions
+  document their return value. Two status sentences in the guides that still said full-size and GPU runs had not been done are
+  corrected. `tests/test_pkgdown_index.py` checks the index on every pull request; until now a missing entry first showed when the
+  website was built after a merge.
+
 # omopduckdb 0.52.0
 
 Released 2026-12-14. Collects the C510 review fixes (PR 205), the manuscript template v0.51.0 (PR 203), reviewer items 53-57 (PR 204) and the validation records for 0.51.0 (PRs 206, 207: the external technical acceptance carry-forward, `validation/ACCEPTANCE_MATRIX_0.51.0.md`, the C500 / C501 / C502 / C510 evidence records and the read-only age-boundary count `scripts/validation/age_birth_date_boundary.sql`). **The shallow-models paper changes at its next rerun** (Kyle, 2026-12-14): `principal_dx_missing` now counts a principal diagnosis linked to the index visit whatever its date (`principal_dx_rule = "index_visit"`; `"stay_dates"` reproduces 0.51.0 / C510), so fewer stays are flagged "No Principal Diagnosis Recorded" than in C510 (about 8.9% instead of 12.2% of stays on the release data). Section 2.2 of the manuscript describes the `sex_unknown` and `principal_dx_missing` indicators when a run has them; runs without them (C372) render as with v0.37.1. A site database built outside the package (no build stamp) is an expected informational note, not an unexpected data-check finding. `FEATURE_RULES_VERSION` is 0.52.0, so `--reuse-features` rebuilds features saved by 0.51.0 or earlier. No stored-rule version changes: `migrate_database()` has nothing new to reapply. A vocabulary loaded from a `CONCEPT_CPT4.csv` with repeated rows before 0.52.0 holds those concepts twice; reload it. The effect on the paper is measured by the C520 rerun against C372 before any manuscript number is replaced; C372 stays the paper of record until Kyle decides.

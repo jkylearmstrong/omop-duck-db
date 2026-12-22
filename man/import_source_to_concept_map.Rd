@@ -14,7 +14,7 @@ import_source_to_concept_map(con, csv_path, default_vocabulary_id = "Local")
 \item{default_vocabulary_id}{Fallback source_vocabulary_id if not present in CSV}
 }
 \value{
-Number of total rows in source_to_concept_map
+Number of rows inserted. Errors when \code{source_code} or \code{target_concept_id} is missing from the CSV.
 }
 \description{
 Ingest custom mappings from a CSV into the OMOP source_to_concept_map table

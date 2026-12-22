@@ -13,6 +13,8 @@ knitr::opts_chunk$set(eval = FALSE, collapse = TRUE, comment = "#>")
 
 Build the CDM schema, load or refresh the Athena vocabulary, attach a central vocabulary with `omop_connect()`, and import custom or Usagi mappings.
 
+**Who this is for:** a data engineer or analyst building or refreshing a site database. **You need:** a PCORnet extract (or an existing OMOP database) and an Athena vocabulary download. **You end with:** an OMOP CDM v5.4 DuckDB file with your local codes mapped.
+
 Code blocks on this page are illustrative and are not run when the package is built. R and Python examples are labelled; a feature marked "Python only" has no R counterpart.
 
 1.  Generate the CDM v5.4 schema and load the vocabulary:

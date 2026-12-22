@@ -8,6 +8,10 @@
 \title{Physiologic plausibility bounds and rescaling for single vital / lab measurements}
 \format{
 Named lists of numeric vectors.
+
+An object of class \code{list} of length 1.
+
+An object of class \code{list} of length 5.
 }
 \usage{
 DEFAULT_BOUNDS

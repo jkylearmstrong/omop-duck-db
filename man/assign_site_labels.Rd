@@ -4,7 +4,12 @@
 \alias{assign_site_labels}
 \title{Assign anonymous site labels}
 \usage{
-assign_site_labels(sites, mode = c("random", "ordered"), seed = NULL, prefix = "Site ")
+assign_site_labels(
+  sites,
+  mode = c("random", "ordered"),
+  seed = NULL,
+  prefix = "Site "
+)
 }
 \arguments{
 \item{sites}{Character vector of site keys (duplicates are dropped).}

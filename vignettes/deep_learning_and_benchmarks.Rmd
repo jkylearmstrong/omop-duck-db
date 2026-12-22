@@ -13,9 +13,11 @@ knitr::opts_chunk$set(eval = FALSE, collapse = TRUE, comment = "#>")
 
 Leakage-free benchmark features, multimodal tensors, leave-one-site-out evaluation, and the DGX Spark / Oracle transfer notes.
 
+**Who this is for:** a model researcher comparing models across sites. **You need:** a built OMOP DuckDB file with a cohort table, and PyTorch for the tensor output. **You end with:** a leakage-free feature table, tensors with shared token ids and a leave-one-site-out evaluation.
+
 Code blocks on this page are illustrative and are not run when the package is built. R and Python examples are labelled; a feature marked "Python only" has no R counterpart.
 
-Python, with R versions of the cohort arguments, `extract_benchmark_features()`, recalibration / capacity / leave-one-site-out and the vocabulary manifest (not the tensor dataset). All of it was tested on synthetic data; nothing here has been run on a production-size database.
+Python, with R versions of the cohort arguments, `extract_benchmark_features()`, recalibration / capacity / leave-one-site-out and the vocabulary manifest (not the tensor dataset). CI tests all of it on synthetic data. `extract_benchmark_features()` also builds the feature table of the full-size study reruns on the five consortium databases (`validation/results/C510_COMPARISON.md`). The deep-model parts are experimental: their real-data results are reported by the maintainer and not reviewed (`validation/results/POST_C510_DEEP_MODEL_FINDINGS.md`).
 
 ```python
 from omop_etl import (define_study_cohort, extract_benchmark_features, extract_multimodal_deep_dataset,

@@ -56,7 +56,7 @@ repair_routed_med_admin_values(db_path, dry_run = FALSE)
 \arguments{
 \item{db_path}{Path to the OMOP DuckDB database file.}
 
-\item{raw_dir}{Path to the raw PCORnet source extract directory (for \code{backfill_all()}).}
+\item{raw_dir}{Path to the raw PCORnet source extract directory (for \code{\link[=backfill_all]{backfill_all()}}).}
 
 \item{dry_run}{Logical; if \code{TRUE} (default for \code{backfill_all}), opens read-only and
 reports what would change without modifying the database.}
@@ -65,21 +65,25 @@ reports what would change without modifying the database.}
 
 \item{crosswalk}{Optional path to a \code{PATID}--\code{ssid} crosswalk CSV.}
 
-\item{start, end}{Optional ISO date window (\code{"YYYY-MM-DD"}) for \code{backfill_lab_values()}.}
+\item{start, end}{Optional ISO date window (\code{"YYYY-MM-DD"}) for \code{\link[=backfill_lab_values]{backfill_lab_values()}}.}
+
+\item{add_rows}{Logical; in \code{\link[=backfill_condition_concepts]{backfill_condition_concepts()}}, add extra rows for multi-target ICD mappings.}
 
 \item{lab_result_cm, vital_path, med_admin_path}{Source file paths (\code{.csv}, \code{.parquet}, or \code{.zip}).}
 
-\item{add_rows}{Logical; in \code{backfill_condition_concepts()}, add extra rows for multi-target ICD mappings.}
-
-\item{route_domains, force}{Options for \code{backfill_med_admin()}.}
+\item{route_domains, force}{Options for \code{\link[=backfill_med_admin]{backfill_med_admin()}}.}
 }
 \value{
 A \code{data.frame} (\code{backfill_all}, \code{backfill_lab_values}) or named \code{list} of counts.
 }
 \description{
-Fresh builds via \code{\link{etl_pcornet}} already include censored lab parsing, \code{VITAL.TOBACCO}
+Fresh builds via \code{\link[=etl_pcornet]{etl_pcornet()}} already include censored lab parsing, \code{VITAL.TOBACCO}
 observations, and OMOP v5.4 \code{MED_ADMIN} domain routing natively in both R and Python.
 For OMOP DuckDB databases built earlier or by an external builder, the post-build
 backfill routines live in the Python \code{omop_etl} package (0.36.0, S1/S2); these R
 wrappers call them through \code{reticulate} when available and raise a clear error otherwise.
+}
+\details{
+Pass \code{db_path} as a file path (plus optional \code{central_vocab} path) so Python can open
+its own DuckDB connection without conflicting with an active R process lock.
 }

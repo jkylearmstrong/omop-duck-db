@@ -29,7 +29,7 @@ If \code{NULL}, auto-detects all numeric columns excluding cohort identifiers.}
 \item{treatment_col}{Column containing group indicators (default \code{"cohort_definition_id"}).}
 
 \item{trim}{Optional clipping threshold for extreme propensity scores (default \code{0.01}).
-\code{NULL} or a number in \code{[0, 0.5)}; anything else is refused.}
+\code{NULL} or a number in \verb{[0, 0.5)}; anything else is refused.}
 }
 \value{
 An object of class \code{c("omop_propensity_result", "list")} containing:

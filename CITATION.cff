@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it, and name the version you ran."
+title: "omop-duck-db: build and analyse OMOP CDM v5.4 databases in DuckDB"
+abstract: >-
+  R (omopduckdb) and Python (omop_etl) tools that build an OMOP Common Data Model v5.4 database in a single DuckDB file
+  from PCORnet extracts or an existing OMOP database, check its quality, define cohorts, extract features and pool
+  aggregate results from several sites.
+type: software
+authors:
+  - family-names: Armstrong
+    given-names: J Kyle
+    orcid: "https://orcid.org/0000-0002-4269-0121"
+repository-code: "https://github.com/jkylearmstrong/omop-duck-db"
+url: "https://jkylearmstrong.github.io/omop-duck-db/"
+license:
+  - GPL-3.0-only
+  - MIT
+keywords:
+  - OMOP
+  - PCORnet
+  - DuckDB
+  - OHDSI
+  - data quality
+  - multi-site studies

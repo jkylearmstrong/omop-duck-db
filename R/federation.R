@@ -652,6 +652,7 @@ consortium_generate_table2 <- function(fc, cohort_table = "v_visit_occurrence", 
 #' Close Federated Consortium DuckDB Connection
 #'
 #' @param fc A `federated_consortium` object.
+#' @return Called for its side effect; do not use the value.
 #' @export
 consortium_close <- function(fc) {
   if (inherits(fc, "federated_consortium") && !is.null(fc$con)) {

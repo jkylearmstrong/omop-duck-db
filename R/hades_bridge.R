@@ -231,7 +231,7 @@ print.hades_preflight <- function(x, ...) {
 
 #' PatientLevelPrediction database details for an omop-duck-db DuckDB file
 #'
-#' Wires DuckDB defaults into [PatientLevelPrediction::createDatabaseDetails()]: DatabaseConnector's native
+#' Wires DuckDB defaults into `PatientLevelPrediction::createDatabaseDetails()`: DatabaseConnector's native
 #' DuckDB connection to `db_path`, the `main` schema, and the standard OHDSI `cohort` table that
 #' [create_cohort()], [build_readmission_cohort()] and friends write. The result works with
 #' `PatientLevelPrediction::getPlpData()` and `runPlp()`, and with DeepPatientLevelPrediction models
@@ -249,7 +249,7 @@ print.hades_preflight <- function(x, ...) {
 #'   otherwise the file name.
 #' @param preflight Run [hades_preflight()] first and stop on failure (default `TRUE`).
 #' @param integer64 `"auto"` (default) sets `databaseConnectorInteger64AsNumeric = FALSE` only when the CDM holds ids
-#'   >= 2^53 (see [hades_needs_integer64()]); `"always"` sets it unconditionally, `"never"` leaves it alone.
+#'   at least 2^53 (see [hades_needs_integer64()]); `"always"` sets it unconditionally, `"never"` leaves it alone.
 #' @return A `databaseDetails` object from PatientLevelPrediction.
 #' @export
 plp_database_details <- function(db_path,

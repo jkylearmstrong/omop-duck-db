@@ -11,6 +11,9 @@ build_drug_era(con, by = c("ingredient", "legacy"))
 
 \item{by}{\code{"ingredient"} (default) or \code{"legacy"}.}
 }
+\value{
+The number of \code{drug_era} rows written. The table is emptied and rebuilt.
+}
 \description{
 \code{by = "ingredient"} (default since 0.50.0) follows the OHDSI drug-era conventions: eras per RxNorm / RxNorm Extension
 ingredient through \code{concept_ancestor}, inclusive dates, a missing end date = start + \code{days_supply} - 1 (else the start

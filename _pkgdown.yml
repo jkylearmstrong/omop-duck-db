@@ -29,299 +29,319 @@ navbar:
       text: Request a feature
       href: https://github.com/jkylearmstrong/omop-duck-db/issues/new?template=feature_request.yml
 
+
+# Articles and reference share the same parts, in study order.
 articles:
-- title: Build and operate
+- title: "ETL: build the database"
   desc: Create the CDM, load the vocabulary, map concepts, run the tests.
   contents:
   - database_and_mapping
-- title: Cohorts and features
+- title: "Table 1: define and describe the cohort"
+  desc: Cohorts, comorbidity, measurements and Table 1.
   contents:
   - study_cohorts_and_features
+- title: "Models: features, evaluation and scoring"
+  desc: Your own features, scikit-learn, tidymodels and the OHDSI tools.
+  contents:
   - study_features
   - study_design_tools
-- title: Clinical tools and multi-site work
-  contents:
-  - clinical_tools_and_consortium
-  - disclosure_and_site_packages
-- title: Machine learning and OHDSI
-  contents:
   - ml_bridge
-  - deep_learning_and_benchmarks
   - ohdsi_integration
-- title: Cloud and demos
+- title: "Deep models"
+  desc: Benchmark features, tensors and leave-one-site-out testing. Experimental.
   contents:
-  - bigquery_synthetic_demo
-- title: Reproducibility and status
+  - deep_learning_and_benchmarks
+- title: "Several sites: pool, protect and record"
+  desc: Take part as a site, pool results, and control what leaves.
   contents:
   - sister_site_guide
+  - clinical_tools_and_consortium
+  - disclosure_and_site_packages
+- title: Reference
+  desc: The synthetic demo, the manuscript reproduction, and what is verified.
+  contents:
+  - bigquery_synthetic_demo
   - reproducing_the_manuscript
   - status_and_roadmap
 
+# Parts (title) hold one section per task (subtitle). Add a new export to the section a user would look in, never to a section
+# named after a release. tests/test_pkgdown_index.py checks that every help page is listed and that "Experimental" matches
+# tests/api/experimental.txt.
 reference:
-- title: Schema and vocabulary
-  desc: Initialize CDM tables and manage standard Athena vocabularies.
+- title: Start here
+  desc: "The functions most studies call first: build the database, check it, define a cohort, extract features, describe the cohort and hand it to the OHDSI tools."
   contents:
+  - omopduckdb-package
   - build_schema
   - load_vocabulary
-  - attach_central_vocabulary
-  - concept_sets
-  - attach_database
+  - etl_pcornet
+  - import_omop
+  - omop_connect
+  - run_dqd
+  - define_study_cohort
+  - execute_circe_cohort
+  - extract_patient_features
+  - extract_benchmark_features
+  - generate_table1
+  - hades_preflight
+- title: "ETL: build the database"
+  desc: From source files to a checked OMOP database.
+- subtitle: Create, connect and load
+  desc: Create the CDM schema, open a database with its vocabulary, copy a CDM from another server and load source files into DuckDB.
+  contents:
+  - build_schema
   - omop_connect
   - omop_connect_lakehouse
+  - import_omop
+  - from_sql
   - load_from_bigquery
-  - run_bigquery_demo
-  - compile_cohort_bigquery
-  - summarize_bigquery_demo
-  - BIGQUERY_DEMO_DISCLAIMER
-  - BIGQUERY_DEMO_UTILIZATION_NOTE
-  - backend_parity
-  - run_duckdb_demo
-  - copy_demo_sample_from_bigquery
-  - compare_cohorts
-  - compare_features
-  - compare_column_types
-  - check_id_precision
-  - compare_demo_summaries
-  - compare_demo_outputs
-  - DEMO_FEATURE_COLUMNS
-  - check_vocabulary_version
-- title: PCORnet ETL and synthesizers
-  desc: Ingest PCORnet extracts and generate required OHDSI eras and observation periods.
+  - load_macros
+  - configure_resources
+  - detect_system_ram
+  - load_wide_measurement
+  - vectorized_strptime
+  - install_vectorized_strptime
+  - sanitize_sql_path
+  - sql_path_helpers
+  - build_safe_source_view
+- subtitle: PCORnet to OMOP
+  desc: The PCORnet ETL, its parts, and the eras and observation periods the OHDSI tools need.
   contents:
   - etl_pcornet
+  - check_source
+  - load_vital
+  - load_drug_exposure
   - route_drug_domains
-  - backfill_all
-  - check_database_build
   - load_enrollment_spans
-  - check_key_collisions
+  - load_location
+  - load_care_site
+  - load_cdm_source
   - build_observation_period
   - build_drug_era
   - build_condition_era
-- title: Multi-site Consortium Federation
-  desc: Federated CDM queries and multi-site metadata initialization.
+- subtitle: Vocabulary and source-code mapping
+  desc: Load Athena vocabularies, share one vocabulary between databases, and map or repair local source codes.
   contents:
-  - federated_consortium
-  - consortium_query
-  - consortium_site_summaries
-  - consortium_calculate_scores
-  - consortium_generate_table1
-  - consortium_generate_table2
-  - consortium_close
-  - create_federated_consortium
-  - check_cross_database_discrepancy
-  - with_cell_suppression
-  - with_differential_privacy
-  - with_laplace_noise
-  - audit_cell_suppression
-  - consortium_privacy_audit
-  - consortium_multivariable_risk_factors
-  - consortium_cross_site_validation
-  - consortium_cohort_diagnostics
-  - export_to_circe_json
-  - build_manuscript_scaffold
-  - federated_meta_analysis
-  - assign_site_labels
-  - save_site_labels
-  - validate_site_labels
-  - relabel_sites
-  - relabel_output_files
-  - check_run_privacy
-  - load_care_site
-  - load_cdm_source
-  - load_location
-- title: Vocabulary mapping and Usagi
-  desc: Import custom crosswalks and audit unmapped source codes.
-  contents:
+  - load_vocabulary
+  - attach_central_vocabulary
+  - check_vocabulary_version
+  - check_vocabulary_provenance
+  - vocabulary_preflight
+  - audit_concept_drift
   - import_source_to_concept_map
   - import_usagi_mappings
   - export_unmapped_codes
+  - suggest_source_mappings
   - auto_remap_unmapped
-- title: CDM table remapping
-  desc: Retroactively update existing CDM tables to new vocabulary concepts.
+- subtitle: Check, repair and migrate a database
+  desc: Find out which package build made a database, and bring one built earlier, or by a site's own code, up to the current rules without a rebuild.
   contents:
+  - check_database_build
+  - backfill_all
+  - remap_all
   - remap_cdm_table
   - remap_discharge_status
   - cap_observation_period
   - check_observation_period_ends
-  - remap_all
-- title: Cohorts and concept algebra
-  desc: Parameterized cohort builders, set operations, and transitive hierarchy algebra.
+  - check_key_collisions
+- subtitle: Data quality
+  desc: OHDSI DataQualityDashboard checks in DuckDB, plausibility limits, unit checks and audits of missing data.
+  contents:
+  - run_dqd
+  - run_dqd_catalog
+  - run_dqd_full
+  - dqd_concept_level_table
+  - dqd_provenance
+  - dqd_summary
+  - quality
+  - plausibility_report
+  - observation_period_diagnostics
+  - sanitize_measurements
+  - resolve_bounds
+  - filter_bounds
+  - harmonize_measurement_units
+  - harmonize_anthropometrics
+  - normalize_units
+  - detect_unit_discordance
+  - generate_table2
+  - panel_missingness_audit
+  - missingness_by_outcome
+- subtitle: Export and sync
+  desc: Write the CDM to Parquet, Arrow or another database, and sync large files.
+  contents:
+  - export_cdm
+  - export_to_parquet
+  - stream_to_parquet
+  - to_arrow_dataset
+  - load_cdm_schema
+  - generate_ddl
+  - lint_ddl
+  - gdrive_upload_snapshot
+  - gdrive_download_latest
+- title: "Table 1: define and describe the cohort"
+  desc: Who is in the study, what they have, and the descriptive tables.
+- subtitle: Cohorts
+  desc: Index-stay cohorts, Circe / ATLAS definitions, cohort operations and patient flow.
   contents:
   - define_study_cohort
   - build_readmission_cohort
-  - build_mortality_cohort
   - build_end_of_life_cohort
-  - build_treatment_episodes
-  - generate_consort_attrition
-  - summarize_attrition_consort
-  - write_consort_csv
-  - export_consort_flowchart
-  - to_mermaid
-  - to_typst
-  - to_tikz
-  - prepare_competing_risks_data
-  - create_cohort
-  - combine_cohorts
-  - compute_attrition
-  - get_cohort_summary
-  - ensure_cohort_tables
   - build_ederri_diabetes_cohort
-  - compare_cohort_definitions
-  - run_cohort_sql
-  - resolve_concept_set
-  - get_concept_ancestors
-  - get_concept_descendants
-- title: Native CIRCE cohort compiler
-  desc: In-process compilation and execution of OHDSI ATLAS / CIRCE JSON definitions in DuckDB.
-  contents:
   - circe
   - compile_circe_to_duckdb
   - execute_circe_cohort
-- title: Comorbidity profiling and phenotyping
-  desc: Validated 31 Elixhauser domains, Charlson comorbidity index, and composite risk scoring.
+  - run_cohort_sql
+  - create_cohort
+  - combine_cohorts
+  - ensure_cohort_tables
+  - get_cohort_summary
+  - cohort_from_index_stays
+  - stays_from_cohort
+  - planned_readmission_filter
+  - find_metformin_only_prediabetes_pcos
+  - cohort_flow
+  - cohort_flow_tools
+  - compute_attrition
+  - generate_consort_attrition
+  - summarize_attrition_consort
+  - plot_consort_flow
+  - export_consort_flowchart
+  - write_consort_csv
+  - export_to_circe_json
+- subtitle: Compare and reconcile cohorts
+  desc: Who is in one cohort and not the other, and why.
+  contents:
+  - reconcile_cohort
+  - explain_cohort_gaps
+  - compare_cohort_definitions
+  - compare_cohorts
+  - cohort_overlap
+  - reconciliation
+  - cohort_diagnostics
+- subtitle: Concept sets, rollups and code lists
+  desc: Resolve OHDSI concept sets, walk the vocabulary hierarchy and declare code rollups in CSV or Excel.
+  contents:
+  - concept_sets
+  - resolve_concept_set
+  - get_concept_ancestors
+  - get_concept_descendants
+  - aggregate_concept_sets
+  - concept_pattern
+  - resolve_concept_patterns
+  - concept_optimizer
+  - optimize_concept_set
+  - audit_code_list_coverage
+  - rollups
+  - hierarchical_rollup
+  - hierarchical_rollup_from_bundled
+  - hierarchical_rollup_from_csv
+  - hierarchical_rollup_from_excel
+  - rollup_engine
+  - rollup_engine_from_bundled
+  - rollup_engine_from_csvs
+  - rollup_engine_from_excel
+  - rollup_engine_from_folder
+  - materialize_crosswalk
+  - extract_rollup_exposures
+  - spec_hash
+- subtitle: Phenotypes
+  desc: Composable phenotype expressions compiled to one query, and the bundled phenotype concept sets.
+  contents:
+  - phenotype_criteria
+  - everyone
+  - phenotype_operators
+  - phenotype_serialize
+  - compile_phenotype
+  - execute_phenotype
+  - phenotypes
+  - list_available_phenotypes
+  - get_phenotype_concept_set
+- subtitle: Comorbidity and bedside risk scores
+  desc: Elixhauser, Charlson, LACE and HOSPITAL.
   contents:
   - extract_elixhauser_comorbidities
   - extract_charlson_index
   - compare_charlson_definitions
+  - scores
   - calculate_bedside_scores
   - calculate_lace_index
   - calculate_hospital_score
-  - scores
-  - list_available_phenotypes
-  - get_phenotype_concept_set
-  - phenotypes
-- title: Machine learning feature extraction
-  desc: Extract patient-level sparse concept matrices, windowed temporal features, and measurements.
+- subtitle: Medications
+  desc: Medication classes, transitions of care, adherence and treatment episodes.
   contents:
-  - extract_sparse_concept_matrix
-  - extract_longitudinal_tensors
+  - extract_medication_classes
+  - audit_medication_strategies
+  - explain_medication_disagreement
+  - export_medication_crosswalk
+  - medication_extractor
+  - extract_medication_transitions
+  - medication_transitions
+  - audit_combination_products
+  - assert_exposure_coverage
+  - compute_drug_eras
+  - compute_adherence_pdc
+  - build_treatment_episodes
+- subtitle: Table 1 and publication tables
+  desc: Descriptive and odds-ratio tables, and their Markdown, LaTeX, Typst, Quarto and diagram exports.
+  contents:
+  - generate_table1
+  - domain_profiles
+  - domain_profile_names
+  - load_domain_profile
+  - table1_generator
+  - export_table1
+  - table1_to_quarto
+  - table1_to_typst
+  - validate_table1_reconciliation
+  - generate_table3_odds_ratios
+  - export_table3
+  - to_markdown
+  - to_latex
+  - to_typst
+  - to_tikz
+  - to_mermaid
+  - to_graphviz
+  - numbers_of_record
+  - scan_document_numbers
+- title: "Models: features, evaluation and scoring"
+  desc: From one row per stay to a model you can evaluate and run.
+- subtitle: Extract features
+  desc: Person- or stay-level features read from the CDM, restricted to what was known at the index date.
+  contents:
   - extract_patient_features
+  - extract_benchmark_features
+  - extract_protocol_history_features
   - extract_temporal_features
-  - extract_clinical_sequence_tokens
-  - aggregate_concept_sets
+  - extract_prior_utilization
   - extract_measurements
   - extract_standard_labs
   - extract_inpatient_labs
-  - extract_prior_utilization
-  - consortium_calibration
-  - estimate_ate_aipw
-  - decision_curve_analysis
-  - consortium_explainability
-  - CORE_14_LAB_PANEL
-  - ACUTE_LAB_PANEL
-  - WORST_LAB_DIRECTION
-  - DEFAULT_VISIT_CONCEPT_GROUPS
+  - extract_acute_trajectories
+  - extract_temporal_trajectories
+  - trajectories
   - extract_velocity_features
   - engineer_clinical_features
+  - extract_sparse_concept_matrix
+  - filter_conditions
+  - filter_measurements
+  - filter_visits
+  - impute_encounter_observations
+  - add_missing_indicators
+  - categorical_encoding
   - site_baseline_risk
-  - REQUIRED_VELOCITY_INPUTS
-  - NO_PRIOR_VISIT_DAYS
-  - VELOCITY_FEATURES
-  - VELOCITY_CONCEPTS
-- title: Source databases, model bundles and site telemetry
-  desc: Stream any DBI source to Parquet, import an existing OMOP CDM, validate feature contracts, score with hash-verified model bundles, and produce/pool aggregate-only consortium telemetry.
-  contents:
-  - from_sql
-  - import_omop
-  - CDM_STUDY_TABLES
-  - load_feature_spec
-  - validate_feature_frame
-  - feature_validation_telemetry
-  - load_model_bundle
-  - write_model_bundle
-  - export_to_onnx
-  - score_cohort
-  - bundle_predict_proba
-  - score_encounter
-  - score_fhir_bundle
-  - explain_rows
-  - check_unit_sanity
-  - harmonize_contract_units
-  - resolve_fhir_codes
-  - resolve_codes
-  - VOCABULARY_BY_SYSTEM
-  - REFERENCE_MEDIANS
-  - LOINC_TO_FEATURE
-  - write_drift_report
-  - calibration_curve
-  - population_stability_index
-  - monitor_scores
-  - fit_capacity_thresholds
-  - sha256_file
-  - DEFAULT_RISK_TIERS
-  - site_telemetry
-  - aggregate_telemetry
-  - validate_packet
-  - load_packet_schema
-  - auroc_delong
-  - average_precision
-  - TELEMETRY_SCHEMA_VERSION
-  - check_source
-  - SOURCE_CONTRACT
-  - run_manifest
-  - run_manifest_add_step
-  - write_run_manifest
-  - verify_manifest
-  - run_provenance
-  - database_fingerprint
-  - check_pooling_compatibility
-  - split_by_date
-  - DEFAULT_SPLIT_DATE_COLUMNS
-  - EXTRA_EXPORT_TARGETS
-  - load_cdm_schema
-  - generate_ddl
-  - lint_ddl
-- title: Production scoring and train/serve skew guard
-  desc: A fitted imputer, scaler and model bundled with the ordered feature schema; scoring refuses frames that do not match it.
-  contents:
-  - omop_scoring_pipeline
-  - fit_scoring_pipeline
-  - validate_scoring_input
-  - predict_scoring_pipeline
-  - predict_scoring_class
-  - load_scoring_pipeline
-  - scoring_pipeline_out_of_range
-  - save_scoring_pipeline
-- title: Ecosystem bridges (HADES & tidymodels)
-  desc: Interoperability with OHDSI HADES PatientLevelPrediction and R tidymodels / orbital scoring.
-  contents:
-  - hades_preflight
-  - hades_needs_integer64
-  - readonly_attach_sql
-  - readonly_connect_wrapper
-  - checkpoint_database
-  - hades_set_integer64
-  - plp_database_details
-  - cm_database_details
-  - cohort_definition_set
-  - cohort_definitions_dir
-  - shipped_cohort_definition_set
-  - run_cohort_diagnostics
-  - run_codelist_diagnostics
-  - as_plp_data
-  - export_plp_study_package
-  - duckdb_to_andromeda
-  - as_andromeda
-  - as_tidymodels_data
-  - model_concepts
-  - materialize_concept_features
-- title: Study-design features
-  desc: Add your own person-level features (RUCA, SDI, census income, SQL or R-defined) to an OMOP study; fitted state travels with the model.
+- subtitle: Add your own features
+  desc: Features OMOP does not define (RUCA, SDI, census income, your own SQL or R function), stored so the OHDSI tools can read them; the fitted state travels with the model.
   contents:
   - study_features
   - study_feature
   - feature_set
   - builtin_study_features
-  - stays_from_cohort
   - compute_features
   - write_feature_set
   - feature_set_state
   - feature_set_covariate_settings
   - register_feature_factory
-- title: Geography features (RUCA and SDI)
-  desc: Area-level covariates derived from the address in effect at admission, with fixed training-cohort SDI cut points.
-  contents:
-  - derive_geography_features
+  - geography
   - find_address_tables
   - write_geography_measurements
   - write_custom_covariates
@@ -330,285 +350,236 @@ reference:
   - custom_concept_registry
   - export_custom_concept_registry
   - check_custom_concepts
-  - stamp_feature_spec_concepts
-  - validate_bundle_concepts
   - custom_covariate_settings
-  - GEOGRAPHY_CONCEPT_IDS
-  - ruca_category
-  - validate_sdi_cut_points
-  - fit_sdi_cut_points
-  - assign_sdi_quintile
-  - read_ruca_crosswalk
-  - read_sdi_table
-  - encode_categoricals
-  - encoded_column_names
-  - find_metformin_only_prediabetes_pcos
-- title: Data quality, Table 1, and Export
-  desc: Run Data Quality Dashboard checks, build publication-grade Table 1s, and export datasets.
+- subtitle: Check features before modelling
+  desc: Leakage, redundancy and agreement between two versions of a feature table.
   contents:
-  - run_dqd
-  - run_dqd_catalog
-  - dqd_concept_level_table
-  - run_dqd_full
-  - dqd_provenance
-  - explain_cohort_gaps
-  - reconcile_cohort
-  - suppress_small_cells
+  - integrity
+  - leakage_scan
+  - detect_redundant_features
+  - compare_feature_tables
+  - audit_matrix_parity
+  - split_by_date
+  - load_feature_spec
+  - stamp_feature_spec_concepts
+  - validate_feature_frame
+- subtitle: Bridges to OHDSI HADES and tidymodels
+  desc: Use a DuckDB CDM with PatientLevelPrediction, CohortMethod, CohortGenerator, CohortDiagnostics, CodelistGenerator, Andromeda and tidymodels.
+  contents:
+  - hades_preflight
+  - hades_needs_integer64
+  - hades_set_integer64
+  - checkpoint_database
+  - readonly_attach_sql
+  - readonly_connect_wrapper
+  - plp_database_details
+  - cm_database_details
+  - as_plp_data
+  - as_plp_arrow
+  - plp_arrow_to_plp_data
+  - export_plp_study_package
+  - cohort_definitions_dir
+  - cohort_definition_set
+  - shipped_cohort_definition_set
+  - run_cohort_diagnostics
+  - run_codelist_diagnostics
+  - as_andromeda
+  - duckdb_to_andromeda
+  - as_tidymodels_data
+  - model_concepts
+  - materialize_concept_features
+- subtitle: Evaluate and recalibrate models
+  desc: Discrimination, calibration, decision curves, capacity-based tiers and leave-one-site-out transport.
+  contents:
+  - auroc_delong
+  - average_precision
+  - calibration_curve
+  - decision_curve_analysis
+  - evaluate_loso_transport
+  - evaluate_at_capacity
+  - capacity_threshold
+  - capacity_risk_tiers
+  - fit_capacity_thresholds
+  - fit_recalibrator
+  - platt_scaling_fit
+  - isotonic_fit
+  - adjust_for_prevalence
   - ablate_feature_groups
   - compare_model_runs
   - ridge_logistic_fit_predict
-  - sanitize_measurements
-  - generate_table1
-  - export_table1
-  - table1_to_quarto
-  - table1_to_typst
-  - generate_table3_odds_ratios
-  - export_table3
-  - to_markdown
-  - to_latex
-  - validate_table1_reconciliation
-  - export_cdm
-  - export_to_parquet
-  - DEFAULT_LAB_LOINCS
-  - DEFAULT_MEDICATION_CONCEPTS
-  - DEFAULT_VITAL_LOINCS
-- title: Causal inference and survival analysis
-  desc: In-engine propensity score weighting (IPTW/SMR) and Kaplan-Meier / Competing Risks estimators.
+  - run_study_grid
+- subtitle: Score patients and monitor a model
+  desc: Model bundles and scoring pipelines that refuse input they were not trained on, point-of-care and FHIR scoring, and drift monitoring.
+  contents:
+  - write_model_bundle
+  - load_model_bundle
+  - validate_bundle_concepts
+  - score_cohort
+  - score_encounter
+  - score_fhir_bundle
+  - bundle_predict_proba
+  - explain_rows
+  - export_to_onnx
+  - resolve_fhir_codes
+  - check_unit_sanity
+  - harmonize_contract_units
+  - omop_scoring_pipeline
+  - fit_scoring_pipeline
+  - validate_scoring_input
+  - predict_scoring_pipeline
+  - save_scoring_pipeline
+  - scoring_pipeline_out_of_range
+  - population_stability_index
+  - write_drift_report
+- subtitle: Causal inference and survival
+  desc: Propensity weights and matching, doubly robust effects, negative controls, Kaplan-Meier and competing risks.
   contents:
   - generate_propensity_weights
-  - estimate_km_survival
-  - estimate_cif
-  - fine_gray_estimator
-  - plot_cif
-- title: Wide-table ingestion, datetime normalization and file paths
-  desc: Staged one-concept-per-commit loading of wide measurement tables, vectorized timestamp parsing, safe SQL file paths, and ETL source-view helpers.
-  contents:
-  - load_wide_measurement
-  - DEFAULT_VITAL_CONCEPT_MAPPING
-  - DEFAULT_VITAL_PLAUSIBILITY_FILTERS
-  - vectorized_strptime
-  - install_vectorized_strptime
-  - DEFAULT_DATETIME_FORMATS
-  - sanitize_sql_path
-  - sql_path_helpers
-  - build_safe_source_view
-  - normalize_time_sql
-  - read_csv_sql
-  - read_parquet_sql
-  - sql_copy_to
-  - sql_path_literal
-- title: Resource governor
-  desc: Size DuckDB memory, thread count and disk-spill location to the host.
-  contents:
-  - configure_resources
-  - detect_system_ram
-- title: Medication-class strategies and phenotype DSL
-  desc: Dual-strategy (source crosswalk vs OMOP hierarchy) medication classification with a per-site kappa auditor, and a composable phenotype cohort DSL compiled to single-pass SQL.
-  contents:
-  - extract_medication_classes
-  - extract_medication_transitions
-  - medication_transitions
-  - audit_medication_strategies
-  - phenotype_criteria
-  - condition_criteria
-  - drug_criteria
-  - measurement_criteria
-  - everyone
-  - phenotype_operators
-  - phenotype_union
-  - phenotype_intersect
-  - phenotype_not
-  - phenotype_to_list
-  - phenotype_from_list
-  - compile_phenotype
-  - execute_phenotype
-  - phenotype_serialize
-- title: Bounds, units, domain profiles and cohort flow
-  desc: Physiologic bounding and unit harmonization, clinical domain profiles for Table 1, medication windows, CONSORT cohort flow, completeness profiling and the Arrow hand-off to PatientLevelPrediction.
-  contents:
-  - DEFAULT_PHYSIOLOGIC_BOUNDS
-  - POPULATION_PHYSIOLOGIC_BOUNDS
-  - DEFAULT_UNIT_RULES
-  - resolve_bounds
-  - filter_bounds
-  - harmonize_measurement_units
-  - harmonize_anthropometrics
-  - medication_extractor
-  - domain_profiles
-  - domain_profile_names
-  - load_domain_profile
-  - table1_generator
-  - cohort_flow
-  - to_graphviz
-  - generate_table2
-  - as_plp_arrow
-  - plp_arrow_to_plp_data
-- title: Large-file sync
-  desc: Synchronize DuckDB databases and vocabulary files via Google Drive.
-  contents:
-  - gdrive_upload_snapshot
-  - gdrive_download_latest
-- title: Advanced analytics, causal inference, and data quality (v0.6.4)
-  desc: Negative controls, semantic concept set optimizer, trajectory features, federated survival, and synthetic twins.
-  contents:
-  - add_missing_indicators
-  - assert_exposure_coverage
-  - audit_code_list_coverage
+  - weight_diagnostics
+  - match_nearest_neighbor
+  - plot_love_plot
+  - estimate_ate_aipw
+  - negative_controls
+  - generate_negative_controls
   - calibrate_estimates
-  - check_vocabulary_provenance
-  - cohort_diagnostics
-  - cohort_flow_tools
-  - cohort_from_index_stays
-  - cohort_overlap
-  - compare_feature_tables
-  - concept_optimizer
+  - estimate_km_survival
+  - prepare_competing_risks_data
+  - estimate_cif
+  - plot_cif
+  - fine_gray_estimator
+- title: "Deep models"
+  desc: Sequence models, compared with the other models by the same evaluation functions.
+- subtitle: Sequence data for deep models
+  desc: Tokens, tensors and shared vocabularies for sequence models. Building these works in R and Python; the deep models themselves are trained in Python (omop_etl) and are experimental.
+  contents:
+  - extract_clinical_sequence_tokens
+  - extract_longitudinal_tensors
+  - build_concept_tokenizer
+  - export_concept_vocabulary
+  - make_pretraining_targets
+- title: "Several sites: pool, protect and record"
+  desc: Run the same study at each site and share only aggregates.
+- subtitle: Several sites together
+  desc: Query site databases together, or pool the aggregate results each site computed locally.
+  contents:
+  - federated_consortium
+  - create_federated_consortium
+  - consortium_query
+  - consortium_close
+  - consortium_site_summaries
+  - check_cross_database_discrepancy
+  - consortium_cohort_diagnostics
+  - consortium_generate_table1
+  - consortium_generate_table2
+  - consortium_calculate_scores
+  - consortium_calibration
+  - consortium_explainability
+  - consortium_cross_site_validation
+  - consortium_multivariable_risk_factors
+  - consortium_propensity_score
+  - federated_meta_analysis
+  - federated_survival
+  - consortium_survival_meta_analysis
   - consortium_patient_overlap
   - consortium_cross_site_duplicates
   - consortium_duplicate_report
-  - consortium_propensity_score
-  - consortium_survival_meta_analysis
-  - detect_redundant_features
-  - dqd_summary
-  - explain_medication_disagreement
-  - export_medication_crosswalk
-  - extract_temporal_trajectories
-  - federated_survival
-  - generate_negative_controls
   - generate_site_patient_tokens
-  - generate_synthetic_omop_twin
-  - integrity
-  - leakage_scan
-  - manuscript
-  - match_nearest_neighbor
-  - weight_diagnostics
-  - missingness_by_outcome
-  - negative_controls
-  - numbers_of_record
-  - observation_period_diagnostics
-  - omopduckdb-package
-  - optimize_concept_set
-  - panel_missingness_audit
-  - planned_readmission_filter
-  - plausibility_report
-  - plot_consort_flow
-  - disclosure
-  - audit_matrix_parity
-  - plot_love_plot
   - plot_multisite_attrition_heatmap
+  - site_telemetry
+  - aggregate_telemetry
+  - feature_validation_telemetry
+  - load_packet_schema
+  - validate_packet
+  - check_pooling_compatibility
+- subtitle: Disclosure control and anonymity
+  desc: Suppress small counts and look for site names before anything leaves a site. These functions help a review; they do not replace one.
+  contents:
+  - disclosure
+  - suppress_small_cells
+  - with_cell_suppression
+  - audit_cell_suppression
+  - with_laplace_noise
+  - with_differential_privacy
+  - check_run_privacy
+  - relabel_sites
+  - relabel_output_files
+- subtitle: Provenance and run manifests
+  desc: Record which versions, inputs and options produced a result.
+  contents:
+  - run_manifest
+  - run_manifest_add_step
+  - write_run_manifest
+  - verify_manifest
+  - run_provenance
+  - database_fingerprint
   - provenance
-  - quality
-  - reconciliation
-  - run_study_grid
-  - scan_document_numbers
-  - synthetic
-  - trajectories
-  - vocabulary_preflight
-- title: EHR prescriptions, adherence, and acute trajectories (v0.6.5 - v0.6.6)
-  desc: Modern multi-vocabulary drug exposure routing, combination products, PDC adherence, unit discordance, and acute lab trajectories.
-  contents:
-  - DEFAULT_PRESCRIBED_TYPE_CONCEPT_IDS
-  - KNOWN_UNIT_CONVERSIONS
-  - audit_combination_products
-  - compute_adherence_pdc
-  - compute_drug_eras
-  - detect_unit_discordance
+  - sha256_file
   - export_companion_manifest
-  - extract_acute_trajectories
-  - impute_encounter_observations
-  - load_drug_exposure
-  - load_macros
-  - normalize_units
-  - stream_to_parquet
-  - to_arrow_dataset
-  - extract_benchmark_features
-  - adjust_for_prevalence
-  - BENCHMARK_LAB_LOINCS
-  - build_concept_tokenizer
-  - capacity_risk_tiers
-  - capacity_threshold
-  - DEFAULT_BOUNDS
-  - DEFAULT_DISPOSITION_MAP
-  - EDERRI_MEDICATION_SPECS
-  - evaluate_at_capacity
-  - evaluate_loso_transport
+- title: Reference
+  desc: Try-out data, the experimental list and default values.
+- subtitle: Synthetic data, BigQuery demo and backend parity
+  desc: Try the package without clinical data, and check that BigQuery and DuckDB, or R and Python, agree.
+  contents:
+  - synthetic
+  - generate_synthetic_omop_twin
+  - run_duckdb_demo
+  - run_bigquery_demo
+  - compile_cohort_bigquery
+  - summarize_bigquery_demo
+  - copy_demo_sample_from_bigquery
+  - backend_parity
+  - compare_features
+  - compare_column_types
+  - check_id_precision
+  - compare_demo_summaries
+  - compare_demo_outputs
+- subtitle: Experimental
+  desc: "Outside the stable API: these may change in any release. Some are also listed in the part where you would use them. The list is tests/api/experimental.txt in the repository."
+  contents:
+  - assign_site_labels
+  - save_site_labels
+  - validate_site_labels
+  - manuscript
+  - build_manuscript_scaffold
   - export_concept_vocabulary
-  - extract_protocol_history_features
-  - fit_recalibrator
-  - isotonic_fit
   - make_pretraining_targets
-  - platt_scaling_fit
-- title: Hierarchical rollups, tabular loaders, concept patterns, fuzzy mappings, domain provenance, and Parquet crosswalk cache (v0.6.7 - v0.6.8)
-  desc: Declarative multi-domain hierarchical rollups, native tabular and workbook loaders, bundled clinical code lists, concept set pattern matching, DuckDB in-database fuzzy string matching, clinical provenance filters, Parquet crosswalk materialization, and vocabulary drift auditing.
+- subtitle: Default values you can inspect or override
+  desc: "Constants, not functions: the code lists, limits and options the functions above use when you do not pass your own."
   contents:
-  - audit_concept_drift
-  - concept_pattern
-  - extract_rollup_exposures
-  - filter_conditions
-  - filter_measurements
-  - filter_visits
-  - hierarchical_rollup
-  - hierarchical_rollup_from_bundled
-  - hierarchical_rollup_from_csv
-  - hierarchical_rollup_from_excel
-  - materialize_crosswalk
+  - ACUTE_LAB_PANEL
+  - BENCHMARK_LAB_LOINCS
+  - CORE_14_LAB_PANEL
+  - DEFAULT_LAB_LOINCS
+  - DEFAULT_VITAL_LOINCS
+  - WORST_LAB_DIRECTION
+  - DEFAULT_MEDICATION_CONCEPTS
+  - EDERRI_MEDICATION_SPECS
+  - DEFAULT_BOUNDS
+  - DEFAULT_PHYSIOLOGIC_BOUNDS
+  - POPULATION_PHYSIOLOGIC_BOUNDS
+  - DEFAULT_UNIT_RULES
+  - KNOWN_UNIT_CONVERSIONS
+  - DEFAULT_VITAL_CONCEPT_MAPPING
+  - DEFAULT_VITAL_PLAUSIBILITY_FILTERS
+  - DEFAULT_DATETIME_FORMATS
+  - DEFAULT_DISPOSITION_MAP
+  - DEFAULT_VISIT_CONCEPT_GROUPS
+  - DEFAULT_PRESCRIBED_TYPE_CONCEPT_IDS
   - provenance_concept_ids
-  - resolve_concept_patterns
-  - rollup_engine
-  - rollup_engine_from_bundled
-  - rollup_engine_from_csvs
-  - rollup_engine_from_excel
-  - rollup_engine_from_folder
-  - rollups
-  - spec_hash
-  - suggest_source_mappings
-- title: Other exported functions and constants
-  desc: Study-feature, disclosure, calibration and constant helpers not grouped above.
-  contents:
-  - BENCHMARK_VITAL_LOINCS
-  - DEFAULT_ADMINISTERED_TYPE_CONCEPT_IDS
-  - DEFAULT_ADMITTING_CONDITION_TYPE_CONCEPT_IDS
-  - DEFAULT_DISPENSED_TYPE_CONCEPT_IDS
-  - DEFAULT_EMERGENCY_VISIT_TYPE_CONCEPT_IDS
-  - DEFAULT_INPATIENT_VISIT_TYPE_CONCEPT_IDS
-  - DEFAULT_LAB_RESULT_MEASUREMENT_TYPE_CONCEPT_IDS
-  - DEFAULT_ORDER_MEASUREMENT_TYPE_CONCEPT_IDS
-  - DEFAULT_OUTPATIENT_VISIT_TYPE_CONCEPT_IDS
-  - DEFAULT_POC_MEASUREMENT_TYPE_CONCEPT_IDS
-  - DEFAULT_PRIMARY_CONDITION_TYPE_CONCEPT_IDS
-  - DEFAULT_PROBLEM_LIST_CONDITION_TYPE_CONCEPT_IDS
-  - DEFAULT_RESCALE
-  - MAX_LONGITUDINAL_VISITS
-  - MAX_TOKENS_PER_VISIT
-  - VOCAB_SIZE
-  - add_feature
-  - area_feature
-  - assert_disclosure_safe
-  - available_features
-  - calibration_summary
-  - check_etl_keys
-  - check_feature_set
-  - custom_feature
-  - export_feature_manifest
-  - extract_features
-  - feature_list
-  - feature_set_columns
-  - feature_set_extraction_r
-  - feature_set_manifest
-  - format_count
-  - import_concept_vocabulary
-  - isotonic_apply
-  - load_feature_state
-  - load_vital
-  - make_feature
-  - map_risk_tiers
-  - platt_scaling_apply
-  - remove_feature
-  - ruca_feature
-  - run_manifest_add_input
-  - sdi_feature
-  - small_cell_mask
-  - sql_feature
-  - suppress_attrition_table
-  - suppress_small_counts
-  - tier_load
-  - update_monitoring_log
+  - GEOGRAPHY_CONCEPT_IDS
+  - VELOCITY_CONCEPTS
+  - VELOCITY_FEATURES
+  - REQUIRED_VELOCITY_INPUTS
+  - NO_PRIOR_VISIT_DAYS
+  - SOURCE_CONTRACT
+  - CDM_STUDY_TABLES
+  - EXTRA_EXPORT_TARGETS
+  - DEFAULT_SPLIT_DATE_COLUMNS
+  - DEFAULT_RISK_TIERS
+  - REFERENCE_MEDIANS
+  - LOINC_TO_FEATURE
+  - VOCABULARY_BY_SYSTEM
+  - TELEMETRY_SCHEMA_VERSION
+  - DEMO_FEATURE_COLUMNS
+  - BIGQUERY_DEMO_DISCLAIMER
+  - BIGQUERY_DEMO_UTILIZATION_NOTE

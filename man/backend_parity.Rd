@@ -9,7 +9,7 @@ steps on DuckDB and compare the answers, as the Python module \code{omop_etl.bac
 \itemize{
 \item \code{\link[=run_duckdb_demo]{run_duckdb_demo()}}: the cohort from the native Circe compiler and the features from
 \code{inst/sql/duckdb_demo_features.sql}, the DuckDB twin of \code{bigquery_demo_features.sql}.
-\item \code{\link[=copy_demo_sample_from_bigquery]{copy_demo_sample_from_bigquery()}}: copies every row of a fixed sample of persons (and the \code{concept_ancestor} rows
+\item \code{\link[=copy_demo_sample_from_bigquery]{copy_demo_sample_from_bigquery()}}: copies every row of a fixed sample of persons (and the \code{concept} and \code{concept_ancestor} rows
 their events need) from BigQuery into DuckDB, so the cohort and features can be rebuilt locally and compared with
 the BigQuery tables for the same persons.
 \item \code{\link[=compare_cohorts]{compare_cohorts()}}, \code{\link[=compare_features]{compare_features()}}, \code{\link[=compare_column_types]{compare_column_types()}}, \code{\link[=check_id_precision]{check_id_precision()}},

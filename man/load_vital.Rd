@@ -27,7 +27,7 @@ SYSTOLIC 40-300, DIASTOLIC 20-200), or a named list such as \code{list(SYSTOLIC 
 Zero and negative values are always dropped.}
 }
 \value{
-Invisibly, \code{list(rows_loaded = <named integer>, rows_dropped_implausible = <named integer>)}.
+Invisibly, \verb{list(rows_loaded = <named integer>, rows_dropped_implausible = <named integer>)}.
 }
 \description{
 Loads \code{vital.csv} into \code{measurement} (height, weight, BMI, systolic and diastolic BP) and \code{observation} (smoking).
