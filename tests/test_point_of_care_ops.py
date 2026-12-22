@@ -186,7 +186,7 @@ def test_top_level_reexports_and_glucose_loinc():
     for name in ("score_fhir_bundle", "write_drift_report", "check_unit_sanity"):
         assert getattr(omop_etl, name) and name in omop_etl.__all__
     assert LOINC_TO_FEATURE["2345-7"] == LOINC_TO_FEATURE["2339-0"] == "lab_glucose"
-    assert VELOCITY_CONCEPTS["lab_glucose"] == (3004501, 3000483)
+    assert VELOCITY_CONCEPTS["lab_glucose"][:2] == (3004501, 3000483)
 
 
 def test_fhir_history_encounters_feed_utilization_features(bundle):

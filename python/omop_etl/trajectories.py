@@ -14,6 +14,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 from omop_etl._log import get_logger as _debug_log
+from omop_etl.clinical_concepts import lab_ids
 
 __all__ = ["extract_temporal_trajectories", "extract_acute_trajectories"]
 
@@ -170,8 +171,8 @@ def extract_acute_trajectories(
     visit_col: str = "visit_occurrence_id",
     visit_table: str = "visit_occurrence",
     measurement_table: str = "measurement",
-    creatinine_concept_ids: Sequence[int] = (3016723, 3015632, 3020564),
-    glucose_concept_ids: Sequence[int] = (3004501, 3000483),
+    creatinine_concept_ids: Sequence[int] = lab_ids("creatinine"),
+    glucose_concept_ids: Sequence[int] = lab_ids("glucose"),
     heart_rate_concept_ids: Sequence[int] = (3027018,),
     sbp_concept_ids: Sequence[int] = (3004249,),
 ) -> pd.DataFrame:
@@ -263,7 +264,7 @@ def extract_acute_trajectories(
         cr_stats AS (
             SELECT 
                 person_id, visit_id,
-                MAX(CASE WHEN rn_first = 1 THEN val END) AS cr_baseline,
+                first(val ORDER BY m_time, rn_first) AS cr_baseline,
                 MAX(val) AS cr_peak,
                 MIN(val) AS cr_nadir
             FROM in_stay_measurements
@@ -273,7 +274,7 @@ def extract_acute_trajectories(
         glu_stats AS (
             SELECT 
                 person_id, visit_id,
-                MAX(CASE WHEN rn_first = 1 THEN val END) AS glu_baseline,
+                first(val ORDER BY m_time, rn_first) AS glu_baseline,
                 MAX(val) AS glu_peak,
                 MIN(val) AS glu_nadir
             FROM in_stay_measurements

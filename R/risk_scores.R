@@ -1,3 +1,9 @@
+# ICD-10-CM C00-C97 and ICD-9-CM 140-209 source codes, with or without the dot.
+.CANCER_ICD <- "^(C[0-9][0-9A-B]|(1[4-9][0-9]|20[0-9])([.]?[0-9]{1,2})?$)"
+
+# HOSPITAL points for admissions in the previous year: 0-1 -> 0, 2-5 -> 2, more than 5 -> 5 (Donze et al. 2016).
+.hospital_admissions <- function(n) if (n > 5) 5L else if (n >= 2) 2L else 0L
+
 #' Bedside Clinical Risk Score Calculators for OMOP CDM Cohorts
 #'
 #' Calculates standardized clinical risk scores directly in DuckDB:
@@ -5,6 +11,14 @@
 #' - HOSPITAL Score (30-day readmission: Hemoglobin, Oncology, Sodium, Procedure, Acuity, Admissions, LOS)
 #' - SOFA Score (Sequential Organ Failure Assessment)
 #' - CHA2DS2-VASc (Thromboembolism and stroke risk in cardiovascular disease)
+#'
+#' Labs are the bundled concept sets (`load_concept_set("labs/<name>")`), looked up by LOINC code in the connected vocabulary;
+#' the source text of a row is read only when the row has no standard concept. Conditions are SNOMED ancestors with everything
+#' below them in `concept_ancestor` (without that table, only the ancestors themselves and a few common codes count).
+#' Values are taken to be in conventional units (g/dL, mmol/L, mg/dL): run [detect_unit_discordance()] first when sites differ.
+#' HOSPITAL gives 0 points for 0-1 admissions in the previous year, 2 for 2-5 and 5 for more than 5; it uses the lowest
+#' hemoglobin and sodium of the stay (the published score uses the value at discharge) and counts every index stay as urgent.
+#' SOFA covers four of its six organ systems (platelets, bilirubin, creatinine, mean arterial pressure).
 #'
 #' @param con Active DuckDB connection (DBI::dbConnect).
 #' @param cohort_table Cohort table or view name (default `"cohort"`).
@@ -92,38 +106,22 @@ calculate_bedside_scores <- function(con,
 
   # HOSPITAL Score
   if ("hospital" %in% scores_lower) {
-    anc_ref <- NULL
-    for (cand in c("concept_ancestor", "central_vocab.main.concept_ancestor", "central_vocab.concept_ancestor")) {
-      tryCatch({
-        DBI::dbGetQuery(con, sprintf("SELECT 1 FROM %s LIMIT 0", cand))
-        anc_ref <- cand
-        break
-      }, error = function(e) NULL)
-      if (!is.null(anc_ref)) break
-    }
-    onc_anc_expr <- if (!is.null(anc_ref)) {
-      sprintf("cond.condition_concept_id IN (SELECT descendant_concept_id FROM %s WHERE ancestor_concept_id = 443392)", anc_ref)
-    } else {
-      "cond.condition_concept_id = 443392"
-    }
-
     hosp_sql <- sprintf("
       SELECT
         c.person_id,
         c.cohort_start_date,
         MAX(CASE
-          WHEN m.measurement_concept_id IN (3000963, 3004501, 3010813, 3023103, 3023599)
-               OR m.measurement_source_value ILIKE '%%%%hemo%%%%' OR m.measurement_source_value ILIKE '%%%%hgb%%%%'
+          WHEN %s
           THEN CASE WHEN m.value_as_number < 12.0 THEN 1 ELSE 0 END ELSE 0
         END) AS low_hemoglobin,
         MAX(CASE
-          WHEN m.measurement_concept_id IN (3019550, 3000285, 3014576) OR m.measurement_source_value ILIKE '%%%%sodium%%%%'
+          WHEN %s
           THEN CASE WHEN m.value_as_number < 135.0 THEN 1 ELSE 0 END ELSE 0
         END) AS low_sodium,
         MAX(CASE WHEN pr.procedure_occurrence_id IS NOT NULL THEN 1 ELSE 0 END) AS had_procedure,
         MAX(CASE
           WHEN %s
-               OR cond.condition_source_value ILIKE 'C%%%%' OR cond.condition_source_value ILIKE '14%%%%'
+               OR regexp_matches(upper(cond.condition_source_value), '%s')
           THEN 1 ELSE 0
         END) AS oncology_history,
         COUNT(DISTINCT prev_v.visit_occurrence_id) AS prior_admissions
@@ -143,7 +141,8 @@ calculate_bedside_scores <- function(con,
        AND prev_v.visit_concept_id = 9201
        AND prev_v.visit_start_date >= c.cohort_start_date - INTERVAL '365' DAY
        AND prev_v.visit_start_date < c.cohort_start_date
-      GROUP BY c.person_id, c.cohort_start_date", onc_anc_expr)
+      GROUP BY c.person_id, c.cohort_start_date",
+      .lab_predicate(con, "hemoglobin"), .lab_predicate(con, "sodium"), .condition_predicate(con, "malignancy"), .CANCER_ICD)
     hosp_df <- DBI::dbGetQuery(con, hosp_sql)
     base_df <- merge(base_df, hosp_df, by = c("person_id", "cohort_start_date"), all.x = TRUE)
     base_df$low_hemoglobin[is.na(base_df$low_hemoglobin)] <- 0L
@@ -157,7 +156,7 @@ calculate_bedside_scores <- function(con,
     s_pts <- base_df$low_sodium * 1L
     p_pts <- base_df$had_procedure * 1L
     i_pts <- 1L
-    t_pts <- vapply(base_df$prior_admissions, function(n) if (n >= 2) 2L else if (n == 1) 0L else 0L, integer(1))
+    t_pts <- vapply(base_df$prior_admissions, .hospital_admissions, integer(1))
     los_pts <- vapply(base_df$los_days, function(d) if (d >= 5) 2L else 0L, integer(1))
 
     base_df$hospital_score <- as.integer(h_pts + o_pts + s_pts + p_pts + i_pts + t_pts + los_pts)
@@ -168,29 +167,30 @@ calculate_bedside_scores <- function(con,
 
   # CHA2DS2-VASc
   if (any(c("chads_vasc", "cha_ds_vasc", "cha2ds2_vasc") %in% scores_lower)) {
-    chads_df <- DBI::dbGetQuery(con, "
+    chads_df <- DBI::dbGetQuery(con, sprintf("
       SELECT
         c.person_id,
         c.cohort_start_date,
         date_sub('year', make_date(p.year_of_birth, COALESCE(p.month_of_birth, 1), COALESCE(p.day_of_birth, 1)), c.cohort_start_date) AS age,
         CASE WHEN p.gender_concept_id = 8532 THEN 1 ELSE 0 END AS is_female,
-        MAX(CASE WHEN cond.condition_concept_id IN (316139, 434056, 433435, 4185932, 314378)
-                 OR cond.condition_source_value ILIKE 'I50%' OR cond.condition_source_value ILIKE '428%' THEN 1 ELSE 0 END) AS chf,
-        MAX(CASE WHEN cond.condition_concept_id IN (316866, 320128, 4326442)
-                 OR cond.condition_source_value ILIKE 'I10%' OR cond.condition_source_value ILIKE '401%' THEN 1 ELSE 0 END) AS ht,
-        MAX(CASE WHEN cond.condition_concept_id IN (201826, 443238, 316866)
-                 OR cond.condition_source_value ILIKE 'E11%' OR cond.condition_source_value ILIKE '250%' THEN 1 ELSE 0 END) AS dm,
-        MAX(CASE WHEN cond.condition_concept_id IN (443454, 4253880, 372924, 375557, 4310564)
-                 OR cond.condition_source_value ILIKE 'I63%' OR cond.condition_source_value ILIKE 'G45%' THEN 1 ELSE 0 END) AS stroke,
-        MAX(CASE WHEN cond.condition_concept_id IN (312327, 4329847, 4030506)
-                 OR cond.condition_source_value ILIKE 'I21%' OR cond.condition_source_value ILIKE 'I70%' THEN 1 ELSE 0 END) AS vasc
+        MAX(CASE WHEN %s
+                 OR cond.condition_source_value ILIKE 'I50%%' OR cond.condition_source_value ILIKE '428%%' THEN 1 ELSE 0 END) AS chf,
+        MAX(CASE WHEN %s
+                 OR cond.condition_source_value ILIKE 'I10%%' OR cond.condition_source_value ILIKE '401%%' THEN 1 ELSE 0 END) AS ht,
+        MAX(CASE WHEN %s
+                 OR cond.condition_source_value ILIKE 'E11%%' OR cond.condition_source_value ILIKE '250%%' THEN 1 ELSE 0 END) AS dm,
+        MAX(CASE WHEN %s
+                 OR cond.condition_source_value ILIKE 'I63%%' OR cond.condition_source_value ILIKE 'G45%%' OR cond.condition_source_value ILIKE '434%%' THEN 1 ELSE 0 END) AS stroke,
+        MAX(CASE WHEN %s
+                 OR cond.condition_source_value ILIKE 'I21%%' OR cond.condition_source_value ILIKE 'I70%%' OR cond.condition_source_value ILIKE '410%%' THEN 1 ELSE 0 END) AS vasc
       FROM _score_cohort c
       JOIN person p ON p.person_id = c.person_id
       LEFT JOIN condition_occurrence cond
         ON cond.person_id = c.person_id
        AND cond.condition_start_date <= c.cohort_start_date
       GROUP BY c.person_id, c.cohort_start_date, p.year_of_birth, p.month_of_birth, p.day_of_birth, p.gender_concept_id
-    ")
+    ", .condition_predicate(con, "heart_failure"), .condition_predicate(con, "hypertension"),
+      .condition_predicate(con, "diabetes"), .condition_predicate(con, "stroke_tia"), .condition_predicate(con, "vascular_disease")))
     base_df <- merge(base_df, chads_df, by = c("person_id", "cohort_start_date"), all.x = TRUE)
     base_df$age[is.na(base_df$age)] <- 60L
     base_df$is_female[is.na(base_df$is_female)] <- 0L
@@ -209,20 +209,21 @@ calculate_bedside_scores <- function(con,
 
   # SOFA Score
   if ("sofa" %in% scores_lower) {
-    sofa_df <- DBI::dbGetQuery(con, "
+    sofa_df <- DBI::dbGetQuery(con, sprintf("
       SELECT
         c.person_id,
         c.cohort_start_date,
-        MIN(CASE WHEN m.measurement_concept_id IN (3024929, 3013650, 3007461) OR m.measurement_source_value ILIKE '%platelet%' THEN m.value_as_number END) AS min_platelets,
-        MAX(CASE WHEN m.measurement_concept_id IN (3024128, 3017614) OR m.measurement_source_value ILIKE '%bilirubin%' THEN m.value_as_number END) AS max_bilirubin,
-        MAX(CASE WHEN m.measurement_concept_id IN (3016723, 3001802) OR m.measurement_source_value ILIKE '%creatinine%' THEN m.value_as_number END) AS max_creatinine,
-        MIN(CASE WHEN m.measurement_concept_id IN (3027597, 21492241) OR m.measurement_source_value ILIKE '%map%' THEN m.value_as_number END) AS min_map
+        MIN(CASE WHEN %s THEN m.value_as_number END) AS min_platelets,
+        MAX(CASE WHEN %s THEN m.value_as_number END) AS max_bilirubin,
+        MAX(CASE WHEN %s THEN m.value_as_number END) AS max_creatinine,
+        MIN(CASE WHEN %s THEN m.value_as_number END) AS min_map
       FROM _score_cohort c
       LEFT JOIN measurement m
         ON m.person_id = c.person_id
        AND m.measurement_date >= c.cohort_start_date AND m.measurement_date <= c.cohort_end_date
       GROUP BY c.person_id, c.cohort_start_date
-    ")
+    ", .lab_predicate(con, "platelets"), .lab_predicate(con, "bilirubin_total"), .lab_predicate(con, "creatinine"),
+      .lab_predicate(con, "mean_bp")))
     base_df <- merge(base_df, sofa_df, by = c("person_id", "cohort_start_date"), all.x = TRUE)
 
     s_plt <- vapply(base_df$min_platelets, function(p) {

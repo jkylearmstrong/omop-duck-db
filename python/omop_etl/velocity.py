@@ -40,26 +40,20 @@ import duckdb
 import numpy as np
 import pandas as pd
 from omop_etl._log import get_logger as _debug_log
+from omop_etl.clinical_concepts import lab_ids
 
 __all__ = ["NO_PRIOR_VISIT_DAYS", "VELOCITY_FEATURES", "VELOCITY_CONCEPTS", "REQUIRED_INPUTS",
            "engineer_clinical_features", "extract_velocity_features", "site_baseline_risk",
            "compute_ckd_epi_2021"]
 
 NO_PRIOR_VISIT_DAYS = 365
-# Standard OMOP measurement concepts (LOINC): heart rate, systolic BP, diastolic BP, BUN, serum creatinine.
+#: Measurement concepts per input. Vitals are one standard concept each; labs are the bundled concept sets (``concept_sets/labs``).
 VELOCITY_CONCEPTS = {
     "heart_rate": (3027018,),
     "systolic_bp": (3004249,),
     "diastolic_bp": (3012888,),
-    "lab_bun": (3013682,),
-    "lab_creatinine": (3016723,),
-    "lab_sodium": (3019550, 3014576),
-    "lab_potassium": (3023103, 3028437),
-    "lab_chloride": (3014576, 3010813),
-    "lab_bicarbonate": (3007220, 3016462),
-    "lab_anion_gap": (3037278, 3013444, 3020564),
-    "lab_egfr": (40764999, 1619025, 36306178, 36303797),
-    "lab_glucose": (3004501, 3000483),
+    **{f"lab_{name}": lab_ids(name) for name in ("bun", "creatinine", "sodium", "potassium", "chloride", "bicarbonate",
+                                                 "anion_gap", "egfr", "glucose")},
 }
 
 

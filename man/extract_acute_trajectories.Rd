@@ -11,10 +11,10 @@ extract_acute_trajectories(
   visit_table = "visit_occurrence",
   id_col = "person_id",
   visit_col = "visit_occurrence_id",
-  creatinine_concept_ids = c(3016723L, 3020564L),
-  glucose_concept_ids = c(3004501L, 3000483L),
-  heart_rate_concept_ids = c(3027018L, 3024171L),
-  sbp_concept_ids = c(3004249L, 3012888L)
+  creatinine_concept_ids = NULL,
+  glucose_concept_ids = NULL,
+  heart_rate_concept_ids = 3027018L,
+  sbp_concept_ids = 3004249L
 )
 }
 \arguments{
@@ -30,13 +30,13 @@ extract_acute_trajectories(
 
 \item{visit_col}{Visit occurrence ID column (default "visit_occurrence_id").}
 
-\item{creatinine_concept_ids}{Concept IDs for Serum Creatinine (default c(3016723L, 3020564L)).}
+\item{creatinine_concept_ids}{Concept IDs for Serum Creatinine in mg/dL (default: the bundled concept set \code{labs/creatinine}).}
 
-\item{glucose_concept_ids}{Concept IDs for Serum/Blood Glucose (default c(3004501L, 3000483L)).}
+\item{glucose_concept_ids}{Concept IDs for Serum/Blood Glucose (default: the bundled concept set \code{labs/glucose}).}
 
-\item{heart_rate_concept_ids}{Concept IDs for Heart Rate (default c(3027018L, 3024171L)).}
+\item{heart_rate_concept_ids}{Concept IDs for Heart Rate (default 3027018).}
 
-\item{sbp_concept_ids}{Concept IDs for Systolic Blood Pressure (default c(3004249L, 3012888L)).}
+\item{sbp_concept_ids}{Concept IDs for Systolic Blood Pressure (default 3004249).}
 }
 \value{
 A data frame with acute trajectory metrics per patient and encounter.

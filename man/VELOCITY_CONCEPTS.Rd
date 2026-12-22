@@ -11,6 +11,7 @@ A named list of integer vectors.
 VELOCITY_CONCEPTS
 }
 \description{
-Standard OMOP concepts (LOINC): heart rate, systolic BP, diastolic BP, BUN, serum creatinine.
+Vitals are one standard concept each (heart rate, systolic BP, diastolic BP); labs are the bundled concept sets
+(\code{load_concept_set("labs/<name>")}).
 }
 \keyword{datasets}

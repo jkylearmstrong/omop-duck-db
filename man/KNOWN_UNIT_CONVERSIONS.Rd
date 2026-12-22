@@ -11,6 +11,6 @@ An object of class \code{list} of length 8.
 KNOWN_UNIT_CONVERSIONS
 }
 \description{
-Known laboratory unit conversions and standard ratios
+The concept ids are the bundled concept sets (\code{load_concept_set("labs/<name>")}), plus molar creatinine.
 }
 \keyword{datasets}

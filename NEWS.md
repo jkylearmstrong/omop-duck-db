@@ -1,5 +1,29 @@
 # omopduckdb (development version)
 
+- **Wrong labs and conditions in the bedside scores and small feature helpers (results change; the study pipeline is not
+  affected).** Several older helpers carried typed lists of concept ids, some of them for another lab. They now use the
+  bundled concept sets for labs and the vocabulary hierarchy (`concept_ancestor`) for conditions, in R and Python alike:
+  - `calculate_bedside_scores()`, HOSPITAL: a normal potassium, white count, MCV or glucose counted as low hemoglobin, and a
+    normal chloride as low sodium. Points for earlier admissions follow the published score: 0 for 0-1 (Python gave 1 for one),
+    2 for 2-5, 5 for more than 5 (both gave 2).
+  - CHA2DS2-VASc: hypertension also counted as diabetes, and late effects of stroke as heart failure instead of stroke; most
+    descendants of each condition were missed. SOFA: neutrophils counted as platelets, and mean arterial pressure used an id
+    of another test.
+  - Source text (`measurement_source_value`) decides only for rows without a standard concept, so `hemoglobin A1c`, `urine
+    sodium` or `direct bilirubin` no longer match. Cancer source codes are ICD-10-CM C00-C97 / ICD-9-CM 140-209, not any
+    text starting with "C" or "14".
+  - `VELOCITY_CONCEPTS` / `extract_velocity_features()`, and `score_encounter()`, `score_fhir_bundle()`: chloride could be read
+    as sodium, and LDL cholesterol as potassium.
+  - `extract_acute_trajectories()`: R mixed respiratory rate into heart rate, diastolic into systolic pressure and molar into
+    mg/dL creatinine; Python mixed in carbon dioxide. The baseline is now the first value of the stay, not the largest of the
+    first values of each concept, which could hide an acute kidney injury.
+  - `KNOWN_UNIT_CONVERSIONS` / `detect_unit_discordance()`: calcium pointed at sodium and chloride, albumin at AST; the R
+    thresholds for BUN and calcium equal Python's (15 and 5).
+  - Python `FeatureMatrixBuilder` / `CohortExtractor`: sodium included diastolic pressure, diabetes included hypertension.
+  - `generate_synthetic_omop_twin()` labelled its hemoglobin as HbA1c and its systolic pressure as creatinine.
+
+  A new test checks every built-in id against its official name, and refuses new typed id lists in queries.
+
 - **Functions that work over several sites (results change).** Person ids are unique only within a site, and three functions
   ignored that or gave a number under the wrong name:
   - `consortium_calculate_scores()` / `FederatedConsortium.calculate_scores()` joined on the person id alone, so a patient could get
@@ -17,7 +41,8 @@
     instead of printed as "<11" beside values that gave them away, also in `site_cifs`. A summary without `log_hr` or `se` is
     refused (0 and 0.2 were assumed), and rows and summaries can be mixed. A summary can say what it
     estimated (`model`, `outcome`, `term`, `adjusted_for`, `se_type`, `ties`), and unlike estimates are then refused.
-    `site_estimates` shows these fields and a proportional-hazards test per site (`ph_p`, equal to `survival::cox.zph`). The pooled value of summaries of the same kind is unchanged.
+    `site_estimates` shows these fields and a proportional-hazards test per site (`ph_p`, equal to `survival::cox.zph`). The pooled
+    value of summaries of the same kind is unchanged.
 
 - **Deep-model comparison report redesign (`omop_etl.model_comparison_report`).** Raw `run/arch` identifiers are mapped to
   human-readable display names across tables `D1`, `D3`–`D13`, `A1`, `A2` and figures `F1`–`F9` (`format_model_name()`,

@@ -249,8 +249,7 @@ def generate_synthetic_omop_twin(
 
         # 7. Measurements
         syn_meas_rows = []
-        meas_cids = [3004410, 3016723, 3020564]  # Hemoglobin, Creatinine, Systolic BP
-        meas_defaults = [(3004410, 13.5, 1.8), (3016723, 1.0, 0.4), (3020564, 125.0, 15.0)]
+        meas_defaults = [(3000963, 13.5, 1.8), (3016723, 1.0, 0.4), (3004249, 125.0, 15.0)]  # hemoglobin, creatinine, systolic BP
 
         meas_id_counter = 1
         for i, pid in enumerate(syn_pids):

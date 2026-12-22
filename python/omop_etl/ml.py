@@ -13,6 +13,7 @@ from typing import Any, Sequence
 import duckdb
 import numpy as np
 import pandas as pd
+from omop_etl.clinical_concepts import condition_predicate, lab_predicate
 
 
 class CohortExtractor:
@@ -139,9 +140,9 @@ class CohortExtractor:
         # Diabetes requirement
         if require_diabetes:
             if len(df) > 0:
-                dm_sql = """
+                dm_sql = f"""
                 SELECT DISTINCT person_id FROM condition_occurrence 
-                WHERE condition_concept_id IN (201826, 443238, 316866, 4058243, 4099651)
+                WHERE {condition_predicate(self.con, "diabetes", "condition_concept_id")}
                 """
                 dm_persons = set(self.con.execute(dm_sql).df()["person_id"])
                 df_dm = df[df["person_id"].isin(dm_persons)].copy()
@@ -290,10 +291,10 @@ class FeatureMatrixBuilder:
         sql = f"""
         SELECT 
             c.visit_occurrence_id,
-            AVG(CASE WHEN m.measurement_concept_id IN (3019550, 3012888) THEN m.value_as_number END) AS feat_lab_sodium,
-            AVG(CASE WHEN m.measurement_concept_id = 3023103 THEN m.value_as_number END) AS feat_lab_potassium,
-            AVG(CASE WHEN m.measurement_concept_id = 3016723 THEN m.value_as_number END) AS feat_lab_creatinine,
-            AVG(CASE WHEN m.measurement_concept_id = 3000963 THEN m.value_as_number END) AS feat_lab_hemoglobin
+            AVG(CASE WHEN {lab_predicate(self.con, "sodium")} THEN m.value_as_number END) AS feat_lab_sodium,
+            AVG(CASE WHEN {lab_predicate(self.con, "potassium")} THEN m.value_as_number END) AS feat_lab_potassium,
+            AVG(CASE WHEN {lab_predicate(self.con, "creatinine")} THEN m.value_as_number END) AS feat_lab_creatinine,
+            AVG(CASE WHEN {lab_predicate(self.con, "hemoglobin")} THEN m.value_as_number END) AS feat_lab_hemoglobin
         FROM _ml_cohort c
         LEFT JOIN measurement m
             ON c.person_id = m.person_id
@@ -319,10 +320,10 @@ class FeatureMatrixBuilder:
         sql = f"""
         SELECT 
             c.visit_occurrence_id,
-            MAX(CASE WHEN co.condition_concept_id IN (201826, 443238, 316866) THEN 1.0 ELSE 0.0 END) AS feat_has_diabetes,
-            MAX(CASE WHEN co.condition_concept_id IN (316139, 434056, 433435) THEN 1.0 ELSE 0.0 END) AS feat_has_heart_failure,
-            MAX(CASE WHEN co.condition_concept_id IN (320128, 316866) THEN 1.0 ELSE 0.0 END) AS feat_has_hypertension,
-            MAX(CASE WHEN co.condition_concept_id IN (46271022, 193782) THEN 1.0 ELSE 0.0 END) AS feat_has_ckd
+            MAX(CASE WHEN {condition_predicate(self.con, "diabetes", "co.condition_concept_id")} THEN 1.0 ELSE 0.0 END) AS feat_has_diabetes,
+            MAX(CASE WHEN {condition_predicate(self.con, "heart_failure", "co.condition_concept_id")} THEN 1.0 ELSE 0.0 END) AS feat_has_heart_failure,
+            MAX(CASE WHEN {condition_predicate(self.con, "hypertension", "co.condition_concept_id")} THEN 1.0 ELSE 0.0 END) AS feat_has_hypertension,
+            MAX(CASE WHEN {condition_predicate(self.con, "ckd", "co.condition_concept_id")} THEN 1.0 ELSE 0.0 END) AS feat_has_ckd
         FROM _ml_cohort c
         LEFT JOIN condition_occurrence co
             ON c.person_id = co.person_id

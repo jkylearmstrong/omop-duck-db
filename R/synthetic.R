@@ -218,9 +218,9 @@ generate_synthetic_omop_twin <- function(con,
   # 6. Measurements
   meas_rows <- list()
   meas_defaults <- list(
-    list(cid = 3004410L, m = 13.5, s = 1.8),
-    list(cid = 3016723L, m = 1.0, s = 0.4),
-    list(cid = 3020564L, m = 125.0, s = 15.0)
+    list(cid = 3000963L, m = 13.5, s = 1.8),  # hemoglobin
+    list(cid = 3016723L, m = 1.0, s = 0.4),  # creatinine
+    list(cid = 3004249L, m = 125.0, s = 15.0)  # systolic BP
   )
   meas_id <- 1L
   for (i in seq_len(target_n)) {
