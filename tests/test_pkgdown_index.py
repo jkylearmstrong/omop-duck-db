@@ -66,3 +66,8 @@ def test_constants_are_apart_from_functions():
 
 def test_guides_and_functions_share_the_same_parts():
     assert [a["title"] for a in CONFIG["articles"]] == [p for p in PARTS if p != START]
+
+
+def test_titles_are_not_numbered():
+    """pkgdown renders titles as markdown, so "1. ETL" would become a list item inside the heading."""
+    assert not [t for t in [*PARTS, *SECTIONS] if re.match(r"\d+\.\s", t)]

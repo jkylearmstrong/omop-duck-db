@@ -32,26 +32,26 @@ navbar:
 
 # Articles and reference share the same parts, in study order.
 articles:
-- title: "1. ETL: build the database"
+- title: "ETL: build the database"
   desc: Create the CDM, load the vocabulary, map concepts, run the tests.
   contents:
   - database_and_mapping
-- title: "2. Table 1: define and describe the cohort"
+- title: "Table 1: define and describe the cohort"
   desc: Cohorts, comorbidity, measurements and Table 1.
   contents:
   - study_cohorts_and_features
-- title: "3. Models: features, evaluation and scoring"
+- title: "Models: features, evaluation and scoring"
   desc: Your own features, scikit-learn, tidymodels and the OHDSI tools.
   contents:
   - study_features
   - study_design_tools
   - ml_bridge
   - ohdsi_integration
-- title: "4. Deep models"
+- title: "Deep models"
   desc: Benchmark features, tensors and leave-one-site-out testing. Experimental.
   contents:
   - deep_learning_and_benchmarks
-- title: "5. Several sites: pool, protect and record"
+- title: "Several sites: pool, protect and record"
   desc: Take part as a site, pool results, and control what leaves.
   contents:
   - sister_site_guide
@@ -84,7 +84,7 @@ reference:
   - extract_benchmark_features
   - generate_table1
   - hades_preflight
-- title: "1. ETL: build the database"
+- title: "ETL: build the database"
   desc: From source files to a checked OMOP database.
 - subtitle: Create, connect and load
   desc: Create the CDM schema, open a database with its vocabulary, copy a CDM from another server and load source files into DuckDB.
@@ -178,7 +178,7 @@ reference:
   - lint_ddl
   - gdrive_upload_snapshot
   - gdrive_download_latest
-- title: "2. Table 1: define and describe the cohort"
+- title: "Table 1: define and describe the cohort"
   desc: Who is in the study, what they have, and the descriptive tables.
 - subtitle: Cohorts
   desc: Index-stay cohorts, Circe / ATLAS definitions, cohort operations and patient flow.
@@ -303,7 +303,7 @@ reference:
   - to_graphviz
   - numbers_of_record
   - scan_document_numbers
-- title: "3. Models: features, evaluation and scoring"
+- title: "Models: features, evaluation and scoring"
   desc: From one row per stay to a model you can evaluate and run.
 - subtitle: Extract features
   desc: Person- or stay-level features read from the CDM, restricted to what was known at the index date.
@@ -447,8 +447,8 @@ reference:
   - estimate_cif
   - plot_cif
   - fine_gray_estimator
-- title: "4. Deep models"
-  desc: Sequence models, compared with the models in part 3 by the same evaluation functions.
+- title: "Deep models"
+  desc: Sequence models, compared with the other models by the same evaluation functions.
 - subtitle: Sequence data for deep models
   desc: Tokens, tensors and shared vocabularies for sequence models. Building these works in R and Python; the deep models themselves are trained in Python (omop_etl) and are experimental.
   contents:
@@ -457,7 +457,7 @@ reference:
   - build_concept_tokenizer
   - export_concept_vocabulary
   - make_pretraining_targets
-- title: "5. Several sites: pool, protect and record"
+- title: "Several sites: pool, protect and record"
   desc: Run the same study at each site and share only aggregates.
 - subtitle: Several sites together
   desc: Query site databases together, or pool the aggregate results each site computed locally.
