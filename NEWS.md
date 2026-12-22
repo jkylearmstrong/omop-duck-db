@@ -27,7 +27,8 @@
   features use the network, and the deep-model figures are in `validation/results/POST_C510_DEEP_MODEL_FINDINGS.md`.
 
 - **Easier to find your way in (docs only: no function, default or result changes).** The website's function index is grouped by task
-  in study order, starting with a short "Start here" list, instead of by the release that added a function; the exports outside the
+  under the study's stages (ETL, Table 1, models, deep models, several sites), as are the guides, instead of by the release that added
+  a function, and starts with a short "Start here" list; the exports outside the
   stable API have their own "Experimental" section and the constants are listed last. The README has a reading order by job, seven
   guides say who they are for, and `vignette("study_design_tools")` links to `vignette("study_features")` instead of repeating it.
   Added `CITATION.cff`. Help pages are regenerated from the source comments, which had drifted, and twelve more functions

@@ -29,37 +29,44 @@ navbar:
       text: Request a feature
       href: https://github.com/jkylearmstrong/omop-duck-db/issues/new?template=feature_request.yml
 
+
+# Articles and reference share the same parts, in study order.
 articles:
-- title: Build and operate
+- title: "1. ETL: build the database"
   desc: Create the CDM, load the vocabulary, map concepts, run the tests.
   contents:
   - database_and_mapping
-- title: Cohorts and features
+- title: "2. Table 1: define and describe the cohort"
+  desc: Cohorts, comorbidity, measurements and Table 1.
   contents:
   - study_cohorts_and_features
+- title: "3. Models: features, evaluation and scoring"
+  desc: Your own features, scikit-learn, tidymodels and the OHDSI tools.
+  contents:
   - study_features
   - study_design_tools
-- title: Clinical tools and multi-site work
-  contents:
-  - clinical_tools_and_consortium
-  - disclosure_and_site_packages
-- title: Machine learning and OHDSI
-  contents:
   - ml_bridge
-  - deep_learning_and_benchmarks
   - ohdsi_integration
-- title: Cloud and demos
+- title: "4. Deep models"
+  desc: Benchmark features, tensors and leave-one-site-out testing. Experimental.
   contents:
-  - bigquery_synthetic_demo
-- title: Reproducibility and status
+  - deep_learning_and_benchmarks
+- title: "5. Several sites: pool, protect and record"
+  desc: Take part as a site, pool results, and control what leaves.
   contents:
   - sister_site_guide
+  - clinical_tools_and_consortium
+  - disclosure_and_site_packages
+- title: Reference
+  desc: The synthetic demo, the manuscript reproduction, and what is verified.
+  contents:
+  - bigquery_synthetic_demo
   - reproducing_the_manuscript
   - status_and_roadmap
 
-
-# One section per task, in study order. Add a new export to the section a user would look in, never to a section named after a
-# release. tests/test_pkgdown_index.py checks that every help page is listed and that "Experimental" matches tests/api/experimental.txt.
+# Parts (title) hold one section per task (subtitle). Add a new export to the section a user would look in, never to a section
+# named after a release. tests/test_pkgdown_index.py checks that every help page is listed and that "Experimental" matches
+# tests/api/experimental.txt.
 reference:
 - title: Start here
   desc: "The functions most studies call first: build the database, check it, define a cohort, extract features, describe the cohort and hand it to the OHDSI tools."
@@ -77,7 +84,9 @@ reference:
   - extract_benchmark_features
   - generate_table1
   - hades_preflight
-- title: Create, connect and load
+- title: "1. ETL: build the database"
+  desc: From source files to a checked OMOP database.
+- subtitle: Create, connect and load
   desc: Create the CDM schema, open a database with its vocabulary, copy a CDM from another server and load source files into DuckDB.
   contents:
   - build_schema
@@ -95,7 +104,7 @@ reference:
   - sanitize_sql_path
   - sql_path_helpers
   - build_safe_source_view
-- title: PCORnet to OMOP
+- subtitle: PCORnet to OMOP
   desc: The PCORnet ETL, its parts, and the eras and observation periods the OHDSI tools need.
   contents:
   - etl_pcornet
@@ -110,18 +119,7 @@ reference:
   - build_observation_period
   - build_drug_era
   - build_condition_era
-- title: Check, repair and migrate a database
-  desc: Find out which package build made a database, and bring one built earlier, or by a site's own code, up to the current rules without a rebuild.
-  contents:
-  - check_database_build
-  - backfill_all
-  - remap_all
-  - remap_cdm_table
-  - remap_discharge_status
-  - cap_observation_period
-  - check_observation_period_ends
-  - check_key_collisions
-- title: Vocabulary and source-code mapping
+- subtitle: Vocabulary and source-code mapping
   desc: Load Athena vocabularies, share one vocabulary between databases, and map or repair local source codes.
   contents:
   - load_vocabulary
@@ -135,33 +133,18 @@ reference:
   - export_unmapped_codes
   - suggest_source_mappings
   - auto_remap_unmapped
-- title: Concept sets, rollups and code lists
-  desc: Resolve OHDSI concept sets, walk the vocabulary hierarchy and declare code rollups in CSV or Excel.
+- subtitle: Check, repair and migrate a database
+  desc: Find out which package build made a database, and bring one built earlier, or by a site's own code, up to the current rules without a rebuild.
   contents:
-  - concept_sets
-  - resolve_concept_set
-  - get_concept_ancestors
-  - get_concept_descendants
-  - aggregate_concept_sets
-  - concept_pattern
-  - resolve_concept_patterns
-  - concept_optimizer
-  - optimize_concept_set
-  - audit_code_list_coverage
-  - rollups
-  - hierarchical_rollup
-  - hierarchical_rollup_from_bundled
-  - hierarchical_rollup_from_csv
-  - hierarchical_rollup_from_excel
-  - rollup_engine
-  - rollup_engine_from_bundled
-  - rollup_engine_from_csvs
-  - rollup_engine_from_excel
-  - rollup_engine_from_folder
-  - materialize_crosswalk
-  - extract_rollup_exposures
-  - spec_hash
-- title: Data quality
+  - check_database_build
+  - backfill_all
+  - remap_all
+  - remap_cdm_table
+  - remap_discharge_status
+  - cap_observation_period
+  - check_observation_period_ends
+  - check_key_collisions
+- subtitle: Data quality
   desc: OHDSI DataQualityDashboard checks in DuckDB, plausibility limits, unit checks and audits of missing data.
   contents:
   - run_dqd
@@ -183,7 +166,21 @@ reference:
   - generate_table2
   - panel_missingness_audit
   - missingness_by_outcome
-- title: Cohorts
+- subtitle: Export and sync
+  desc: Write the CDM to Parquet, Arrow or another database, and sync large files.
+  contents:
+  - export_cdm
+  - export_to_parquet
+  - stream_to_parquet
+  - to_arrow_dataset
+  - load_cdm_schema
+  - generate_ddl
+  - lint_ddl
+  - gdrive_upload_snapshot
+  - gdrive_download_latest
+- title: "2. Table 1: define and describe the cohort"
+  desc: Who is in the study, what they have, and the descriptive tables.
+- subtitle: Cohorts
   desc: Index-stay cohorts, Circe / ATLAS definitions, cohort operations and patient flow.
   contents:
   - define_study_cohort
@@ -211,7 +208,7 @@ reference:
   - export_consort_flowchart
   - write_consort_csv
   - export_to_circe_json
-- title: Compare and reconcile cohorts
+- subtitle: Compare and reconcile cohorts
   desc: Who is in one cohort and not the other, and why.
   contents:
   - reconcile_cohort
@@ -221,7 +218,33 @@ reference:
   - cohort_overlap
   - reconciliation
   - cohort_diagnostics
-- title: Phenotypes
+- subtitle: Concept sets, rollups and code lists
+  desc: Resolve OHDSI concept sets, walk the vocabulary hierarchy and declare code rollups in CSV or Excel.
+  contents:
+  - concept_sets
+  - resolve_concept_set
+  - get_concept_ancestors
+  - get_concept_descendants
+  - aggregate_concept_sets
+  - concept_pattern
+  - resolve_concept_patterns
+  - concept_optimizer
+  - optimize_concept_set
+  - audit_code_list_coverage
+  - rollups
+  - hierarchical_rollup
+  - hierarchical_rollup_from_bundled
+  - hierarchical_rollup_from_csv
+  - hierarchical_rollup_from_excel
+  - rollup_engine
+  - rollup_engine_from_bundled
+  - rollup_engine_from_csvs
+  - rollup_engine_from_excel
+  - rollup_engine_from_folder
+  - materialize_crosswalk
+  - extract_rollup_exposures
+  - spec_hash
+- subtitle: Phenotypes
   desc: Composable phenotype expressions compiled to one query, and the bundled phenotype concept sets.
   contents:
   - phenotype_criteria
@@ -233,7 +256,7 @@ reference:
   - phenotypes
   - list_available_phenotypes
   - get_phenotype_concept_set
-- title: Comorbidity and bedside risk scores
+- subtitle: Comorbidity and bedside risk scores
   desc: Elixhauser, Charlson, LACE and HOSPITAL.
   contents:
   - extract_elixhauser_comorbidities
@@ -243,7 +266,7 @@ reference:
   - calculate_bedside_scores
   - calculate_lace_index
   - calculate_hospital_score
-- title: Medications
+- subtitle: Medications
   desc: Medication classes, transitions of care, adherence and treatment episodes.
   contents:
   - extract_medication_classes
@@ -258,7 +281,31 @@ reference:
   - compute_drug_eras
   - compute_adherence_pdc
   - build_treatment_episodes
-- title: Extract features
+- subtitle: Table 1 and publication tables
+  desc: Descriptive and odds-ratio tables, and their Markdown, LaTeX, Typst, Quarto and diagram exports.
+  contents:
+  - generate_table1
+  - domain_profiles
+  - domain_profile_names
+  - load_domain_profile
+  - table1_generator
+  - export_table1
+  - table1_to_quarto
+  - table1_to_typst
+  - validate_table1_reconciliation
+  - generate_table3_odds_ratios
+  - export_table3
+  - to_markdown
+  - to_latex
+  - to_typst
+  - to_tikz
+  - to_mermaid
+  - to_graphviz
+  - numbers_of_record
+  - scan_document_numbers
+- title: "3. Models: features, evaluation and scoring"
+  desc: From one row per stay to a model you can evaluate and run.
+- subtitle: Extract features
   desc: Person- or stay-level features read from the CDM, restricted to what was known at the index date.
   contents:
   - extract_patient_features
@@ -275,9 +322,6 @@ reference:
   - extract_velocity_features
   - engineer_clinical_features
   - extract_sparse_concept_matrix
-  - extract_longitudinal_tensors
-  - extract_clinical_sequence_tokens
-  - build_concept_tokenizer
   - filter_conditions
   - filter_measurements
   - filter_visits
@@ -285,7 +329,7 @@ reference:
   - add_missing_indicators
   - categorical_encoding
   - site_baseline_risk
-- title: Add your own features
+- subtitle: Add your own features
   desc: Features OMOP does not define (RUCA, SDI, census income, your own SQL or R function), stored so the OHDSI tools can read them; the fitted state travels with the model.
   contents:
   - study_features
@@ -307,7 +351,7 @@ reference:
   - export_custom_concept_registry
   - check_custom_concepts
   - custom_covariate_settings
-- title: Check features before modelling
+- subtitle: Check features before modelling
   desc: Leakage, redundancy and agreement between two versions of a feature table.
   contents:
   - integrity
@@ -319,50 +363,7 @@ reference:
   - load_feature_spec
   - stamp_feature_spec_concepts
   - validate_feature_frame
-- title: Evaluate and recalibrate models
-  desc: Discrimination, calibration, decision curves, capacity-based tiers and leave-one-site-out transport.
-  contents:
-  - auroc_delong
-  - average_precision
-  - calibration_curve
-  - decision_curve_analysis
-  - evaluate_loso_transport
-  - evaluate_at_capacity
-  - capacity_threshold
-  - capacity_risk_tiers
-  - fit_capacity_thresholds
-  - fit_recalibrator
-  - platt_scaling_fit
-  - isotonic_fit
-  - adjust_for_prevalence
-  - ablate_feature_groups
-  - compare_model_runs
-  - ridge_logistic_fit_predict
-  - run_study_grid
-- title: Score patients and monitor a model
-  desc: Model bundles and scoring pipelines that refuse input they were not trained on, point-of-care and FHIR scoring, and drift monitoring.
-  contents:
-  - write_model_bundle
-  - load_model_bundle
-  - validate_bundle_concepts
-  - score_cohort
-  - score_encounter
-  - score_fhir_bundle
-  - bundle_predict_proba
-  - explain_rows
-  - export_to_onnx
-  - resolve_fhir_codes
-  - check_unit_sanity
-  - harmonize_contract_units
-  - omop_scoring_pipeline
-  - fit_scoring_pipeline
-  - validate_scoring_input
-  - predict_scoring_pipeline
-  - save_scoring_pipeline
-  - scoring_pipeline_out_of_range
-  - population_stability_index
-  - write_drift_report
-- title: Bridges to OHDSI HADES and tidymodels
+- subtitle: Bridges to OHDSI HADES and tidymodels
   desc: Use a DuckDB CDM with PatientLevelPrediction, CohortMethod, CohortGenerator, CohortDiagnostics, CodelistGenerator, Andromeda and tidymodels.
   contents:
   - hades_preflight
@@ -387,29 +388,50 @@ reference:
   - as_tidymodels_data
   - model_concepts
   - materialize_concept_features
-- title: Table 1 and publication tables
-  desc: Descriptive and odds-ratio tables, and their Markdown, LaTeX, Typst, Quarto and diagram exports.
+- subtitle: Evaluate and recalibrate models
+  desc: Discrimination, calibration, decision curves, capacity-based tiers and leave-one-site-out transport.
   contents:
-  - generate_table1
-  - domain_profiles
-  - domain_profile_names
-  - load_domain_profile
-  - table1_generator
-  - export_table1
-  - table1_to_quarto
-  - table1_to_typst
-  - validate_table1_reconciliation
-  - generate_table3_odds_ratios
-  - export_table3
-  - to_markdown
-  - to_latex
-  - to_typst
-  - to_tikz
-  - to_mermaid
-  - to_graphviz
-  - numbers_of_record
-  - scan_document_numbers
-- title: Causal inference and survival
+  - auroc_delong
+  - average_precision
+  - calibration_curve
+  - decision_curve_analysis
+  - evaluate_loso_transport
+  - evaluate_at_capacity
+  - capacity_threshold
+  - capacity_risk_tiers
+  - fit_capacity_thresholds
+  - fit_recalibrator
+  - platt_scaling_fit
+  - isotonic_fit
+  - adjust_for_prevalence
+  - ablate_feature_groups
+  - compare_model_runs
+  - ridge_logistic_fit_predict
+  - run_study_grid
+- subtitle: Score patients and monitor a model
+  desc: Model bundles and scoring pipelines that refuse input they were not trained on, point-of-care and FHIR scoring, and drift monitoring.
+  contents:
+  - write_model_bundle
+  - load_model_bundle
+  - validate_bundle_concepts
+  - score_cohort
+  - score_encounter
+  - score_fhir_bundle
+  - bundle_predict_proba
+  - explain_rows
+  - export_to_onnx
+  - resolve_fhir_codes
+  - check_unit_sanity
+  - harmonize_contract_units
+  - omop_scoring_pipeline
+  - fit_scoring_pipeline
+  - validate_scoring_input
+  - predict_scoring_pipeline
+  - save_scoring_pipeline
+  - scoring_pipeline_out_of_range
+  - population_stability_index
+  - write_drift_report
+- subtitle: Causal inference and survival
   desc: Propensity weights and matching, doubly robust effects, negative controls, Kaplan-Meier and competing risks.
   contents:
   - generate_propensity_weights
@@ -425,7 +447,19 @@ reference:
   - estimate_cif
   - plot_cif
   - fine_gray_estimator
-- title: Several sites together
+- title: "4. Deep models"
+  desc: Sequence models, compared with the models in part 3 by the same evaluation functions.
+- subtitle: Sequence data for deep models
+  desc: Tokens, tensors and shared vocabularies for sequence models. Building these works in R and Python; the deep models themselves are trained in Python (omop_etl) and are experimental.
+  contents:
+  - extract_clinical_sequence_tokens
+  - extract_longitudinal_tensors
+  - build_concept_tokenizer
+  - export_concept_vocabulary
+  - make_pretraining_targets
+- title: "5. Several sites: pool, protect and record"
+  desc: Run the same study at each site and share only aggregates.
+- subtitle: Several sites together
   desc: Query site databases together, or pool the aggregate results each site computed locally.
   contents:
   - federated_consortium
@@ -457,7 +491,7 @@ reference:
   - load_packet_schema
   - validate_packet
   - check_pooling_compatibility
-- title: Disclosure control and anonymity
+- subtitle: Disclosure control and anonymity
   desc: Suppress small counts and look for site names before anything leaves a site. These functions help a review; they do not replace one.
   contents:
   - disclosure
@@ -469,7 +503,7 @@ reference:
   - check_run_privacy
   - relabel_sites
   - relabel_output_files
-- title: Provenance and run manifests
+- subtitle: Provenance and run manifests
   desc: Record which versions, inputs and options produced a result.
   contents:
   - run_manifest
@@ -481,19 +515,9 @@ reference:
   - provenance
   - sha256_file
   - export_companion_manifest
-- title: Export and sync
-  desc: Write the CDM to Parquet, Arrow or another database, and sync large files.
-  contents:
-  - export_cdm
-  - export_to_parquet
-  - stream_to_parquet
-  - to_arrow_dataset
-  - load_cdm_schema
-  - generate_ddl
-  - lint_ddl
-  - gdrive_upload_snapshot
-  - gdrive_download_latest
-- title: Synthetic data, BigQuery demo and backend parity
+- title: Reference
+  desc: Try-out data, the experimental list and default values.
+- subtitle: Synthetic data, BigQuery demo and backend parity
   desc: Try the package without clinical data, and check that BigQuery and DuckDB, or R and Python, agree.
   contents:
   - synthetic
@@ -509,8 +533,8 @@ reference:
   - check_id_precision
   - compare_demo_summaries
   - compare_demo_outputs
-- title: Experimental
-  desc: "Outside the stable API: these may change in any release. The list is tests/api/experimental.txt in the repository."
+- subtitle: Experimental
+  desc: "Outside the stable API: these may change in any release. Some are also listed in the part where you would use them. The list is tests/api/experimental.txt in the repository."
   contents:
   - assign_site_labels
   - save_site_labels
@@ -519,7 +543,7 @@ reference:
   - build_manuscript_scaffold
   - export_concept_vocabulary
   - make_pretraining_targets
-- title: Default values you can inspect or override
+- subtitle: Default values you can inspect or override
   desc: "Constants, not functions: the code lists, limits and options the functions above use when you do not pass your own."
   contents:
   - ACUTE_LAB_PANEL

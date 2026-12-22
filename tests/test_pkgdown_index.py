@@ -13,7 +13,9 @@ import pytest
 yaml = pytest.importorskip("yaml")
 
 ROOT = Path(__file__).resolve().parents[1]
-SECTIONS = {s["title"]: s["contents"] for s in yaml.safe_load((ROOT / "_pkgdown.yml").read_text(encoding="utf-8"))["reference"]}
+CONFIG = yaml.safe_load((ROOT / "_pkgdown.yml").read_text(encoding="utf-8"))
+SECTIONS = {s.get("subtitle", s.get("title")): s["contents"] for s in CONFIG["reference"] if "contents" in s}
+PARTS = [s["title"] for s in CONFIG["reference"] if "title" in s]
 START = "Start here"  # a shortcut: its entries are listed again in their own section
 CONSTANTS = "Default values you can inspect or override"
 
@@ -39,12 +41,12 @@ def test_every_entry_is_a_help_page_and_every_help_page_is_listed():
 
 
 def test_no_page_is_in_two_task_sections():
-    pages = [PAGE[c] for title, contents in SECTIONS.items() if title != START for c in contents]
+    pages = [PAGE[c] for title, contents in SECTIONS.items() if title not in (START, "Experimental") for c in contents]
     assert not {p for p in pages if pages.count(p) > 1}
 
 
 def test_sections_are_named_for_tasks_not_releases():
-    bad = [t for t in SECTIONS if re.search(r"v?\d+\.\d+", t) or t.lower().startswith("other")]
+    bad = [t for t in [*PARTS, *SECTIONS] if re.search(r"v?\d+\.\d+", t) or t.lower().startswith("other")]
     assert not bad, f"name these sections after a task: {bad}"
 
 
@@ -60,3 +62,7 @@ def test_constants_are_apart_from_functions():
     constant = re.compile(r"[A-Z][A-Z0-9_]+")
     stray = [c for title, contents in SECTIONS.items() if title != CONSTANTS for c in contents if constant.fullmatch(c)]
     assert not stray, f"list constants under '{CONSTANTS}': {stray}"
+
+
+def test_guides_and_functions_share_the_same_parts():
+    assert [a["title"] for a in CONFIG["articles"]] == [p for p in PARTS if p != START]
