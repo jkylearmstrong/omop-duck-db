@@ -161,10 +161,10 @@ extract_temporal_trajectories <- function(con,
 #' @param visit_table Name of visit table (default "visit_occurrence").
 #' @param id_col Patient ID column (default "person_id").
 #' @param visit_col Visit occurrence ID column (default "visit_occurrence_id").
-#' @param creatinine_concept_ids Concept IDs for Serum Creatinine (default c(3016723L, 3020564L)).
-#' @param glucose_concept_ids Concept IDs for Serum/Blood Glucose (default c(3004501L, 3000483L)).
-#' @param heart_rate_concept_ids Concept IDs for Heart Rate (default c(3027018L, 3024171L)).
-#' @param sbp_concept_ids Concept IDs for Systolic Blood Pressure (default c(3004249L, 3012888L)).
+#' @param creatinine_concept_ids Concept IDs for Serum Creatinine in mg/dL (default: the bundled concept set `labs/creatinine`).
+#' @param glucose_concept_ids Concept IDs for Serum/Blood Glucose (default: the bundled concept set `labs/glucose`).
+#' @param heart_rate_concept_ids Concept IDs for Heart Rate (default 3027018).
+#' @param sbp_concept_ids Concept IDs for Systolic Blood Pressure (default 3004249).
 #' @return A data frame with acute trajectory metrics per patient and encounter.
 #' @export
 extract_acute_trajectories <- function(con,
@@ -173,10 +173,12 @@ extract_acute_trajectories <- function(con,
                                        visit_table = "visit_occurrence",
                                        id_col = "person_id",
                                        visit_col = "visit_occurrence_id",
-                                       creatinine_concept_ids = c(3016723L, 3020564L),
-                                       glucose_concept_ids = c(3004501L, 3000483L),
-                                       heart_rate_concept_ids = c(3027018L, 3024171L),
-                                       sbp_concept_ids = c(3004249L, 3012888L)) {
+                                       creatinine_concept_ids = NULL,
+                                       glucose_concept_ids = NULL,
+                                       heart_rate_concept_ids = 3027018L,
+                                       sbp_concept_ids = 3004249L) {
+  if (is.null(creatinine_concept_ids)) creatinine_concept_ids <- .lab_ids("creatinine")
+  if (is.null(glucose_concept_ids)) glucose_concept_ids <- .lab_ids("glucose")
   src_name <- "_cohort_acute_src"
   temp_registered <- FALSE
 
@@ -268,7 +270,7 @@ extract_acute_trajectories <- function(con,
     cr_stats AS (
         SELECT 
             person_id, visit_id,
-            MAX(CASE WHEN rn_first = 1 THEN val END) AS cr_baseline,
+            first(val ORDER BY m_time, rn_first) AS cr_baseline,
             MAX(val) AS cr_peak,
             MIN(val) AS cr_nadir
         FROM in_stay_measurements
@@ -278,7 +280,7 @@ extract_acute_trajectories <- function(con,
     glu_stats AS (
         SELECT 
             person_id, visit_id,
-            MAX(CASE WHEN rn_first = 1 THEN val END) AS glu_baseline,
+            first(val ORDER BY m_time, rn_first) AS glu_baseline,
             MAX(val) AS glu_peak,
             MIN(val) AS glu_nadir
         FROM in_stay_measurements

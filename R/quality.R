@@ -673,16 +673,18 @@ dqd_summary <- function(results, by_site = TRUE, site_col = "site") {
 }
 
 #' Known laboratory unit conversions and standard ratios
+#'
+#' The concept ids are the bundled concept sets (`load_concept_set("labs/<name>")`), plus molar creatinine.
 #' @export
 KNOWN_UNIT_CONVERSIONS <- list(
-  creatinine = list(ratio = 88.42, target = "mg/dL", alt = "umol/L", concept_ids = c(3016723L, 3020564L), thresh = 15.0),
-  glucose = list(ratio = 18.016, target = "mg/dL", alt = "mmol/L", concept_ids = c(3004501L, 3000483L), thresh = 25.0),
-  bun = list(ratio = 2.801, target = "mg/dL", alt = "mmol/L", concept_ids = c(3013682L, 3004295L), thresh = 20.0),
-  calcium = list(ratio = 4.008, target = "mg/dL", alt = "mmol/L", concept_ids = c(3015232L, 3025175L), thresh = 10.0),
-  total_bilirubin = list(ratio = 17.1, target = "mg/dL", alt = "umol/L", concept_ids = c(3024128L, 3027597L), thresh = 10.0),
-  albumin = list(ratio = 10.0, target = "g/dL", alt = "g/L", concept_ids = c(3024561L, 3013721L), thresh = 12.0),
-  wbc = list(ratio = 1000.0, target = "10*3/uL", alt = "cells/uL", concept_ids = c(3000905L, 3010813L), thresh = 300.0),
-  platelets = list(ratio = 1000.0, target = "10*3/uL", alt = "cells/uL", concept_ids = c(3024929L, 3007461L), thresh = 1500.0)
+  creatinine = list(ratio = 88.42, target = "mg/dL", alt = "umol/L", concept_ids = c(.lab_ids("creatinine"), 3020564L), thresh = 15.0),
+  glucose = list(ratio = 18.016, target = "mg/dL", alt = "mmol/L", concept_ids = .lab_ids("glucose"), thresh = 25.0),
+  bun = list(ratio = 2.801, target = "mg/dL", alt = "mmol/L", concept_ids = .lab_ids("bun"), thresh = 15.0),
+  calcium = list(ratio = 4.008, target = "mg/dL", alt = "mmol/L", concept_ids = .lab_ids("calcium"), thresh = 5.0),
+  total_bilirubin = list(ratio = 17.1, target = "mg/dL", alt = "umol/L", concept_ids = .lab_ids("bilirubin_total"), thresh = 10.0),
+  albumin = list(ratio = 10.0, target = "g/dL", alt = "g/L", concept_ids = .lab_ids("albumin"), thresh = 12.0),
+  wbc = list(ratio = 1000.0, target = "10*3/uL", alt = "cells/uL", concept_ids = .lab_ids("wbc"), thresh = 300.0),
+  platelets = list(ratio = 1000.0, target = "10*3/uL", alt = "cells/uL", concept_ids = .lab_ids("platelets"), thresh = 1500.0)
 )
 
 #' Detect Unit Discordance & Bimodal Normalization

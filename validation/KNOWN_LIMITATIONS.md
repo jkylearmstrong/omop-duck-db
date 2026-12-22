@@ -56,6 +56,14 @@ removes a limitation.
   rule relies on no mmol/mol HbA1c being 20 or less. The portable Circe/SQL diabetes definitions
   still compare the raw value with 6.5.
 
+- **Bedside scores** (`calculate_bedside_scores`) are approximations from CDM data. HOSPITAL uses the lowest hemoglobin and
+  sodium of the stay (the published score uses the value at discharge) and counts every index stay as urgent. SOFA covers four of
+  six organ systems, without vasopressors or urine output. CHA2DS2-VASc counts no systemic embolism other than stroke or TIA.
+  Values are taken to be in conventional units. Without `concept_ancestor`, only the listed ancestor concepts and source codes count.
+- **Diabetes condition ids in the study phenotype.** Eight of the condition ids listed in the study cohort's diabetes rule have no
+  official name in the bundled files, so `tests/test_clinical_concepts.py` cannot check them. The rule also matches ICD source
+  codes; the ids need a check against a full vocabulary.
+
 - No phenotype has had independent clinical review or reference-standard validation. Circe parity shows the compiler matches
   CirceR; it does not show that a definition captures the intended patients.
 
