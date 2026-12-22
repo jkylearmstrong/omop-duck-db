@@ -23,7 +23,12 @@
   Added an upfront live-consortium and local-by-default privacy posture summary, a `"Try it at your site"` overview table, a
   zero-PHI synthetic smoke test, and `r-universe` binary installation instructions to `README.Rmd` (re-synchronizing
   `README.Rmd` and `README.md`), fixed the Python `build_schema(con)` connection snippet and `0.51.0+` CPT4 vocabulary guidance in
-  `vignettes/sister_site_guide.Rmd`, and added `AGENTS.md` (listed in `.Rbuildignore`). The privacy text says which
+  `vignettes/sister_site_guide.Rmd`, and added `AGENTS.md` (listed in `.Rbuildignore`).
+- **Deep-model report parity-bridged models and ledger consistency warnings (`omop_etl.model_comparison_report`).** Added display names
+  and `A0b` Model Guide rows for `omop-learn`, OHDSI PLP Cyclops LASSO, R `tidymodels`/`glmnet`, `GRU-D`, cross-site domain adaptation
+  (`GroupDRO`, `DANN`, `Site-Adapters`), and `DeepHit`/`DeepSurv`, added `config["headline_models"]` to surface chosen models in `D1`,
+  and added warnings when a `headline_models` entry is absent from the ledger or when runs in one report have differing `champion_auroc`
+  values. The privacy text says which
   features use the network, and the deep-model figures are in `validation/results/POST_C510_DEEP_MODEL_FINDINGS.md`.
 
 - **Easier to find your way in (docs only: no function, default or result changes).** The website's function index is grouped by task

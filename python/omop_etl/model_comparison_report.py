@@ -30,6 +30,7 @@ import math
 import re
 import shutil
 import tempfile
+import warnings
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -1417,7 +1418,24 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
             newest = inv[ch["registry_id"].iloc[-1]]
     registered = [inv[r] for r in (reg["registry_id"] if reg is not None else []) if r in inv]
     best_by_family = [g.sort_values("auroc", ascending=False)["model_id"].iloc[0] for _, g in _family_order(led).groupby("family", sort=False)]
-    headline_extra = [m for m in (cfg.get("headline_models") or []) if m in set(led["model_id"])]
+    headline_cfg = list(cfg.get("headline_models") or [])
+    known_ids = set(led["model_id"])
+    missing_headline = [m for m in headline_cfg if m not in known_ids]
+    if missing_headline:
+        warnings.warn(
+            f"headline_models entry(ies) not found in the ledger and omitted from D1: {missing_headline}",
+            UserWarning,
+            stacklevel=2,
+        )
+    champ_aucs = sorted({round(float(x), 3) for x in led["champion_auroc"].dropna()})
+    if len(champ_aucs) > 1:
+        warnings.warn(
+            f"Runs in this report use different champion_auroc values ({champ_aucs}); "
+            "verify that every model is judged against the same comparator.",
+            UserWarning,
+            stacklevel=2,
+        )
+    headline_extra = [m for m in headline_cfg if m in known_ids]
     focus = list(dict.fromkeys(primaries + registered + best_by_family + headline_extra))
     focus_rec = [m for m in focus if m in recs]
     ranked = led.sort_values("auroc", ascending=False)["model_id"].tolist()

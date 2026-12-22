@@ -332,6 +332,31 @@ def test_headline_models_surfaces_additional_architectures_in_d1(records, tmp_pa
     assert set(d1["Model"]) == {nmap[m] for m in all_ids}
 
 
+def test_warns_on_missing_headline_model_and_mismatched_champion_auroc(records, tmp_path):
+    led = M.collect_results([f"R1={records / 'R1'}", f"R2={records / 'R2'}"])
+    # 1. Missing headline_models entry emits a UserWarning
+    with pytest.warns(UserWarning, match=r"headline_models.*not found.*NO_SUCH/model"):
+        M.render_model_comparison_report(
+            led,
+            tmp_path / "rep_miss",
+            label="M1",
+            figures=False,
+            config={"primary_comparisons": ["R1/mlp"], "headline_models": ["NO_SUCH/model"]},
+        )
+    # 2. Differing champion_auroc values across runs emit a UserWarning listing the values
+    led_mix = led.copy()
+    led_mix.attrs = led.attrs
+    led_mix.loc[led_mix["run"] == "R2", "champion_auroc"] = led_mix.loc[led_mix["run"] == "R2", "champion_auroc"].fillna(0.713) - 0.030
+    with pytest.warns(UserWarning, match=r"different champion_auroc values"):
+        M.render_model_comparison_report(
+            led_mix,
+            tmp_path / "rep_mix",
+            label="M2",
+            figures=False,
+            config={"primary_comparisons": ["R1/mlp"]},
+        )
+
+
 def test_small_counts_are_suppressed(records, tmp_path):
     led = M.collect_results([f"R1={records / 'R1'}"])
     rec = led.attrs["records"]["R1/mlp"]
