@@ -1547,12 +1547,37 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
         guide_keys = ("A0a_feature_guide", "A0b_model_guide")
         main_table_keys = [k for k in clean if k not in guide_keys and not (k == "A2_operational_notes" and len(clean[k]) == 0)]
 
-        md = [f"# {title}", "", f"> *{BANNER}*", "",
+        banner_text = str(cfg.get("banner") or BANNER)
+        nav_chap = cfg.get("narrative_chapter") or None
+        form_block = cfg.get("formalizations") or None
+        sec_leads: Mapping[str, str] = dict(cfg.get("section_leads") or {})
+        rec_block = cfg.get("recommendation") or None
+
+        md = [f"# {title}", "", f"> *{banner_text}*", "",
               f"Generated {facts['generated']} with omop-duck-db {facts['package_version']}; comparator {facts['champion_id']}"
               + (f"; run label {label}" if label else "") + ".", "", "## Summary", "", " ".join(sent), "",
               "## Executive Narrative", ""]
         for para in exec_paras:
             md += [para, ""]
+        if nav_chap:
+            md += [f"## {nav_chap.get('title', 'How we got here')}", ""]
+            for sec in nav_chap.get("sections", []):
+                if sec.get("heading"):
+                    md += [f"### {sec['heading']}", ""]
+                for p in sec.get("paragraphs", []):
+                    md += [str(p), ""]
+        if form_block:
+            md += [f"## {form_block.get('title', 'Parameterizations and Mathematical Formalizations')}", ""]
+            if form_block.get("intro"):
+                md += [str(form_block["intro"]), ""]
+            for item in form_block.get("items", []):
+                md += [f"### {item.get('name', '')}", ""]
+                if item.get("formula"):
+                    md += ["```text", str(item["formula"]), "```", ""]
+                if item.get("parameters"):
+                    md += [f"**Parameterization:** {item['parameters']}", ""]
+                if item.get("interpretation"):
+                    md += [f"**Clinical / statistical role:** {item['interpretation']}", ""]
         md += ["## Model & Feature Guide (A0)", "",
                f"### {tables['A0a_feature_guide'][0]}", "", _md_table(clean["A0a_feature_guide"]), "",
                f"### {tables['A0b_model_guide'][0]}", "", _md_table(clean["A0b_model_guide"]), "",
@@ -1560,40 +1585,81 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
         md += ([f"- {x}" for x in cfg.get("findings", [])] or ["- _(to be written by the study team; every number must be in the facts file)_"])
         md += ["", "## Caveats", "", *[f"- {x}" for x in caveats], "", "## Status", "", *([f"- {x}" for x in status] or ["- no registry given"]), ""]
         for key in main_table_keys:
-            md += [f"## {tables[key][0]}", "", _md_table(clean[key]), ""]
+            md += [f"## {tables[key][0]}", ""]
+            if key in sec_leads and sec_leads[key]:
+                md += [str(sec_leads[key]), ""]
+            md += [_md_table(clean[key]), ""]
         for cap, p in figs:
             md += [f"## {cap}", "", f"![{cap}](figures/{p.name})", ""]
+        if rec_block:
+            md += [f"## {rec_block.get('title', 'Recommendation')}", ""]
+            for p in rec_block.get("paragraphs", []):
+                md += [str(p), ""]
         (stage / f"DeepReport{sfx}.md").write_text("\n".join(md), encoding="utf-8")
 
-        style = ("body{font-family:Arial,Helvetica,sans-serif;max-width:1240px;margin:2em auto;color:#191919;font-size:14px;line-height:1.5}"
+        style = ("body{font-family:Arial,Helvetica,sans-serif;max-width:1240px;margin:2em auto;color:#191919;font-size:14px;line-height:1.55}"
                  "table.t{border-collapse:collapse;font-size:12px;margin-bottom:1.2em;width:100%}table.t td,table.t th{border-bottom:1px solid #e6e6e6;"
                  "padding:4px 8px;text-align:left;vertical-align:top}table.t th{background:#f8f9fa;font-weight:600}"
-                 ".scope-note{background:#f6f8fa;border-left:3px solid #8c959f;color:#57606a;padding:.5em .9em;font-size:12.5px;margin:.75em 0 1.25em 0}"
+                 ".scope-note{background:#f6f8fa;border-left:3px solid #8c959f;color:#57606a;padding:.6em .95em;font-size:12.5px;margin:.75em 0 1.25em 0}"
                  ".narrative{background:#fafbfc;border:1px solid #e6e8eb;border-radius:4px;padding:.9em 1.2em;margin:1em 0}"
+                 ".formal-card{background:#f9fafb;border-left:3px solid #257de0;padding:.65em 1em;margin:.8em 0;border-radius:0 4px 4px 0}"
+                 ".formula{background:#f1f3f5;border:1px solid #e2e6ea;border-radius:3px;padding:.5em .8em;font-family:'Cascadia Mono','Consolas','Courier New',monospace;font-size:12.5px;white-space:pre-wrap;margin:.4em 0}"
+                 ".lead{color:#343a40;font-style:italic;margin:.1em 0 .6em 0}"
+                 ".rec-box{background:#f0f6ff;border:1px solid #b8d4f8;border-left:4px solid #257de0;border-radius:4px;padding:1em 1.25em;margin:1.5em 0}"
                  "figcaption{color:#666;font-size:12px}")
         esc = html.escape
-        body = [f"<h1>{esc(title)}</h1>", f"<div class='scope-note'>{esc(BANNER)}</div>",
+        body = [f"<h1>{esc(title)}</h1>", f"<div class='scope-note'>{esc(banner_text)}</div>",
                 f"<p>Generated {esc(str(facts['generated']))} with omop-duck-db {esc(str(facts['package_version']))}; comparator {esc(str(facts['champion_id']))}.</p>",
                 "<h2>Summary</h2>", f"<p>{esc(' '.join(sent))}</p>",
                 "<h2>Executive Narrative</h2><div class='narrative'>",
                 *[f"<p>{esc(para)}</p>" for para in exec_paras],
-                "</div><h2>Model &amp; Feature Guide (A0)</h2>",
-                f"<h3>{esc(tables['A0a_feature_guide'][0])}</h3>",
-                clean["A0a_feature_guide"].to_html(index=False, border=0, classes="t", escape=True),
-                f"<h3>{esc(tables['A0b_model_guide'][0])}</h3>",
-                clean["A0b_model_guide"].to_html(index=False, border=0, classes="t", escape=True),
-                "<h2>How every model was judged</h2><ul>",
-                *[f"<li>{esc(x)}</li>" for x in t2], "</ul><h2>Findings</h2><ul>",
-                *([f"<li>{esc(x)}</li>" for x in cfg.get("findings", [])] or ["<li><em>to be written by the study team</em></li>"]),
-                "</ul><h2>Caveats</h2><ul>", *[f"<li>{esc(x)}</li>" for x in caveats], "</ul><h2>Status</h2><ul>",
-                *[f"<li>{esc(x)}</li>" for x in status], "</ul>"]
+                "</div>"]
+        if nav_chap:
+            body.append(f"<h2>{esc(str(nav_chap.get('title', 'How we got here')))}</h2>")
+            for sec in nav_chap.get("sections", []):
+                if sec.get("heading"):
+                    body.append(f"<h3>{esc(str(sec['heading']))}</h3>")
+                for p in sec.get("paragraphs", []):
+                    body.append(f"<p>{esc(str(p))}</p>")
+        if form_block:
+            body.append(f"<h2>{esc(str(form_block.get('title', 'Parameterizations and Mathematical Formalizations')))}</h2>")
+            if form_block.get("intro"):
+                body.append(f"<p>{esc(str(form_block['intro']))}</p>")
+            for item in form_block.get("items", []):
+                body.append("<div class='formal-card'>")
+                body.append(f"<h3>{esc(str(item.get('name', '')))}</h3>")
+                if item.get("formula"):
+                    body.append(f"<div class='formula'>{esc(str(item['formula']))}</div>")
+                if item.get("parameters"):
+                    body.append(f"<p><strong>Parameterization:</strong> {esc(str(item['parameters']))}</p>")
+                if item.get("interpretation"):
+                    body.append(f"<p><strong>Clinical / statistical role:</strong> {esc(str(item['interpretation']))}</p>")
+                body.append("</div>")
+        body += ["<h2>Model &amp; Feature Guide (A0)</h2>",
+                 f"<h3>{esc(tables['A0a_feature_guide'][0])}</h3>",
+                 clean["A0a_feature_guide"].to_html(index=False, border=0, classes="t", escape=True),
+                 f"<h3>{esc(tables['A0b_model_guide'][0])}</h3>",
+                 clean["A0b_model_guide"].to_html(index=False, border=0, classes="t", escape=True),
+                 "<h2>How every model was judged</h2><ul>",
+                 *[f"<li>{esc(x)}</li>" for x in t2], "</ul><h2>Findings</h2><ul>",
+                 *([f"<li>{esc(x)}</li>" for x in cfg.get("findings", [])] or ["<li><em>to be written by the study team</em></li>"]),
+                 "</ul><h2>Caveats</h2><ul>", *[f"<li>{esc(x)}</li>" for x in caveats], "</ul><h2>Status</h2><ul>",
+                 *[f"<li>{esc(x)}</li>" for x in status], "</ul>"]
         for key in main_table_keys:
             t = clean[key]
-            body += [f"<h2>{esc(tables[key][0])}</h2>", t.astype(object).where(t.notna(), "").to_html(index=False, border=0, classes="t", escape=True)
-                     if len(t) else "<p><em>(empty)</em></p>"]
+            body.append(f"<h2>{esc(tables[key][0])}</h2>")
+            if key in sec_leads and sec_leads[key]:
+                body.append(f"<p class='lead'>{esc(str(sec_leads[key]))}</p>")
+            body.append(t.astype(object).where(t.notna(), "").to_html(index=False, border=0, classes="t", escape=True)
+                        if len(t) else "<p><em>(empty)</em></p>")
         for cap, p in figs:
             src = "data:image/png;base64," + base64.b64encode(p.read_bytes()).decode()
             body.append(f'<figure><img style="max-width:100%" src="{src}" alt="{esc(cap)}"><figcaption>{esc(cap)}</figcaption></figure>')
+        if rec_block:
+            body.append(f"<div class='rec-box'><h2>{esc(str(rec_block.get('title', 'Recommendation')))}</h2>")
+            for p in rec_block.get("paragraphs", []):
+                body.append(f"<p>{esc(str(p))}</p>")
+            body.append("</div>")
         (stage / f"DeepReport{sfx}.html").write_text(f"<!doctype html><meta charset='utf-8'><title>{esc(title)}</title><style>{style}</style>"
                                                        + "\n".join(body), encoding="utf-8")
 
