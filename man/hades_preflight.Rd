@@ -42,3 +42,14 @@ even read-only (for example a Python session that still has the database open). 
 this R session never conflict. A check therefore opens the file read-write, as DatabaseConnector does,
 and reports who is in the way instead of letting \code{getPlpData()} fail later with an IO error.
 }
+\examples{
+source(system.file("examples", "small_cdm.R", package = "omopduckdb"))   # small_cdm(): a synthetic database
+db <- small_cdm()
+con <- DBI::dbConnect(duckdb::duckdb(), dbdir = db)
+cohort <- define_study_cohort(con, target_outcome = "all_cause_readmission_30d")   # writes the OMOP cohort table
+DBI::dbDisconnect(con, shutdown = TRUE)    # DatabaseConnector opens the file itself, so close it first
+check <- hades_preflight(db)
+check
+attr(check, "all_ok")
+unlink(db)
+}

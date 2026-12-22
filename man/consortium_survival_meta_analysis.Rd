@@ -71,3 +71,21 @@ survival and incidence values are exact at the row's time. Smaller event totals 
 are missing in \code{site_estimates}. Censoring counts are not protected, and \code{min_cell_size = 1} turns the rule off.
 }
 
+\examples{
+# At each site: a Cox model on local rows; only the log hazard ratio, its standard error and two counts are shared
+site_summary <- function(seed) {
+  set.seed(seed)
+  treated <- rbinom(200, 1, 0.5)
+  days <- rexp(200, 0.02 * exp(0.5 * treated))
+  local <- data.frame(treated, time = pmin(days, 90), event = as.integer(days < 90))
+  cox <- summary(survival::coxph(survival::Surv(time, event) ~ treated, data = local))$coefficients
+  list(log_hr = cox[1, "coef"], se = cox[1, "se(coef)"], n_patients = nrow(local), n_events = sum(local$event),
+       model = "cox", term = "treated (1 vs 0)", adjusted_for = "", se_type = "model", ties = "efron")
+}
+if (requireNamespace("survival", quietly = TRUE)) {
+  pooled <- consortium_survival_meta_analysis(list("Site A" = site_summary(1), "Site B" = site_summary(2), "Site C" = site_summary(3)))
+  print(pooled$pooled_hr)
+  print(pooled$pooled_hr_ci)
+  print(pooled$site_estimates)
+}
+}

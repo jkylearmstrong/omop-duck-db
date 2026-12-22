@@ -99,3 +99,14 @@ Builds vectorized patient feature matrices anchored to cohort index date T0 (\co
 Computes baseline demographics and prior observation lookback window event counts (e.g. 30d, 180d, 365d),
 directly connecting OMOP DuckDB cohorts to predictive modeling workflows.
 }
+\examples{
+source(system.file("examples", "small_cdm.R", package = "omopduckdb"))   # small_cdm(): a synthetic database
+db <- small_cdm()
+con <- DBI::dbConnect(duckdb::duckdb(), dbdir = db)
+cohort <- define_study_cohort(con, target_outcome = "all_cause_readmission_30d", table_name = "study_cohort")
+# Counts of earlier records per look-back window; define_study_cohort() wrote cohort 1
+features <- extract_patient_features(con, cohort_id = 1, lookback_days = c(30, 365))
+head(features[, c("person_id", "age_at_index", "condition_count_365d", "drug_count_365d")])
+DBI::dbDisconnect(con, shutdown = TRUE)
+unlink(db)
+}

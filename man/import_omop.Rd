@@ -34,3 +34,13 @@ R counterpart of \code{omop_etl.extract.import_omop}: builds the CDM v5.4 schema
 from the source CDM (matching columns by name, case-insensitively; unknown server columns are dropped). Tables
 missing on the server are skipped; \code{person} is required.
 }
+\examples{
+source(system.file("examples", "small_cdm.R", package = "omopduckdb"))   # small_cdm(): a synthetic database
+# Any DBI connection works as the source: PostgreSQL, Oracle, SQL Server, or here another DuckDB file
+server <- small_cdm()
+src <- DBI::dbConnect(duckdb::duckdb(), dbdir = server, read_only = TRUE)
+out <- tempfile(fileext = ".duckdb")
+import_omop(src, out, schema = "main", tables = c("person", "visit_occurrence", "condition_occurrence"))
+DBI::dbDisconnect(src, shutdown = TRUE)
+unlink(c(server, out))
+}

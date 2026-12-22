@@ -9,6 +9,14 @@
 #' @param central_vocab_db Optional path to an Athena vocabulary DuckDB database.
 #' @param output_con Optional DuckDB connection. If `NULL`, creates a new in-memory connection.
 #' @return DuckDB connection with attached site databases and unified `v_*` views.
+#' @examples
+#' source(system.file("examples", "small_cdm.R", package = "omopduckdb"))   # small_cdm(): a synthetic database
+#' sites <- c("Site A" = small_cdm(seed = 1), "Site B" = small_cdm(seed = 2), "Site C" = small_cdm(seed = 3))
+#' con <- create_federated_consortium(sites)
+#' # Every v_ view holds the rows of all sites, labelled by site_anon
+#' DBI::dbGetQuery(con, "SELECT site_anon, count(*) AS stays FROM v_visit_occurrence GROUP BY ALL ORDER BY ALL")
+#' DBI::dbDisconnect(con, shutdown = TRUE)
+#' unlink(sites)
 #' @export
 create_federated_consortium <- function(site_dbs, central_vocab_db = NULL, output_con = NULL) {
   if (length(site_dbs) == 0) {
@@ -359,6 +367,30 @@ check_cross_database_discrepancy <- function(con,
 #' @param allow_mismatch Checks whose differences are accepted (recorded in the report), or `"all"`.
 #' @return An object of class `federated_meta_analysis` containing pooled estimates and statistics. For `effect_type` `log_or` or `log_hr` it
 #'   also holds the odds or hazard ratio: `pooled_exp_estimate`, `exp_ci_lower` and `exp_ci_upper`.
+#' @examples
+#' source(system.file("examples", "small_cdm.R", package = "omopduckdb"))   # small_cdm(): a synthetic database
+#' # At each site: fit the model, keep one estimate, its standard error and the run manifest. No patient row leaves.
+#' site_result <- function(db) {
+#'   fit <- glm(y ~ heart_failure + age, family = binomial, data = small_cohort(db))
+#'   est <- summary(fit)$coefficients["heart_failure", ]
+#'   con <- omop_connect(db, read_only = TRUE)
+#'   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
+#'   manifest <- tempfile(fileext = ".json")
+#'   write_run_manifest(run_manifest("readmission model", con = con, options = list(followup_days = 30)), manifest)
+#'   list(estimate = est[["Estimate"]], std_error = est[["Std. Error"]], manifest = manifest)
+#' }
+#' sites <- c("Site A" = small_cdm(seed = 1), "Site B" = small_cdm(seed = 2), "Site C" = small_cdm(seed = 3))
+#' results <- lapply(sites, site_result)
+#'
+#' # At the hub: check that the sites ran the same versions and options, then pool
+#' pooled <- federated_meta_analysis(
+#'   estimates = vapply(results, function(r) r$estimate, numeric(1)),
+#'   std_errors = vapply(results, function(r) r$std_error, numeric(1)),
+#'   sites = names(results), effect_type = "log_or",
+#'   manifests = lapply(results, function(r) r$manifest))
+#' pooled
+#' pooled$pooled_exp_estimate    # the pooled odds ratio
+#' unlink(sites)
 #' @export
 federated_meta_analysis <- function(estimates = NULL,
                                     std_errors = NULL,
@@ -555,6 +587,16 @@ to_mermaid.federated_meta_analysis <- function(x, ...) {
 #' @param central_vocabulary Path to central Athena vocabulary DuckDB database.
 #' @param auto_resources Logical. If `TRUE` (default), configure memory and thread limits via [configure_resources()].
 #' @return A `federated_consortium` S3 object.
+#' @examples
+#' source(system.file("examples", "small_cdm.R", package = "omopduckdb"))   # small_cdm(): a synthetic database
+#' # For a hub that may hold every site's database; see federated_meta_analysis() when it may not
+#' sites <- c("Site A" = small_cdm(seed = 1), "Site B" = small_cdm(seed = 2), "Site C" = small_cdm(seed = 3))
+#' fc <- federated_consortium(sites)
+#' consortium_site_summaries(fc)
+#' consortium_query(fc, "SELECT site_anon, avg(value_as_number) AS mean_creatinine FROM v_measurement
+#'                       WHERE measurement_concept_id = 3016723 GROUP BY ALL ORDER BY ALL")
+#' consortium_close(fc)
+#' unlink(sites)
 #' @export
 federated_consortium <- function(sites, central_vocabulary = NULL, auto_resources = TRUE) {
   if (length(sites) == 0) {

@@ -100,6 +100,15 @@ from_sql <- function(src, tables, out_dir, chunksize = 500000L, schema = NULL, t
 #' @param chunksize Rows per fetch.
 #' @param table_map Overrides for non-standard server table names (see [from_sql()]).
 #' @return A data.frame: `table`, `rows` (`NA` when skipped), `note`.
+#' @examples
+#' source(system.file("examples", "small_cdm.R", package = "omopduckdb"))   # small_cdm(): a synthetic database
+#' # Any DBI connection works as the source: PostgreSQL, Oracle, SQL Server, or here another DuckDB file
+#' server <- small_cdm()
+#' src <- DBI::dbConnect(duckdb::duckdb(), dbdir = server, read_only = TRUE)
+#' out <- tempfile(fileext = ".duckdb")
+#' import_omop(src, out, schema = "main", tables = c("person", "visit_occurrence", "condition_occurrence"))
+#' DBI::dbDisconnect(src, shutdown = TRUE)
+#' unlink(c(server, out))
 #' @export
 import_omop <- function(src, out, schema = NULL, tables = NULL, chunksize = 500000L, table_map = NULL) {
   wanted <- tolower(if (is.null(tables)) CDM_STUDY_TABLES else tables)
@@ -114,7 +123,9 @@ import_omop <- function(src, out, schema = NULL, tables = NULL, chunksize = 5000
   build_schema(out)
   con <- DBI::dbConnect(duckdb::duckdb(), out)
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE), add = TRUE, after = FALSE)
-  report <- data.frame(table = setdiff(wanted, present), rows = NA_integer_, note = "not found on server", stringsAsFactors = FALSE)
+  absent <- setdiff(wanted, present)  # rep(): data.frame() does not recycle a length-1 column to zero rows
+  report <- data.frame(table = absent, rows = rep(NA_integer_, length(absent)), note = rep("not found on server", length(absent)),
+                       stringsAsFactors = FALSE)
   DBI::dbExecute(con, "BEGIN TRANSACTION")  # a failure part-way must not leave earlier tables emptied (M-22)
   committed <- FALSE
   on.exit(if (!committed) try(DBI::dbExecute(con, "ROLLBACK"), silent = TRUE), add = TRUE, after = FALSE)

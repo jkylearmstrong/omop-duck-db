@@ -75,7 +75,7 @@ redirects:
 # tests/api/experimental.txt.
 reference:
 - title: Start here
-  desc: "The functions most studies call first: build the database, check it, define a cohort, extract features, describe the cohort and hand it to the OHDSI tools."
+  desc: "The functions most studies call first: build the database, check it, define a cohort, extract features, describe the cohort, hand it to the OHDSI tools and pool several sites. The function pages have examples that run."
   contents:
   - omopduckdb-package
   - build_schema
@@ -90,6 +90,9 @@ reference:
   - extract_benchmark_features
   - generate_table1
   - hades_preflight
+  - federated_consortium
+  - federated_meta_analysis
+  - evaluate_loso_transport
 - title: "ETL: build the database"
   desc: From source files to a checked OMOP database.
 - subtitle: Create, connect and load

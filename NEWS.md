@@ -15,9 +15,9 @@
     `cmprsk::crr`) at each site and pools them. Without `group_col` the hazard ratio is missing. The curves count every site's
     patients at risk at every time (a site without an event at that time was left out). Small event counts are merged over time
     instead of printed as "<11" beside values that gave them away, also in `site_cifs`. A summary without `log_hr` or `se` is
-    refused (0 and 0.2 were assumed), and rows and summaries can be mixed. A summary can say what it estimated (`model`, `outcome`, `term`, `adjusted_for`, `se_type`,
-    `ties`), and unlike estimates are then refused. `site_estimates` shows these fields and a proportional-hazards test per site
-    (`ph_p`, equal to `survival::cox.zph`). The pooled value of summaries of the same kind is unchanged.
+    refused (0 and 0.2 were assumed), and rows and summaries can be mixed. A summary can say what it
+    estimated (`model`, `outcome`, `term`, `adjusted_for`, `se_type`, `ties`), and unlike estimates are then refused.
+    `site_estimates` shows these fields and a proportional-hazards test per site (`ph_p`, equal to `survival::cox.zph`). The pooled value of summaries of the same kind is unchanged.
 
 - **Deep-model comparison report redesign (`omop_etl.model_comparison_report`).** Raw `run/arch` identifiers are mapped to
   human-readable display names across tables `D1`, `D3`–`D13`, `A1`, `A2` and figures `F1`–`F9` (`format_model_name()`,
@@ -59,6 +59,12 @@
   `vignette("disclosure_and_site_packages")` is the "Disclosure control" section of `vignette("sister_site_guide")`. The two old web
   addresses redirect; `vignette()` no longer finds the two old names. The clinical and study-design toolkits stay whole and the
   stage guides link to them. Text and code were moved, not rewritten.
+- **Runnable examples for the "Start here" and multi-site functions.** Fifteen help pages have an example that runs in
+  `R CMD check` on a synthetic database (`inst/examples/small_cdm.R`), among them `federated_consortium()`,
+  `federated_meta_analysis()` with its manifest check, and `evaluate_loso_transport()`. `vignette("sister_site_guide")` has a new section 5b on
+  fitting one model across sites (`federated_logistic_regression()`, `federated_cox()`, `run_flower_simulation()`). Writing them exposed the survival error corrected above.
+- **`import_omop()` (R) stopped with "arguments imply differing number of rows" when the server had every requested table.** It worked
+  only when at least one was missing. Fixed; found by its new example.
 
 # omopduckdb 0.52.0
 

@@ -23,7 +23,8 @@ Add the features your protocol needs, then hand the data to scikit-learn, omop-l
 | [Hand the data to your modelling tool](#hand-the-data-to-your-modelling-tool) | concept matrices, omop-learn, OHDSI PLP / DeepPLP, tidymodels and in-database scoring; the code is illustrative and not run |
 
 Related steps are in the toolkits: feature ablation and comparing two model runs in `vignette("study_design_tools")`; calibration by
-site, decision curves and competing risks in `vignette("clinical_tools_and_consortium")`. What was checked against the official OHDSI
+site, decision curves and competing risks in `vignette("clinical_tools_and_consortium")`; fitting one model across sites without sharing
+rows in `vignette("sister_site_guide")`, section 5b. What was checked against the official OHDSI
 tools is in `vignette("ohdsi_integration")`.
 
 ## Add your own features

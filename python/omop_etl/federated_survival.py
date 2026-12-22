@@ -316,6 +316,8 @@ def consortium_survival_meta_analysis(
     counts below the limit are missing in ``site_estimates``. Censoring counts are not protected, and ``min_cell_size=1`` turns
     the rule off.
 
+    For one model on all sites' rows without sharing them, see :func:`omop_etl.federated_learning.federated_cox`.
+
     Args:
         site_data: DataFrame of rows with a site column, or mapping of site name to DataFrame or summary (they may be mixed).
         time_col: Follow-up time (default 'time').

@@ -476,6 +476,16 @@ extract_protocol_history_features <- function(con, cohort, lookback_days = 365, 
 #'   it lists, or `NULL` for none. `attr(, "unit_converted")` gives the share of each lab's kept values that were converted.
 #' @return A data frame in cohort order; `attr(, "feature_groups")` lists the columns per group and `attr(, "skipped")` the
 #'   features that could not be built.
+#' @examples
+#' source(system.file("examples", "small_cdm.R", package = "omopduckdb"))   # small_cdm(): a synthetic database
+#' db <- small_cdm()
+#' con <- DBI::dbConnect(duckdb::duckdb(), dbdir = db)
+#' cohort <- define_study_cohort(con, target_outcome = "all_cause_readmission_30d", table_name = "study_cohort")
+#' features <- extract_benchmark_features(con, "study_cohort")
+#' dim(features)
+#' head(features[, c("person_id", "y", "age_at_index", "elix_chf", "med_metformin", "lab_creatinine", "lab_egfr")])
+#' DBI::dbDisconnect(con, shutdown = TRUE)
+#' unlink(db)
 #' @export
 extract_benchmark_features <- function(con, cohort_table = "cohort", cohort_id = NULL, include_demographics = TRUE,
                                        include_sdoh = FALSE, include_elixhauser = TRUE, include_medications = TRUE,
