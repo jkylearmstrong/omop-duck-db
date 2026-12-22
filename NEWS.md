@@ -30,11 +30,16 @@
   under the study's stages (ETL, Table 1, models, deep models, several sites), as are the guides, instead of by the release that added
   a function, and starts with a short "Start here" list; the exports outside the
   stable API have their own "Experimental" section and the constants are listed last. The README has a reading order by job, seven
-  guides say who they are for, and `vignette("study_design_tools")` links to `vignette("study_features")` instead of repeating it.
+  guides say who they are for, and `vignette("study_design_tools")` links to the feature guide instead of repeating it.
   Added `CITATION.cff`. Help pages are regenerated from the source comments, which had drifted, and twelve more functions
   document their return value. Two status sentences in the guides that still said full-size and GPU runs had not been done are
   corrected. `tests/test_pkgdown_index.py` checks the index on every pull request; until now a missing entry first showed when the
   website was built after a merge.
+- **Eleven guides instead of thirteen, one per stage (docs only).** `vignette("study_features")` is now the first part of
+  `vignette("ml_bridge")`, with its deep-model rules in `vignette("deep_learning_and_benchmarks")`, and
+  `vignette("disclosure_and_site_packages")` is the "Disclosure control" section of `vignette("sister_site_guide")`. The two old web
+  addresses redirect; `vignette()` no longer finds the two old names. The clinical and study-design toolkits stay whole and the
+  stage guides link to them. Text and code were moved, not rewritten.
 
 # omopduckdb 0.52.0
 

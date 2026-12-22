@@ -45,6 +45,25 @@ tiers = capacity_risk_tiers(res.predictions["p"], top_fraction=0.10)       # "th
 ```
 
 
+## Area features in the tensors
+
+How to build area-level features, and why they are fitted on the training sites only, is in `vignette("ml_bridge")`, "Add your own
+features". `fs_new` below is the feature set with the training state loaded, from that page.
+
+`extract_multimodal_deep_dataset()` keeps temporal sequence tokens apart from static covariates (`dense_covariates`). Area features
+are static, so they belong in the dense block, and three rules follow:
+
+* **Scale them.** Dollars would dominate token embeddings. Use `percentile` or `zscore` with *training* state, never the
+  statistics of the batch or the site.
+* **Prefer relative scales across sites.** A percentile of the national distribution transports; raw income can act as a site
+  identifier.
+* **Keep the missing indicator.** `<name>_missing` lets the network tell "unmapped ZIP" from "average ZIP" after imputation.
+
+```{r deep, eval = FALSE}
+wide <- compute_features(fs_new, new_site$con, stays_from_cohort(new_site$con, "cohort"))
+# merge on visit_occurrence_id, then give the numeric columns to the dense block
+```
+
 ## Running on the NVIDIA DGX Spark (deep models) and Oracle transfers
 
 

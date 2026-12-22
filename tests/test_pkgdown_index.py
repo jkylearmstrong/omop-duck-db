@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIG = yaml.safe_load((ROOT / "_pkgdown.yml").read_text(encoding="utf-8"))
 SECTIONS = {s.get("subtitle", s.get("title")): s["contents"] for s in CONFIG["reference"] if "contents" in s}
 PARTS = [s["title"] for s in CONFIG["reference"] if "title" in s]
+TOOLKITS = "Toolkits used across stages"  # guides only: their functions are listed under the stage they serve
 START = "Start here"  # a shortcut: its entries are listed again in their own section
 CONSTANTS = "Default values you can inspect or override"
 
@@ -65,7 +66,20 @@ def test_constants_are_apart_from_functions():
 
 
 def test_guides_and_functions_share_the_same_parts():
-    assert [a["title"] for a in CONFIG["articles"]] == [p for p in PARTS if p != START]
+    titles = [a["title"] for a in CONFIG["articles"] if a["title"] != TOOLKITS]
+    assert titles == [p for p in PARTS if p != START]
+
+
+def test_every_guide_is_listed_once_and_old_addresses_redirect():
+    guides = {p.stem for p in (ROOT / "vignettes").glob("*.Rmd")}
+    listed = [c for a in CONFIG["articles"] for c in a["contents"]]
+    assert sorted(listed) == sorted(guides)
+    for old, new in CONFIG["redirects"]:
+        page, _, anchor = new.partition("#")
+        assert Path(old).stem not in guides and Path(page).stem in guides
+        text = (ROOT / "vignettes" / f"{Path(page).stem}.Rmd").read_text(encoding="utf-8")
+        ids = {re.sub(r"[^a-z0-9]+", "-", h.lower()).strip("-") for h in re.findall(r"^## (.+)$", text, flags=re.M)}
+        assert anchor in ids, f"{new}: no such section"
 
 
 def test_titles_are_not_numbered():

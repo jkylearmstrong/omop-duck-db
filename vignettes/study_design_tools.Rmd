@@ -17,7 +17,7 @@ Evaluate Circe cohorts, reconcile a legacy patient list, compare your own featur
 
 Code blocks on this page are illustrative and are not run when the package is built. R and Python examples are labelled; a feature marked "Python only" has no R counterpart.
 
-To add a feature OMOP does not define (RUCA, SDI, area income, your own SQL or function), see `vignette("study_features")`: it covers
+To add a feature OMOP does not define (RUCA, SDI, area income, your own SQL or function), see `vignette("ml_bridge")`: it covers
 `feature_set()` in R and Python, fitting on the training sites and shipping the fitted state.
 
 ## Tools for a downstream study
@@ -35,7 +35,7 @@ rec <- reconcile_cohort(con, "legacy_patients.csv", definition = file.path(cohor
                         id_col = "patient_id", index_date_col = "admit_date", min_cell = 11)
 
 # 3. Your own version of a feature (a Charlson index, RUCA/SDI) next to the standard one, readable by FeatureExtraction / PLP
-#    (see vignette("study_features") for feature_set(), which also fits and ships the transforms);
+#    (see vignette("ml_bridge") for feature_set(), which also fits and ships the transforms);
 #    concept ids are per database, so share a registry across sites and check it
 ids <- write_custom_features(con, features)               # person_id, date, one numeric column per feature
 export_custom_concept_registry(con, "custom_concepts.json")

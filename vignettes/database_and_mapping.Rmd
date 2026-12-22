@@ -17,6 +17,9 @@ Build the CDM schema, load or refresh the Athena vocabulary, attach a central vo
 
 Code blocks on this page are illustrative and are not run when the package is built. R and Python examples are labelled; a feature marked "Python only" has no R counterpart.
 
+Related steps are in the toolkits: loading wide tables and parsing timestamps in `vignette("clinical_tools_and_consortium")`; the
+data quality checks (`run_dqd_catalog()`) in `vignette("study_design_tools")`.
+
 1.  Generate the CDM v5.4 schema and load the vocabulary:
 
     ``` r

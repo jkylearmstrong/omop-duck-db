@@ -168,10 +168,10 @@ New here? Start with the guide for your job:
 
 | You are | Read, in order |
 |----|----|
-| A site deciding whether to take part | [sister-site guide](https://jkylearmstrong.github.io/omop-duck-db/articles/sister_site_guide.html), then [disclosure and site packages](https://jkylearmstrong.github.io/omop-duck-db/articles/disclosure_and_site_packages.html) |
+| A site deciding whether to take part | [sister-site guide](https://jkylearmstrong.github.io/omop-duck-db/articles/sister_site_guide.html), then its [disclosure control](https://jkylearmstrong.github.io/omop-duck-db/articles/sister_site_guide.html#disclosure-control) section |
 | Building or refreshing a site database | [database and mapping](https://jkylearmstrong.github.io/omop-duck-db/articles/database_and_mapping.html), then the backfill table in the [sister-site guide](https://jkylearmstrong.github.io/omop-duck-db/articles/sister_site_guide.html) |
-| Running a study, with or without the OHDSI tools | [cohorts and features](https://jkylearmstrong.github.io/omop-duck-db/articles/study_cohorts_and_features.html), [your own features](https://jkylearmstrong.github.io/omop-duck-db/articles/study_features.html), then [OHDSI integration](https://jkylearmstrong.github.io/omop-duck-db/articles/ohdsi_integration.html) |
-| Developing or testing a model | [ML bridge](https://jkylearmstrong.github.io/omop-duck-db/articles/ml_bridge.html), then [deep learning and benchmarks](https://jkylearmstrong.github.io/omop-duck-db/articles/deep_learning_and_benchmarks.html) |
+| Running a study, with or without the OHDSI tools | [cohorts and features](https://jkylearmstrong.github.io/omop-duck-db/articles/study_cohorts_and_features.html), [your own features](https://jkylearmstrong.github.io/omop-duck-db/articles/ml_bridge.html), then [OHDSI integration](https://jkylearmstrong.github.io/omop-duck-db/articles/ohdsi_integration.html) |
+| Developing or testing a model | [models](https://jkylearmstrong.github.io/omop-duck-db/articles/ml_bridge.html), then [deep learning and benchmarks](https://jkylearmstrong.github.io/omop-duck-db/articles/deep_learning_and_benchmarks.html) |
 | Reviewing what is verified | [status, verification and roadmap](https://jkylearmstrong.github.io/omop-duck-db/articles/status_and_roadmap.html), then [`validation/`](validation) |
 
 All guides by topic:
@@ -184,16 +184,15 @@ All guides by topic:
 | **Table 1: define and describe the cohort** |  |
 |   Study cohorts, comorbidity, measurement sanitisation, features, Table 1, reconciliation, the shipped eDERRI cohort definitions | [`vignette("study_cohorts_and_features")`](https://jkylearmstrong.github.io/omop-duck-db/articles/study_cohorts_and_features.html) |
 | **Models: features, evaluation and scoring** |  |
-|   Add your own person-level features (R and Python), and fit them once for use across sites | [`vignette("study_features")`](https://jkylearmstrong.github.io/omop-duck-db/articles/study_features.html) |
-|   Circe evaluation, cohort reconciliation, bundles, feature ablation and the DQD catalog for a downstream study | [`vignette("study_design_tools")`](https://jkylearmstrong.github.io/omop-duck-db/articles/study_design_tools.html) |
-|   scikit-learn, omop-learn, OHDSI PLP / DeepPLP, tidymodels | [`vignette("ml_bridge")`](https://jkylearmstrong.github.io/omop-duck-db/articles/ml_bridge.html) |
+|   Add your own person-level features (R and Python) and fit them once for use across sites; scikit-learn, omop-learn, OHDSI PLP / DeepPLP, tidymodels | [`vignette("ml_bridge")`](https://jkylearmstrong.github.io/omop-duck-db/articles/ml_bridge.html) |
 |   What was checked against the official OHDSI tools, and what was not | [`vignette("ohdsi_integration")`](https://jkylearmstrong.github.io/omop-duck-db/articles/ohdsi_integration.html) |
 | **Deep models** |  |
 |   Benchmark features, deep-learning datasets, DGX Spark, Oracle | [`vignette("deep_learning_and_benchmarks")`](https://jkylearmstrong.github.io/omop-duck-db/articles/deep_learning_and_benchmarks.html) |
 | **Several sites: pool, protect and record** |  |
-|   Run this study at a sister site from raw PCORnet extracts (table & backfill matrix, anonymous outputs, relabelling) | [`vignette("sister_site_guide")`](https://jkylearmstrong.github.io/omop-duck-db/articles/sister_site_guide.html) |
+|   Run this study at a sister site from raw PCORnet extracts (table & backfill matrix, anonymous outputs, relabelling); small-cell suppression, CONSORT counts and site summary packages | [`vignette("sister_site_guide")`](https://jkylearmstrong.github.io/omop-duck-db/articles/sister_site_guide.html) |
+| **Toolkits used across stages** | |
 |   Risk scores, wide tables, phenotypes, consortium federation, calibration, decision curves | [`vignette("clinical_tools_and_consortium")`](https://jkylearmstrong.github.io/omop-duck-db/articles/clinical_tools_and_consortium.html) |
-|   Small-cell suppression, CONSORT counts, site summary packages | [`vignette("disclosure_and_site_packages")`](https://jkylearmstrong.github.io/omop-duck-db/articles/disclosure_and_site_packages.html) |
+|   Circe evaluation, cohort reconciliation, bundles, feature ablation and the DQD catalog for a downstream study | [`vignette("study_design_tools")`](https://jkylearmstrong.github.io/omop-duck-db/articles/study_design_tools.html) |
 | **Reference** |  |
 |   Run the diabetes cohort on public BigQuery data (CMS SynPUF); the runnable BigQuery-to-DuckDB check is `inst/examples/bigquery_duckdb_roundtrip.qmd` | [`vignette("bigquery_synthetic_demo")`](https://jkylearmstrong.github.io/omop-duck-db/articles/bigquery_synthetic_demo.html) |
 |   Reproducing the delivered manuscript, decisions that move the numbers | [`vignette("reproducing_the_manuscript")`](https://jkylearmstrong.github.io/omop-duck-db/articles/reproducing_the_manuscript.html) |
@@ -244,7 +243,7 @@ official tool for anything you publish.
   from them by subtraction. Only the duplicate/overlap helpers and the
   site-summary export were audited; treat other helpers’ output as
   pre-suppression. Details:
-  [`vignette("disclosure_and_site_packages")`](https://jkylearmstrong.github.io/omop-duck-db/articles/disclosure_and_site_packages.html).
+  [`vignette("sister_site_guide")`](https://jkylearmstrong.github.io/omop-duck-db/articles/sister_site_guide.html), "Disclosure control".
 - **Vocabulary.** Athena downloads give CPT4 codes without their names
   (AMA licence). `load_vocabulary()` (R and Python) keeps the CPT4
   concepts, from `CONCEPT.csv` or a separate `CONCEPT_CPT4.csv`, and
