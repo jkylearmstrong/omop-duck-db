@@ -30,6 +30,7 @@ import math
 import re
 import shutil
 import tempfile
+import warnings
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -39,7 +40,7 @@ import pandas as pd
 from omop_etl.manuscript_report import _check_aggregate, _md_table, _suppress_small
 from omop_etl.run_record import FAMILIES, INPUT_SETS, model_family
 
-__all__ = ["LEDGER_COLUMNS", "BANNER", "ARCH_DISPLAY_NAMES", "format_model_name", "build_display_names", "collect_results", "load_ledger_csv",
+__all__ = ["LEDGER_COLUMNS", "BANNER", "DEFAULT_ALLOWED_NUMBERS", "ARCH_DISPLAY_NAMES", "format_model_name", "build_display_names", "collect_results", "load_ledger_csv",
            "merge_ledgers", "registry_summary", "comparison_facts", "check_findings", "scrub_site_labels", "render_model_comparison_report"]
 
 LEDGER_COLUMNS = ["run", "model_id", "family", "arch", "inputs", "feature_set_hash", "n_features", "seeds", "tuned", "platform", "n_heldout",
@@ -72,7 +73,17 @@ ARCH_DISPLAY_NAMES: dict[str, str] = {
     "seq_alone": "Seq (Intra-Stay Tokens)",
     "sard": "SARD (Prior-Visit History)",
     "fused": "Fused (Tabular + Tokens + History)",
-    "grud": "GRU-D",
+    "grud": "GRU-D (Irregular Lab/Vital Decay)",
+    "omop_learn_lr": "omop-learn Multi-Window Sparse L1",
+    "omop_learn_vtf": "omop-learn SARD VisitTransformer",
+    "plp_lasso": "OHDSI PLP Cyclops Sparse Concept LASSO",
+    "tidymodels_glmnet": "R tidymodels / glmnet Sparse Concept LASSO",
+    "plp_concepts_hybrid": "R glmnet Hybrid (365d Concepts + Clinical)",
+    "groupdro": "GroupDRO (Worst-Site Robust MLP)",
+    "dann": "DANN (Domain-Adversarial Network)",
+    "site_adapters": "Site-Adapter Network",
+    "deephit": "DeepHit (Competing-Risks Readmission vs. Mortality)",
+    "deepsurv": "DeepSurv (Neural Cox PH)",
     "chronosite_net": "ChronoSite-Net",
     "chronosite_net_ef463": "ChronoSite-Net",
     "chronosite_net_ef464": "ChronoSite-Net",
@@ -110,6 +121,17 @@ _SHORT_BLEND_PART: dict[str, str] = {
     "seq": "Seq",
     "sard": "SARD",
     "fused": "Fused",
+    "grud": "GRU-D",
+    "omop_learn_lr": "omop-learn Windowed L1",
+    "omop_learn_vtf": "omop-learn VisitTransformer",
+    "plp_lasso": "OHDSI PLP LASSO",
+    "tidymodels_glmnet": "R tidymodels glmnet",
+    "plp_concepts_hybrid": "Hybrid Concepts + Clinical",
+    "groupdro": "GroupDRO",
+    "dann": "DANN",
+    "site_adapters": "Site-Adapters",
+    "deephit": "DeepHit",
+    "deepsurv": "DeepSurv",
     "chronosite_net": "ChronoSite-Net",
     "chronosite_recal": "ChronoSite-Net",
     "chronosite_tokens": "ChronoSite-Net + Tokens",
@@ -159,9 +181,24 @@ MODEL_GUIDE_ROWS: tuple[dict[str, str], ...] = (
     {"Architecture": "Seq (Intra-Stay Token Network)",
      "Family": "Multi-modal sequence",
      "Plain-English Description": "Embeds daily inpatient clinical tokens, runs a day-level gated recurrent unit (GRU) over the stay trajectory, and fuses the trajectory state with tabular features."},
+    {"Architecture": "GRU-D (Irregular Lab/Vital Decay)",
+     "Family": "Multi-modal sequence",
+     "Plain-English Description": "Che et al. (2018) gated recurrent unit with learned exponential input decay toward empirical channel means and hidden-state decay across daily inpatient lab and vital trajectories."},
     {"Architecture": "SARD & Fused",
      "Family": "Longitudinal / multi-modal",
      "Plain-English Description": "SARD applies self-attention with reverse linear distillation over prior hospital visits; Fused jointly combines tabular features, intra-stay daily tokens, and prior-visit history."},
+    {"Architecture": "Upstream omop-learn (Windowed L1 & SARD VisitTransformer)",
+     "Family": "Parity-bridged OMOP concept models",
+     "Plain-English Description": "Kodialam et al. omop-learn estimators executed via omop-duck-db's DuckDBBackend: multi-window sparse L1 logistic regression (OMOPLogisticRegression) and BERT-backed VisitTransformer + AdaptiveLinear multi-pool VisitClassifier."},
+    {"Architecture": "OHDSI PLP & R tidymodels Sparse Concept LASSO",
+     "Family": "Parity-bridged OHDSI / R ecosystems",
+     "Plain-English Description": "High-dimensional L1/Elastic-Net logistic regression over thousands of 365-day standard OMOP condition, drug, and procedure concepts via as_plp_data() (OHDSI Cyclops PLP) and as_tidymodels_data() (R parsnip/glmnet)."},
+    {"Architecture": "Cross-site domain adaptation (GroupDRO / DANN / Site-Adapters)",
+     "Family": "Cross-site invariance",
+     "Plain-English Description": "Worst-site exponentiated-gradient optimization (GroupDRO), gradient-reversal site-invariant representations (DANN), and shared backbones with per-site affine calibration heads."},
+    {"Architecture": "DeepHit & DeepSurv",
+     "Family": "Competing-risks & neural survival",
+     "Plain-English Description": "Discrete-time competing-risks cumulative incidence network separating 30-day readmission from competing post-discharge mortality (DeepHit), and neural Cox proportional-hazards scoring (DeepSurv)."},
     {"Architecture": "ChronoSite-Net",
      "Family": "Domain-disentangled tabular + sequence",
      "Plain-English Description": "Separates patient-level informative missingness from site-level ETL missingness, projects onto 5 clinical concept axes with site-decorrelation and low-rank few-shot site adaptation, predicts multi-horizon competing-risk hazards, and applies validation Platt/temperature recalibration."},
@@ -651,15 +688,32 @@ def _fact_numbers(obj: Any) -> set[str]:
     return out
 
 
-def check_findings(findings: Sequence[str], facts: Mapping[str, Any]) -> list[str]:
+DEFAULT_ALLOWED_NUMBERS: tuple[str, ...] = ("30-day", "365-day", "95% CI", "top 5%", "top 10%", "top 20%")
+
+
+def _strip_allowed_phrases(text: str, allowed_numbers: Sequence[str]) -> str:
+    """Blank out exact whole-phrase matches from ``allowed_numbers`` before checking numeric tokens."""
+    out = str(text)
+    phrases = sorted({str(p).strip() for p in allowed_numbers if str(p).strip()}, key=len, reverse=True)
+    for ph in phrases:
+        pat = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(ph) + r"(?![A-Za-z0-9_%])", re.IGNORECASE)
+        out = pat.sub(" ", out)
+    return out
+
+
+def check_findings(findings: Sequence[str], facts: Mapping[str, Any], *, allowed_numbers: Sequence[str] | None = None) -> list[str]:
     """Numbers quoted in the person-written findings (T3) that are not in the facts file (like ``check_manuscript_text.py`` does for
-    the manuscript). Returns the unmatched numbers; an empty list means every number is backed."""
+    the manuscript). Whole phrases in ``allowed_numbers`` (defaults to :data:`DEFAULT_ALLOWED_NUMBERS`) are ignored; bare numbers
+    such as ``30`` or ``95%`` must still appear in ``facts``. Returns the unmatched numbers; an empty list means every number is backed."""
     known = _fact_numbers(facts)
+    known_nocomma = {k.replace(",", "") for k in known}
+    phrases = list(DEFAULT_ALLOWED_NUMBERS) + ([str(x) for x in allowed_numbers] if allowed_numbers else [])
     bad = []
     for text in findings:
-        for n in re.findall(r"(?<![\w.])-?\d[\d,]*\.?\d*%?", str(text)):
+        cleaned = _strip_allowed_phrases(str(text), phrases)
+        for n in re.findall(r"(?<![\w.])-?\d[\d,]*\.?\d*%?", cleaned):
             core = n.rstrip("%").rstrip(".")
-            if core in known or core.replace(",", "") in {k.replace(",", "") for k in known}:
+            if core in known or core.replace(",", "") in known_nocomma:
                 continue
             bad.append(n)
     return bad
@@ -1345,8 +1399,15 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
                                    label: str = "", site_names: Sequence[str] | str | Path | None = None, generated: str | None = None,
                                    max_rows: int = 500, strict_findings: bool = True) -> dict[str, Path]:
     """Writes the deep-model report under ``out_dir`` (see the module docstring). ``config`` (dict or JSON file): ``champion_id``,
-    ``primary_comparisons`` (1-3 ledger model ids, C2), ``registry_ids`` ({ledger model id: registry id}), ``pairs`` (D4: ``[{name, kind,
-    a, b}]``), ``findings`` (T3 text; every number must be in the facts file, else :class:`ValueError` with ``strict_findings``),
+    ``primary_comparisons`` (1-3 ledger model ids, C2), ``headline_models`` (extra ledger model ids to include in D1),
+    ``display_names`` ({ledger model id: readable label}), ``registry_ids`` ({ledger model id: registry id}), ``pairs`` (D4:
+    ``[{name, kind, a, b}]``), ``findings`` (T3 text; every number must be in the facts file, else :class:`ValueError` with
+    ``strict_findings``), ``allowed_numbers`` (extra whole-phrase terms ignored by :func:`check_findings`, extending
+    :data:`DEFAULT_ALLOWED_NUMBERS`), ``banner`` (extra scope-note text appended after :data:`BANNER`, never replacing it), ``executive_narrative``
+    (custom narrative paragraphs), ``narrative_chapter`` (``{title, sections: [{heading, paragraphs}]}`` placed before A0),
+    ``formalizations`` (``{title, intro, items: [{name, formula, parameters, interpretation}]}`` placed before A0),
+    ``section_leads`` (``{table_key: lead_text}`` shown under each main table heading D1-D13, D1a, A1, A2; warns on unknown keys),
+    ``recommendation`` (``{title, paragraphs}`` placed right after Summary), ``operational_notes`` (A2: ``[{scope, note}]``),
     ``known_issues`` (A2: ``[{model, what, fixed}]``), ``loso`` (D7), ``next_steps`` (T5), ``title``, ``attribution`` ({ledger model id:
     an attribution JSON, for example one written by ``scripts/backfill_attribution.py`` for a registered model}). ``site_names``: real names (list
     or a names file) the output is scanned for. Returns ``{kind: path}``."""
@@ -1381,15 +1442,66 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
             newest = inv[ch["registry_id"].iloc[-1]]
     registered = [inv[r] for r in (reg["registry_id"] if reg is not None else []) if r in inv]
     best_by_family = [g.sort_values("auroc", ascending=False)["model_id"].iloc[0] for _, g in _family_order(led).groupby("family", sort=False)]
-    focus = list(dict.fromkeys(primaries + registered + best_by_family))
+    headline_cfg = list(cfg.get("headline_models") or [])
+    known_ids = set(led["model_id"])
+    missing_headline = [m for m in headline_cfg if m not in known_ids]
+    if missing_headline:
+        warnings.warn(
+            f"headline_models entry(ies) not found in the ledger and omitted from D1: {missing_headline}",
+            UserWarning,
+            stacklevel=2,
+        )
+    champ_aucs = sorted({round(float(x), 3) for x in led["champion_auroc"].dropna()})
+    if len(champ_aucs) > 1:
+        warnings.warn(
+            f"Runs in this report use different champion_auroc values ({champ_aucs}); "
+            "verify that every model is judged against the same comparator.",
+            UserWarning,
+            stacklevel=2,
+        )
+    headline_extra = [m for m in headline_cfg if m in known_ids]
+    focus = list(dict.fromkeys(primaries + registered + best_by_family + headline_extra))
     focus_rec = [m for m in focus if m in recs]
     ranked = led.sort_values("auroc", ascending=False)["model_id"].tolist()
     gate_show = list(dict.fromkeys(registered + primaries + [m for m in ranked if m not in registered][:3]))
 
     facts = comparison_facts(led, config=cfg, registry=reg, package_version=__version__, generated=generated)
-    bad = check_findings(cfg.get("findings", []), facts)
+    nav_chap = cfg.get("narrative_chapter") or None
+    form_block = cfg.get("formalizations") or None
+    sec_leads: Mapping[str, str] = dict(cfg.get("section_leads") or {})
+    rec_block = cfg.get("recommendation") or None
+    allowed_cfg = cfg.get("allowed_numbers")
+    extra_allowed = [str(allowed_cfg)] if isinstance(allowed_cfg, str) else [str(x) for x in (allowed_cfg or [])]
+
+    section_texts: list[tuple[str, str]] = [("findings", str(x)) for x in cfg.get("findings", [])]
+    if str(cfg.get("banner") or "").strip():
+        section_texts.append(("banner", str(cfg["banner"])))
+    custom_exec = cfg.get("executive_narrative")
+    if custom_exec:
+        exec_list = [str(custom_exec)] if isinstance(custom_exec, str) else [str(x) for x in custom_exec if str(x).strip()]
+        section_texts.extend(("executive_narrative", p) for p in exec_list)
+    if nav_chap:
+        for sec in nav_chap.get("sections", []):
+            section_texts.extend(("narrative_chapter", str(p)) for p in sec.get("paragraphs", []))
+    if form_block:
+        if form_block.get("intro"):
+            section_texts.append(("formalizations.intro", str(form_block["intro"])))
+        for item in form_block.get("items", []):
+            if item.get("interpretation"):
+                section_texts.append(("formalizations.interpretation", str(item["interpretation"])))
+    if sec_leads:
+        for lead_k, lead_v in sec_leads.items():
+            if lead_v:
+                section_texts.append((f"section_leads.{lead_k}", str(lead_v)))
+    if rec_block:
+        section_texts.extend(("recommendation", str(p)) for p in rec_block.get("paragraphs", []))
+
+    bad: list[str] = []
+    for sec_name, sec_text in section_texts:
+        for num in check_findings([sec_text], facts, allowed_numbers=extra_allowed):
+            bad.append(f"{sec_name}: {num}")
     if bad and strict_findings:
-        raise ValueError(f"numbers in the findings that the facts file does not hold: {bad}")
+        raise ValueError(f"numbers in the report text that the facts file does not hold: {bad}")
 
     extra_attr_ids = list((cfg.get("attribution") or {}).keys()) + list((ledger.attrs.get("tune") or {}).keys())
     name_map = build_display_names(led, overrides=cfg.get("display_names"), extra_ids=extra_attr_ids)
@@ -1397,7 +1509,7 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
 
     tables: dict[str, tuple[str, pd.DataFrame]] = {}
     lb_all = _leaderboard(led, primaries=primaries, newest=newest, name_map=name_map, include_run_id=True)
-    focus_ids = set(best_by_family) | set(primaries) | set(registered)
+    focus_ids = set(best_by_family) | set(primaries) | set(registered) | set(headline_extra)
     short = lb_all.loc[lb_all["Run ID"].isin(focus_ids)].drop(columns=["Run ID"]).reset_index(drop=True)
     tables["D1_leaderboard"] = ("D1. Held-out leaderboard: best per family, registered and primary models (full ledger with Run IDs in appendix D1a)", short)
     tables["D2_gate_criteria"] = ("D2. Promotion gate criteria", _criteria_table(recs))
@@ -1481,6 +1593,11 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
             caveats.append(f"Models were fitted on different devices ({', '.join(plats)}); GPU and CPU results differ in the last digits.")
         if facts["inferred_columns"]:
             caveats.append(f"Some ledger columns were inferred, not recorded (older run records): {', '.join(facts['inferred_columns'])}.")
+        if len(champ_aucs) > 1:
+            caveats.append(
+                f"Runs in this report use different champion_auroc values ({champ_aucs}): "
+                "verify that every model is judged against the same comparator."
+            )
         if not isinstance(facts["n_heldout"], int):
             caveats.append("The records do not share one hold-out size: some were judged on different stays.")
         status = []
@@ -1491,13 +1608,46 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
 
         guide_keys = ("A0a_feature_guide", "A0b_model_guide")
         main_table_keys = [k for k in clean if k not in guide_keys and not (k == "A2_operational_notes" and len(clean[k]) == 0)]
+        unknown_leads = sorted(set(sec_leads) - set(main_table_keys))
+        if unknown_leads:
+            warnings.warn(
+                f"Unknown section_leads key(s) ignored (only main table keys are rendered): {unknown_leads}",
+                UserWarning,
+                stacklevel=2,
+            )
 
-        md = [f"# {title}", "", f"> *{BANNER}*", "",
+        banner_extra = str(cfg.get("banner") or "").strip()
+        banner_text = f"{BANNER} {banner_extra}".strip() if banner_extra else BANNER
+
+        md = [f"# {title}", "", f"> *{banner_text}*", "",
               f"Generated {facts['generated']} with omop-duck-db {facts['package_version']}; comparator {facts['champion_id']}"
-              + (f"; run label {label}" if label else "") + ".", "", "## Summary", "", " ".join(sent), "",
-              "## Executive Narrative", ""]
+              + (f"; run label {label}" if label else "") + ".", "", "## Summary", "", " ".join(sent), ""]
+        if rec_block:
+            md += [f"## {rec_block.get('title', 'Recommendation')}", ""]
+            for p in rec_block.get("paragraphs", []):
+                md += [str(p), ""]
+        md += ["## Executive Narrative", ""]
         for para in exec_paras:
             md += [para, ""]
+        if nav_chap:
+            md += [f"## {nav_chap.get('title', 'How we got here')}", ""]
+            for sec in nav_chap.get("sections", []):
+                if sec.get("heading"):
+                    md += [f"### {sec['heading']}", ""]
+                for p in sec.get("paragraphs", []):
+                    md += [str(p), ""]
+        if form_block:
+            md += [f"## {form_block.get('title', 'Parameterizations and Mathematical Formalizations')}", ""]
+            if form_block.get("intro"):
+                md += [str(form_block["intro"]), ""]
+            for item in form_block.get("items", []):
+                md += [f"### {item.get('name', '')}", ""]
+                if item.get("formula"):
+                    md += ["```text", str(item["formula"]), "```", ""]
+                if item.get("parameters"):
+                    md += [f"**Parameterization:** {item['parameters']}", ""]
+                if item.get("interpretation"):
+                    md += [f"**Clinical / statistical role:** {item['interpretation']}", ""]
         md += ["## Model & Feature Guide (A0)", "",
                f"### {tables['A0a_feature_guide'][0]}", "", _md_table(clean["A0a_feature_guide"]), "",
                f"### {tables['A0b_model_guide'][0]}", "", _md_table(clean["A0b_model_guide"]), "",
@@ -1505,37 +1655,74 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
         md += ([f"- {x}" for x in cfg.get("findings", [])] or ["- _(to be written by the study team; every number must be in the facts file)_"])
         md += ["", "## Caveats", "", *[f"- {x}" for x in caveats], "", "## Status", "", *([f"- {x}" for x in status] or ["- no registry given"]), ""]
         for key in main_table_keys:
-            md += [f"## {tables[key][0]}", "", _md_table(clean[key]), ""]
+            md += [f"## {tables[key][0]}", ""]
+            if key in sec_leads and sec_leads[key]:
+                md += [str(sec_leads[key]), ""]
+            md += [_md_table(clean[key]), ""]
         for cap, p in figs:
             md += [f"## {cap}", "", f"![{cap}](figures/{p.name})", ""]
         (stage / f"DeepReport{sfx}.md").write_text("\n".join(md), encoding="utf-8")
 
-        style = ("body{font-family:Arial,Helvetica,sans-serif;max-width:1240px;margin:2em auto;color:#191919;font-size:14px;line-height:1.5}"
+        style = ("body{font-family:Arial,Helvetica,sans-serif;max-width:1240px;margin:2em auto;color:#191919;font-size:14px;line-height:1.55}"
                  "table.t{border-collapse:collapse;font-size:12px;margin-bottom:1.2em;width:100%}table.t td,table.t th{border-bottom:1px solid #e6e6e6;"
                  "padding:4px 8px;text-align:left;vertical-align:top}table.t th{background:#f8f9fa;font-weight:600}"
-                 ".scope-note{background:#f6f8fa;border-left:3px solid #8c959f;color:#57606a;padding:.5em .9em;font-size:12.5px;margin:.75em 0 1.25em 0}"
+                 ".scope-note{background:#f6f8fa;border-left:3px solid #8c959f;color:#57606a;padding:.6em .95em;font-size:12.5px;margin:.75em 0 1.25em 0}"
                  ".narrative{background:#fafbfc;border:1px solid #e6e8eb;border-radius:4px;padding:.9em 1.2em;margin:1em 0}"
+                 ".formal-card{background:#f9fafb;border-left:3px solid #257de0;padding:.65em 1em;margin:.8em 0;border-radius:0 4px 4px 0}"
+                 ".formula{background:#f1f3f5;border:1px solid #e2e6ea;border-radius:3px;padding:.5em .8em;font-family:'Cascadia Mono','Consolas','Courier New',monospace;font-size:12.5px;white-space:pre-wrap;margin:.4em 0}"
+                 ".lead{color:#343a40;font-style:italic;margin:.1em 0 .6em 0}"
+                 ".rec-box{background:#f0f6ff;border:1px solid #b8d4f8;border-left:4px solid #257de0;border-radius:4px;padding:1em 1.25em;margin:1em 0}"
                  "figcaption{color:#666;font-size:12px}")
         esc = html.escape
-        body = [f"<h1>{esc(title)}</h1>", f"<div class='scope-note'>{esc(BANNER)}</div>",
+        body = [f"<h1>{esc(title)}</h1>", f"<div class='scope-note'>{esc(banner_text)}</div>",
                 f"<p>Generated {esc(str(facts['generated']))} with omop-duck-db {esc(str(facts['package_version']))}; comparator {esc(str(facts['champion_id']))}.</p>",
-                "<h2>Summary</h2>", f"<p>{esc(' '.join(sent))}</p>",
-                "<h2>Executive Narrative</h2><div class='narrative'>",
-                *[f"<p>{esc(para)}</p>" for para in exec_paras],
-                "</div><h2>Model &amp; Feature Guide (A0)</h2>",
-                f"<h3>{esc(tables['A0a_feature_guide'][0])}</h3>",
-                clean["A0a_feature_guide"].to_html(index=False, border=0, classes="t", escape=True),
-                f"<h3>{esc(tables['A0b_model_guide'][0])}</h3>",
-                clean["A0b_model_guide"].to_html(index=False, border=0, classes="t", escape=True),
-                "<h2>How every model was judged</h2><ul>",
-                *[f"<li>{esc(x)}</li>" for x in t2], "</ul><h2>Findings</h2><ul>",
-                *([f"<li>{esc(x)}</li>" for x in cfg.get("findings", [])] or ["<li><em>to be written by the study team</em></li>"]),
-                "</ul><h2>Caveats</h2><ul>", *[f"<li>{esc(x)}</li>" for x in caveats], "</ul><h2>Status</h2><ul>",
-                *[f"<li>{esc(x)}</li>" for x in status], "</ul>"]
+                "<h2>Summary</h2>", f"<p>{esc(' '.join(sent))}</p>"]
+        if rec_block:
+            body.append(f"<div class='rec-box'><h2>{esc(str(rec_block.get('title', 'Recommendation')))}</h2>")
+            for p in rec_block.get("paragraphs", []):
+                body.append(f"<p>{esc(str(p))}</p>")
+            body.append("</div>")
+        body += ["<h2>Executive Narrative</h2><div class='narrative'>",
+                 *[f"<p>{esc(para)}</p>" for para in exec_paras],
+                 "</div>"]
+        if nav_chap:
+            body.append(f"<h2>{esc(str(nav_chap.get('title', 'How we got here')))}</h2>")
+            for sec in nav_chap.get("sections", []):
+                if sec.get("heading"):
+                    body.append(f"<h3>{esc(str(sec['heading']))}</h3>")
+                for p in sec.get("paragraphs", []):
+                    body.append(f"<p>{esc(str(p))}</p>")
+        if form_block:
+            body.append(f"<h2>{esc(str(form_block.get('title', 'Parameterizations and Mathematical Formalizations')))}</h2>")
+            if form_block.get("intro"):
+                body.append(f"<p>{esc(str(form_block['intro']))}</p>")
+            for item in form_block.get("items", []):
+                body.append("<div class='formal-card'>")
+                body.append(f"<h3>{esc(str(item.get('name', '')))}</h3>")
+                if item.get("formula"):
+                    body.append(f"<div class='formula'>{esc(str(item['formula']))}</div>")
+                if item.get("parameters"):
+                    body.append(f"<p><strong>Parameterization:</strong> {esc(str(item['parameters']))}</p>")
+                if item.get("interpretation"):
+                    body.append(f"<p><strong>Clinical / statistical role:</strong> {esc(str(item['interpretation']))}</p>")
+                body.append("</div>")
+        body += ["<h2>Model &amp; Feature Guide (A0)</h2>",
+                 f"<h3>{esc(tables['A0a_feature_guide'][0])}</h3>",
+                 clean["A0a_feature_guide"].to_html(index=False, border=0, classes="t", escape=True),
+                 f"<h3>{esc(tables['A0b_model_guide'][0])}</h3>",
+                 clean["A0b_model_guide"].to_html(index=False, border=0, classes="t", escape=True),
+                 "<h2>How every model was judged</h2><ul>",
+                 *[f"<li>{esc(x)}</li>" for x in t2], "</ul><h2>Findings</h2><ul>",
+                 *([f"<li>{esc(x)}</li>" for x in cfg.get("findings", [])] or ["<li><em>to be written by the study team</em></li>"]),
+                 "</ul><h2>Caveats</h2><ul>", *[f"<li>{esc(x)}</li>" for x in caveats], "</ul><h2>Status</h2><ul>",
+                 *[f"<li>{esc(x)}</li>" for x in status], "</ul>"]
         for key in main_table_keys:
             t = clean[key]
-            body += [f"<h2>{esc(tables[key][0])}</h2>", t.astype(object).where(t.notna(), "").to_html(index=False, border=0, classes="t", escape=True)
-                     if len(t) else "<p><em>(empty)</em></p>"]
+            body.append(f"<h2>{esc(tables[key][0])}</h2>")
+            if key in sec_leads and sec_leads[key]:
+                body.append(f"<p class='lead'>{esc(str(sec_leads[key]))}</p>")
+            body.append(t.astype(object).where(t.notna(), "").to_html(index=False, border=0, classes="t", escape=True)
+                        if len(t) else "<p><em>(empty)</em></p>")
         for cap, p in figs:
             src = "data:image/png;base64," + base64.b64encode(p.read_bytes()).decode()
             body.append(f'<figure><img style="max-width:100%" src="{src}" alt="{esc(cap)}"><figcaption>{esc(cap)}</figcaption></figure>')

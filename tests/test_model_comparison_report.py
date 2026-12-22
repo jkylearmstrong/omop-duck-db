@@ -311,6 +311,50 @@ def test_human_readable_model_name_mapping():
     assert "Champion v3 Blend" in M.format_model_name("D07_v3/v3_bundle", {"n_features": 463, "seeds": "42,43,44,45,46"})
     assert "135f" in M.format_model_name("E01/e01_enc_135", {"inputs": "manuscript features; encounter fields"})
     assert "no-DRG" in M.format_model_name("ablation_nodrg/tabm", {"n_features": 438, "seeds": "42 43 44 45 46"})
+    assert "omop-learn" in M.format_model_name("c520_parity/omop_learn_vtf", {"seeds": "42,43,44"})
+    assert "OHDSI PLP" in M.format_model_name("c520_parity/plp_lasso", {"seeds": "42"})
+    assert "GRU-D" in M.format_model_name("c520_parity/grud", {"seeds": "42,43,44,45,46"})
+
+
+def test_headline_models_surfaces_additional_architectures_in_d1(records, tmp_path):
+    led = M.collect_results([f"R1={records / 'R1'}", f"R2={records / 'R2'}"])
+    # Without headline_models, non-best-in-family entries live only in D1a; with headline_models, every listed entry appears in D1
+    all_ids = list(led["model_id"])
+    out = M.render_model_comparison_report(
+        led,
+        tmp_path / "rep_hl",
+        label="HL",
+        figures=False,
+        config={"primary_comparisons": ["R1/mlp"], "headline_models": all_ids},
+    )
+    nmap = json.loads(out["facts"].read_text())["display_names"]
+    d1 = pd.read_csv(out["tables"] / "D1_leaderboard_HL.csv")
+    assert set(d1["Model"]) == {nmap[m] for m in all_ids}
+
+
+def test_warns_on_missing_headline_model_and_mismatched_champion_auroc(records, tmp_path):
+    led = M.collect_results([f"R1={records / 'R1'}", f"R2={records / 'R2'}"])
+    # 1. Missing headline_models entry emits a UserWarning
+    with pytest.warns(UserWarning, match=r"headline_models.*not found.*NO_SUCH/model"):
+        M.render_model_comparison_report(
+            led,
+            tmp_path / "rep_miss",
+            label="M1",
+            figures=False,
+            config={"primary_comparisons": ["R1/mlp"], "headline_models": ["NO_SUCH/model"]},
+        )
+    # 2. Differing champion_auroc values across runs emit a UserWarning listing the values
+    led_mix = led.copy()
+    led_mix.attrs = led.attrs
+    led_mix.loc[led_mix["run"] == "R2", "champion_auroc"] = led_mix.loc[led_mix["run"] == "R2", "champion_auroc"].fillna(0.713) - 0.030
+    with pytest.warns(UserWarning, match=r"different champion_auroc values"):
+        M.render_model_comparison_report(
+            led_mix,
+            tmp_path / "rep_mix",
+            label="M2",
+            figures=False,
+            config={"primary_comparisons": ["R1/mlp"]},
+        )
 
 
 def test_small_counts_are_suppressed(records, tmp_path):
@@ -470,3 +514,92 @@ def test_facts_name_disagreeing_cutoffs_instead_of_the_first(records):
     f = M.comparison_facts(led)
     assert f["cutoff"] == ["2021-08-01", "2022-01-01"] and f["n_train"] == [1000, 1200]
     assert "different cutoffs" in M._cutoff_text(f["cutoff"])
+
+
+def test_narrative_banner_recommendation_formalizations_and_leads(records, tmp_path):
+    led = M.collect_results([f"R1={records / 'R1'}", f"R2={records / 'R2'}"])
+    extra_banner = "Parent study context note."
+    cfg = {
+        "champion_id": "champion v1",
+        "banner": extra_banner,
+        "recommendation": {"title": "Recommendation", "paragraphs": ["Keep the baseline comparator."]},
+        "narrative_chapter": {
+            "title": "How we got here",
+            "sections": [{"heading": "Step one", "paragraphs": ["We started from baseline features."]}],
+        },
+        "formalizations": {
+            "title": "Formalizations",
+            "intro": "Exact mathematical definitions.",
+            "items": [{"name": "Gate", "formula": "delta > 0", "parameters": "paired bootstrap", "interpretation": "blocks regressions"}],
+        },
+        "section_leads": {
+            "D1_leaderboard": "What led the benchmark? See the leaderboard below.",
+            "A0a_feature_guide": "This key is not a main table key and should warn.",
+        },
+    }
+    with pytest.warns(UserWarning, match="Unknown section_leads key"):
+        out = M.render_model_comparison_report(led, tmp_path / "rep", config=cfg, figures=False, label="HOOKS")
+    md = out["md"].read_text(encoding="utf-8")
+    html = out["html"].read_text(encoding="utf-8")
+    # BANNER always printed and custom banner appended (not replacing it)
+    assert M.BANNER in md and extra_banner in md
+    assert M.BANNER in html and extra_banner in html
+    # Recommendation appears right after Summary and before Executive Narrative
+    assert md.index("## Summary") < md.index("## Recommendation") < md.index("## Executive Narrative")
+    assert html.index("<h2>Summary</h2>") < html.index("<h2>Recommendation</h2>") < html.index("<h2>Executive Narrative</h2>")
+    # Narrative chapter, formalizations, and valid section lead rendered
+    assert "## How we got here" in md and "## Formalizations" in md and "What led the benchmark?" in md
+    assert "<h2>How we got here</h2>" in html and "<h2>Formalizations</h2>" in html
+
+
+def test_findings_number_check_covers_narrative_leads_and_recommendation(records, tmp_path):
+    led = M.collect_results([f"R1={records / 'R1'}"])
+    # Standard whole phrases pass in every checked field, including custom allowed_numbers
+    ok_cfg = {
+        "findings": ["30-day readmission with 95% CI at top 10% capacity."],
+        "banner": "30-day readmission and 365-day lookback with top 5% and top 20% tiers.",
+        "executive_narrative": ["Tracks 30-day readmission across 95% CI bounds (v99.1)."],
+        "narrative_chapter": {"title": "Story", "sections": [{"heading": "A", "paragraphs": ["30-day readmission at top 10%."]}]},
+        "formalizations": {
+            "title": "Math",
+            "intro": "30-day readmission formulation.",
+            "items": [{"name": "Gate", "formula": "x", "parameters": "p", "interpretation": "Evaluates 30-day readmission (95% CI)."}],
+        },
+        "section_leads": {"D1_leaderboard": "30-day readmission overview over 365-day history."},
+        "recommendation": {"title": "Rec", "paragraphs": ["Evaluate 30-day readmission at top 10%."]},
+        "allowed_numbers": ["v99.1"],
+    }
+    M.render_model_comparison_report(led, tmp_path / "ok", config=ok_cfg, figures=False, strict_findings=True)
+
+    # Bare "30" or bare "95%" are NOT exempted by "30-day" / "95% CI"
+    with pytest.raises(ValueError, match="findings: 30"):
+        M.render_model_comparison_report(led, tmp_path / "bare30", config={"findings": ["Flagged 30 stays."]}, figures=False, strict_findings=True)
+    with pytest.raises(ValueError, match="findings: 95%"):
+        M.render_model_comparison_report(led, tmp_path / "bare95", config={"findings": ["Reached 95% coverage."]}, figures=False, strict_findings=True)
+
+    # An unbacked "AUROC 0.98765" fails in every checked field and names the section
+    field_cases = [
+        ("findings", {"findings": ["AUROC 0.98765."]}),
+        ("banner", {"banner": "AUROC 0.98765."}),
+        ("executive_narrative", {"executive_narrative": ["AUROC 0.98765."]}),
+        ("narrative_chapter", {"narrative_chapter": {"title": "Story", "sections": [{"heading": "A", "paragraphs": ["AUROC 0.98765."]}]}}),
+        ("formalizations.intro", {"formalizations": {"title": "Math", "intro": "AUROC 0.98765.", "items": []}}),
+        ("formalizations.interpretation", {"formalizations": {"title": "Math", "items": [{"name": "G", "interpretation": "AUROC 0.98765."}]}}),
+        ("section_leads.D1_leaderboard", {"section_leads": {"D1_leaderboard": "AUROC 0.98765."}}),
+        ("recommendation", {"recommendation": {"title": "Rec", "paragraphs": ["AUROC 0.98765."]}}),
+    ]
+    for expected_section, bad_cfg in field_cases:
+        with pytest.raises(ValueError) as exc_info:
+            M.render_model_comparison_report(led, tmp_path / "bad", config=bad_cfg, figures=False, strict_findings=True)
+        assert f"{expected_section}: 0.98765" in str(exc_info.value)
+
+
+def test_differing_champion_auroc_appears_in_caveats(records, tmp_path):
+    led = M.collect_results([f"R1={records / 'R1'}", f"R2={records / 'R2'}"])
+    led.loc[led.index[0], "champion_auroc"] = 0.683
+    led.loc[led.index[1], "champion_auroc"] = 0.713
+    with pytest.warns(UserWarning, match="different champion_auroc values"):
+        out = M.render_model_comparison_report(led, tmp_path / "cav", figures=False, label="CAV")
+    md = out["md"].read_text(encoding="utf-8")
+    caveats_block = md.split("## Caveats", 1)[1].split("## Status", 1)[0]
+    assert "different champion_auroc values" in caveats_block and "0.683" in caveats_block and "0.713" in caveats_block

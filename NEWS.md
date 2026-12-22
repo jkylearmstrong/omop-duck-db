@@ -25,6 +25,16 @@
   `README.Rmd` and `README.md`), fixed the Python `build_schema(con)` connection snippet and `0.51.0+` CPT4 vocabulary guidance in
   `vignettes/sister_site_guide.Rmd`, and added `AGENTS.md` (listed in `.Rbuildignore`). The privacy text says which
   features use the network, and the deep-model figures are in `validation/results/POST_C510_DEEP_MODEL_FINDINGS.md`.
+- **Deep-model report parity-bridged models, narrative hooks, and ledger consistency warnings (`omop_etl.model_comparison_report`).** Added display names
+  and `A0b` Model Guide rows for `omop-learn`, OHDSI PLP Cyclops LASSO, R `tidymodels`/`glmnet`, `GRU-D`, cross-site domain adaptation
+  (`GroupDRO`, `DANN`, `Site-Adapters`), and `DeepHit`/`DeepSurv`, added `config["headline_models"]` to surface chosen models in `D1`,
+  and added warnings when a `headline_models` entry is absent from the ledger or when runs in one report have differing `champion_auroc`
+  values (also noted in `Caveats`). Added optional `config` hooks `banner` (appended to `BANNER`), `narrative_chapter`, `formalizations`,
+  `section_leads` (warning on unknown keys such as `A0a_feature_guide`/`A0b_model_guide`), and `recommendation` (placed directly after
+  `Summary`), with `check_findings()` validating numbers across `findings`, `banner`, custom `executive_narrative`,
+  `narrative_chapter`, `formalizations` (`intro` and `interpretation`), `section_leads`, and `recommendation`, reporting each
+  rejected number with its section name, and allowing standard whole-phrase terms (`30-day`, `365-day`, `95% CI`, `top 5%`,
+  `top 10%`, `top 20%`) plus optional `config["allowed_numbers"]`.
 
 - **Easier to find your way in (docs only: no function, default or result changes).** The website's function index is grouped by task
   under the study's stages (ETL, Table 1, models, deep models, several sites), as are the guides, instead of by the release that added
