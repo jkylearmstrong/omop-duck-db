@@ -44,7 +44,8 @@ test_that("the cohort drops metformin-only prediabetes / PCOS patients and recor
 
 test_that("the diabetes medication rule can use ATC A10 or a CUI list", {
   con <- excl_stays()
-  expect_equal(sort(ederri(con)$subject_id), c(9, 10, 11))
+  # a concept below "Diabetes mellitus" (4), metformin and insulin by name (9, 11), E11 source code (10)
+  expect_equal(sort(ederri(con)$subject_id), c(4, 9, 10, 11))
   atc <- ederri(con, diabetes_drug_rule = "atc_a10")$subject_id
   expect_true(all(c(1, 3, 5, 7, 8, 11) %in% atc) && !6 %in% atc)
   DBI::dbExecute(con, "INSERT INTO concept (concept_id, concept_name, domain_id, vocabulary_id, concept_class_id, concept_code, valid_start_date, valid_end_date) VALUES (1000004, 'x', 'Drug', 'RxNorm', 'Ingredient', '1000004', DATE '1970-01-01', DATE '2099-12-31')")

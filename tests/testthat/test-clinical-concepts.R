@@ -14,6 +14,14 @@
   }))
   all <- rbind(data.frame(id = dqd$conceptId, name = dqd$conceptName), sets, data.frame(id = lim$concept_id, name = lim$name),
                data.frame(id = com$code, name = sub(" \\(any.*", "", com$note)))
+  # looked up in a full Athena vocabulary, 2026-12-22 (tests/fixtures/confirmed_concept_names.csv), and the Circe definition's name
+  seen <- c("443729" = "Peripheral circulatory disorder due to type 2 diabetes mellitus", "201254" = "Type 1 diabetes mellitus",
+            "443730" = "Disorder of nervous system due to diabetes mellitus", "443731" = "Renal disorder due to type 2 diabetes mellitus",
+            "443732" = "Disorder due to type 2 diabetes mellitus", "443733" = "Disorder of eye due to type 2 diabetes mellitus",
+            "443734" = "Ketoacidosis due to type 2 diabetes mellitus", "443735" = "Coma due to diabetes mellitus",
+            "4016045" = "Diabetic - good control", "4024659" = "Gestational diabetes mellitus",
+            "4058243" = "Diabetes mellitus during pregnancy, childbirth and the puerperium", "444094" = "Finding related to pregnancy")
+  all <- rbind(all, data.frame(id = names(seen), name = unname(seen)))
   all <- all[!duplicated(all$id), ]
   stats::setNames(all$name, all$id)
 }
@@ -37,7 +45,8 @@ test_that("every built-in lab, vital and condition id has the right official nam
   for (n in names(KNOWN_UNIT_CONVERSIONS)) {
     .cc_expect(KNOWN_UNIT_CONVERSIONS[[n]]$concept_ids, if (n == "total_bilirubin") "bilirubin_total" else n, nm)
   }
-  for (tab in list(omopduckdb:::.CONDITION_ANCESTORS, omopduckdb:::.WITHOUT_ANCESTOR)) for (ids in tab) {
+  for (tab in list(omopduckdb:::.CONDITION_ANCESTORS, omopduckdb:::.WITHOUT_ANCESTOR,
+                   omopduckdb:::.CONDITION_EXCLUDED)) for (ids in tab) {
     expect_identical(unname(nm[as.character(ids)]), names(ids))
   }
 })
@@ -92,6 +101,22 @@ test_that("SOFA and CHA2DS2-VASc read the right labs and conditions", {
   expect_identical(.cc_score("chads_vasc", conditions = 316866L), 1L)
   tree <- data.frame(ancestor_concept_id = c(201820L, 316139L, 255573L), descendant_concept_id = c(999001L, 999002L, 999003L))
   expect_identical(.cc_score("chads_vasc", conditions = c(999001L, 999002L, 999003L), ancestors = tree), 2L)
+})
+
+test_that("the study's diabetes diagnosis is diabetes, complications included", {
+  skip_if_not_installed("duckdb")
+  tree <- data.frame(ancestor_concept_id = c(201820L, 442793L, 442793L, 201820L, 4024659L, 201820L, 4058243L, 201820L, 444094L),
+                     descendant_concept_id = c(999001L, 443731L, 999002L, 4024659L, 999003L, 999004L, 999004L, 999005L, 999005L))
+  ids <- c(201820L, 201826L, 443731L, 4016045L, 999001L, 999002L, 999003L, 999004L, 999005L, 4024659L, 4058243L, 435222L, 316866L)
+  con <- .cc_cdm(ancestors = tree)
+  on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
+  DBI::dbWriteTable(con, "ids", data.frame(cid = ids))
+  counted <- function(ref) {
+    sql <- paste("SELECT cid FROM ids WHERE", omopduckdb:::.condition_predicate_ref(ref, "diabetes", "cid"))
+    sort(DBI::dbGetQuery(con, sql)$cid)
+  }
+  expect_equal(counted("concept_ancestor"), sort(ids[1:6]))
+  expect_equal(counted(NULL), sort(ids[1:4]))
 })
 
 test_that("velocity labs are not swapped and acute trajectories use one analyte", {
