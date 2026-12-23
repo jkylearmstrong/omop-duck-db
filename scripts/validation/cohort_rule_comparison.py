@@ -19,11 +19,12 @@ import json
 import sys
 import time
 import warnings
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _site_views import min_cell, open_site  # noqa: E402
+from _site_views import min_cell, open_site
 
 COLUMNS = ("stays", "patients", "stays_in", "patients_in", "stays_out", "patients_out")
 #: Set by this script, so neither a run record nor a version may set them.
