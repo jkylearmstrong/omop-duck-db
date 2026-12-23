@@ -68,6 +68,9 @@ def main(argv=None) -> int:
     p.add_argument("--concept-sets", choices=list(STUDY_DECISIONS["concept_sets"]["options"]),
                    help="lab and vital definitions: bundled (this release), legacy_2026_11_11 (the pre-0.29.0 LOINC lists; the delivered_2026_11_11 preset pins them) or an exact bundled version")
     p.add_argument("--age-method", choices=["completed_years", "year_difference"], help="age calculation method in cohort definition")
+    p.add_argument("--diabetes-rxnorm-cuis", metavar="FILE",
+                   help="find the diabetes drugs of the phenotype by code instead of by name: a file of RxNorm CUIs (each with everything below "
+                        "it), read from prescriptions only, as the SAS extraction did. The cohort changes, so the features are extracted again")
     p.add_argument("--save-benchmark", action="store_true",
                    help="also write the frozen model benchmark (row-level out-of-fold predictions, fold ids, manifest) to <private-dir>/benchmark")
     p.add_argument("--export-champion", action="store_true",
@@ -123,11 +126,16 @@ def main(argv=None) -> int:
         from omop_etl.run_privacy import read_names_file
 
         names += read_names_file(a.names_file)
+    cohort = {} if a.merge_episodes_days is None else {"merge_episodes_days": a.merge_episodes_days}
+    if a.diabetes_rxnorm_cuis:
+        from omop_etl.cohort import _read_cuis
+
+        # the codes, not the path: the run record keeps the list and no folder name
+        cohort.update(diabetes_drug_rule="rxnorm_cuis", diabetes_rxnorm_cuis=_read_cuis(a.diabetes_rxnorm_cuis), diabetes_drug_records="prescribed")
     try:
         r = run_study(a.db_dir, a.out, sites=a.sites, site_labels=labels, label_seed=a.label_seed, labels_out=a.labels_out, start=a.start, end=a.end, profile=None if a.profile == "none" else a.profile,
                       pinned_stays=a.pinned_stays, ruca_crosswalk=a.ruca, sdi_table=a.sdi,
-                      cohort_params=(dict(PROTOCOL_COHORT_PARAMS, merge_episodes_days=a.merge_episodes_days)
-                                     if a.merge_episodes_days is not None else None),
+                      cohort_params=dict(PROTOCOL_COHORT_PARAMS, **cohort) if cohort else None,
                       address_table=None if a.address_table == "person_location" else a.address_table, n_bootstraps=a.bootstraps,
                       loso=not a.no_loso, figures=not a.no_figures, reuse_features=a.reuse_features, compare_to=a.compare_to, prefix=a.prefix,
                       attrition_mode=a.attrition, table5=a.table5, sdi_missing_term=a.sdi_missing_term, address_tie_break=a.tie_break, address_undated=a.address_undated,

@@ -5,6 +5,13 @@
   table in `issues`; with `fail_fast = TRUE` (the default) that is an error. A database that legitimately lacks a table names
   the ones it needs in the new `required_tables`. The study run does not call this function, so no result changes.
 
+- **The medication criterion of the diabetes phenotype can read prescriptions only (R and Python; opt-in, the default does not change).**
+  New argument `diabetes_drug_records = "prescribed"` in `define_study_cohort()` and `build_ederri_diabetes_cohort()`: doses given in
+  hospital and dispensings no longer qualify a patient; a prescription written during a hospital stay does. A database without
+  prescription records is an error. With `diabetes_drug_rule = "rxnorm_cuis"` and the extraction's drug list this is the medication rule
+  of the SAS extraction; `reproduce_study.py --diabetes-rxnorm-cuis FILE` runs the study that way. The default rule, ten drug names in
+  `drug_source_value`, finds nobody at a site that stores codes there.
+
 - **Phenotype bundles rebuilt (`get_phenotype_concept_set()`, R and Python).** Most of the 25 bundles held condition ids typed in by
   hand that meant something else: hypertension under type 2 diabetes, depression under COPD, a drug under hypertension, two ids that
   are not in the vocabulary. Each bundle now names a few ancestor concepts, checked by official name, and is meant to be used with

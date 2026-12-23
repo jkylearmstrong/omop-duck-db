@@ -152,3 +152,54 @@ def test_diabetes_medication_rules(tmp_path):
     empty = _stay_cdm(with_vocab=False)
     with pytest.raises(ValueError, match="concept_ancestor"):
         _ederri(empty, diabetes_drug_rule="atc_a10")
+
+
+def _listed_drugs(c):
+    """A CUI list with metformin and insulin; person 3's insulin becomes a dose given in hospital, person 5's drug a prescription."""
+    for i in (MET, INSULIN):
+        c.execute("INSERT INTO concept (concept_id, concept_name, domain_id, vocabulary_id, concept_class_id, concept_code, valid_start_date, "
+                  "valid_end_date) VALUES (?, 'x', 'Drug', 'RxNorm', 'Ingredient', ?, DATE '1970-01-01', DATE '2099-12-31')", [i, str(i)])
+    c.execute(f"INSERT INTO concept_ancestor VALUES ({INSULIN}, {INSULIN}, 0, 0)")
+    c.execute("DELETE FROM drug_exposure WHERE person_id = 3 AND drug_concept_id <> " + str(INSULIN))
+    c.execute("UPDATE drug_exposure SET drug_type_concept_id = CASE WHEN person_id = 3 THEN 38000180 WHEN person_id = 7 THEN 38000175 ELSE 32838 END")
+    return {"diabetes_drug_rule": "rxnorm_cuis", "diabetes_rxnorm_cuis": [MET, INSULIN]}
+
+
+def test_the_medication_arm_can_read_prescriptions_only():
+    """2026-12-22: the SAS extraction matched its drug list on PRESCRIBING; a dose given in hospital or a dispensing did not count."""
+    c = _stay_cdm()
+    rule = _listed_drugs(c)
+    every, rx = _ederri(c, **rule), _ederri(c, **rule, diabetes_drug_records="prescribed")
+    assert set(every["subject_id"]) - set(rx["subject_id"]) == {3, 7}           # the hospital dose and the dispensing
+    assert set(rx["subject_id"]) <= set(every["subject_id"]) and {1, 5} <= set(rx["subject_id"])
+    assert (every.attrs["definition"]["diabetes_drug_records"], rx.attrs["definition"]["diabetes_drug_records"]) == ("all", "prescribed")
+    c.execute("UPDATE drug_exposure SET drug_type_concept_id = 32838 WHERE person_id = 3")
+    assert 3 in set(_ederri(c, **rule, diabetes_drug_records="prescribed")["subject_id"])   # insulin counts once it is prescribed
+
+
+def test_prescriptions_only_needs_prescription_records():
+    c = _stay_cdm()                                                             # every drug record has type 0
+    with pytest.raises(ValueError, match="no prescription record"):
+        _ederri(c, diabetes_drug_records="prescribed")
+    with pytest.raises(ValueError, match="diabetes_drug_records must"):
+        _ederri(c, diabetes_drug_records="given")
+
+
+def test_the_study_script_takes_the_code_list(tmp_path, monkeypatch):
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    import reproduce_study
+    from omop_etl.study_run import PROTOCOL_COHORT_PARAMS
+    seen = {}
+
+    def fake(*a, **kw):
+        seen.update(kw)
+        raise RuntimeError("stop here")
+    monkeypatch.setattr(reproduce_study, "run_study", fake)
+    (tmp_path / "list.txt").write_text("'6809'\n'274783'\n", encoding="utf-8")
+    base = ["--db-dir", str(tmp_path), "--out", str(tmp_path / "o"), "--sites", "a"]
+    for extra, want in (([], None), (["--diabetes-rxnorm-cuis", str(tmp_path / "list.txt")],
+                        dict(PROTOCOL_COHORT_PARAMS, diabetes_drug_rule="rxnorm_cuis", diabetes_rxnorm_cuis=["274783", "6809"],
+                             diabetes_drug_records="prescribed"))):
+        with pytest.raises(RuntimeError, match="stop here"):
+            reproduce_study.main(base + extra)
+        assert seen["cohort_params"] == want
