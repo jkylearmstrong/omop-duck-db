@@ -81,7 +81,8 @@ def _concept_set(ca: str | None, ancestors, exclude_ancestors=()) -> str:
     return sql
 
 
-def metformin_only_sql(pcos: str = "icd10", schema: str | None = None, concept_ancestor: str | None = None) -> str:
+def metformin_only_sql(pcos: str = "icd10", schema: str | None = None, concept_ancestor: str | None = None,
+                       keep_hba1c: bool = False) -> str:
     """One SELECT returning ``person_id, has_prediabetes, has_pcos`` for the metformin-only prediabetes / PCOS patients."""
     if pcos not in PCOS_SETS:
         raise ValueError(f"pcos must be one of {PCOS_SETS}; got {pcos!r}.")
@@ -89,6 +90,11 @@ def metformin_only_sql(pcos: str = "icd10", schema: str | None = None, concept_a
     ca = concept_ancestor
     pcos_ids = (_PCOS["icd10"] if pcos == "icd10" else _PCOS["snomed"] if pcos == "snomed" else _PCOS["icd10"] + _PCOS["snomed"])
     pcos_src = "|E282" if pcos in ("icd10", "both") else ""
+    high = ""
+    if keep_hba1c:
+        from omop_etl.cohort import _hba1c_percent_sql, _hba1c_row_sql
+        high = (f"\n  AND m.person_id NOT IN (SELECT h.person_id FROM {pre}measurement h WHERE ({_hba1c_percent_sql('h')}) >= 6.5 "
+                f"AND ({_hba1c_row_sql('h')}))")
     return f"""
 WITH cond AS (
     SELECT person_id, condition_concept_id AS cid,
@@ -114,21 +120,23 @@ SELECT m.person_id, (m.person_id IN (SELECT person_id FROM prediab)) AS has_pred
 FROM met AS m
 WHERE (m.person_id IN (SELECT person_id FROM prediab) OR m.person_id IN (SELECT person_id FROM pcosp))
   AND m.person_id NOT IN (SELECT person_id FROM other)
-  AND m.person_id NOT IN (SELECT person_id FROM dm)
+  AND m.person_id NOT IN (SELECT person_id FROM dm){high}
 ORDER BY m.person_id
 """
 
 
-def find_metformin_only_prediabetes_pcos(con: duckdb.DuckDBPyConnection, pcos: str = "icd10", schema: str | None = None) -> pd.DataFrame:
+def find_metformin_only_prediabetes_pcos(con: duckdb.DuckDBPyConnection, pcos: str = "icd10", schema: str | None = None,
+                                         keep_hba1c: bool = False) -> pd.DataFrame:
     """Patients whose only diabetes drug is metformin and who have prediabetes or PCOS but no diabetes diagnosis.
 
     ``pcos`` picks the PCOS concept set (``'icd10'`` = E28.2 / "Polycystic ovary syndrome", ``'snomed'`` = 69878008 /
     "Polycystic ovary", ``'both'``). Returns ``person_id, has_prediabetes, has_pcos``; the whole history is used (no
-    date window), as in a patient-level exclusion.
+    date window), as in a patient-level exclusion. ``keep_hba1c=True`` leaves out patients with an HbA1c of 6.5 % or more,
+    who then stay in the study.
     """
     ca = resolve_concept_ancestor_ref(con, schema)
     if ca is None:
         warnings.warn("find_metformin_only_prediabetes_pcos(): no usable concept_ancestor on this connection; concept sets "
                       "are limited to the listed concept ids and source-value patterns (attach the vocabulary, e.g. "
                       "omop_connect(), for descendants).", UserWarning, stacklevel=2)
-    return con.execute(metformin_only_sql(pcos, schema, ca)).df()
+    return con.execute(metformin_only_sql(pcos, schema, ca, keep_hba1c)).df()

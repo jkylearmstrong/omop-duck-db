@@ -41,6 +41,7 @@ define_study_cohort(
   diabetes_rxnorm_cuis = NULL,
   diabetes_drug_records = "all",
   exclude_metformin_only_prediabetes_pcos = FALSE,
+  metformin_only_keep_hba1c = FALSE,
   min_admit_date = NULL,
   max_admit_date = NULL,
   sample_stay_rule = NULL,
@@ -173,13 +174,19 @@ list must name the codes the records use, not only ingredients). The last two ne
 \item{diabetes_rxnorm_cuis}{RxNorm CUIs (vector, or a text/CSV file with one per line) for \code{diabetes_drug_rule = "rxnorm_cuis"}.}
 
 \item{diabetes_drug_records}{Drug records the medication arm reads: \code{"all"} (default, unchanged: every \code{drug_exposure} row,
-doses given in hospital and dispensings included) or \code{"prescribed"} (prescriptions only, \code{drug_type_concept_id} 32838,
-38000177 or 32817, as the SAS extraction did; a prescription written during a hospital stay counts). An error when the
+doses given in hospital and dispensings included), \code{"prescribed"} (prescriptions only, \code{drug_type_concept_id} 32838,
+38000177 or 32817, as the SAS extraction did; a prescription written during a hospital stay counts) or
+\code{"prescribed_not_pregnant"} (also without a prescription that has a pregnancy or birth code (ICD-10-CM O, Z33, Z34, Z36, Z37,
+Z39, Z3A; ICD-9-CM 630-679, V22-V24, V27 in \code{condition_source_value}) within 280 days of it, up to the discharge of the
+stay; a diagnosis, an HbA1c of 6.5 \% or more or another prescription still qualifies the patient). An error when the
 database has no prescription record. Only the medication arm changes, not the metformin-only exclusion.}
 
 \item{exclude_metformin_only_prediabetes_pcos}{\code{FALSE} (default), \code{TRUE} (= \code{"icd10"}), \code{"icd10"}, \code{"snomed"} or \code{"both"}:
 drop patients whose only diabetes drug is metformin and who have prediabetes or PCOS and no diabetes diagnosis (see
 \code{\link[=find_metformin_only_prediabetes_pcos]{find_metformin_only_prediabetes_pcos()}}). Adds the attrition step "Not metformin-only prediabetes / PCOS (patient-level)".}
+
+\item{metformin_only_keep_hba1c}{\code{TRUE} keeps a patient of that exclusion who has an HbA1c of 6.5 \% or more at any time (same rows
+and unit rules as the HbA1c criterion). Default \code{FALSE}; needs \code{exclude_metformin_only_prediabetes_pcos}.}
 
 \item{min_admit_date, max_admit_date}{\code{NULL} or an inclusive calendar bound on the index admission date (shorthand for
 \code{study_window}; counted in the same attrition step). A bound that disagrees with \code{study_window} is an error.}

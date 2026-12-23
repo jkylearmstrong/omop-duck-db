@@ -17,16 +17,17 @@
 #' @param con A DBI connection to an OMOP DuckDB.
 #' @param pcos PCOS concept set: `"icd10"` (default), `"snomed"` or `"both"`.
 #' @param schema Optional schema holding the CDM tables.
+#' @param keep_hba1c `TRUE` leaves out patients with an HbA1c of 6.5 % or more at any time, who then stay in the study. Default `FALSE`.
 #' @return A data frame with `person_id`, `has_prediabetes` and `has_pcos`.
 #' @export
-find_metformin_only_prediabetes_pcos <- function(con, pcos = "icd10", schema = NULL) {
+find_metformin_only_prediabetes_pcos <- function(con, pcos = "icd10", schema = NULL, keep_hba1c = FALSE) {
   ca <- .resolve_concept_ancestor_ref(con, schema)
   if (is.null(ca)) {
     warning("find_metformin_only_prediabetes_pcos(): no usable concept_ancestor on this connection; concept sets are ",
             "limited to the listed concept ids and source-value patterns (attach the vocabulary, e.g. omop_connect(), ",
             "for descendants).", call. = FALSE)
   }
-  DBI::dbGetQuery(con, .metformin_only_sql(pcos, schema, ca))
+  DBI::dbGetQuery(con, .metformin_only_sql(pcos, schema, ca, keep_hba1c))
 }
 
 .PCOS_SETS <- c("icd10", "snomed", "both")
@@ -58,7 +59,7 @@ find_metformin_only_prediabetes_pcos <- function(con, pcos = "icd10", schema = N
 
 #' @keywords internal
 #' @noRd
-.metformin_only_sql <- function(pcos = "icd10", schema = NULL, concept_ancestor = NULL) {
+.metformin_only_sql <- function(pcos = "icd10", schema = NULL, concept_ancestor = NULL, keep_hba1c = FALSE) {
   if (!pcos %in% .PCOS_SETS) stop("pcos must be one of ", paste(.PCOS_SETS, collapse = ", "), "; got '", pcos, "'.", call. = FALSE)
   pre <- if (is.null(schema)) "" else paste0(schema, ".")
   ca <- concept_ancestor
@@ -70,6 +71,10 @@ find_metformin_only_prediabetes_pcos <- function(con, pcos = "icd10", schema = N
                         "alogliptin|vildagliptin|empagliflozin|dapagliflozin|canagliflozin|ertugliflozin|liraglutide|semaglutide|",
                         "dulaglutide|exenatide|pioglitazone|rosiglitazone|repaglinide|nateglinide|acarbose|miglitol|pramlintide")
   other_set <- if (is.null(ca)) "SELECT NULL::BIGINT AS id WHERE FALSE" else .mf_concept_set(ca, 21600712L, 21600745L)
+  high <- if (isTRUE(keep_hba1c)) {
+    paste0("\n  AND m.person_id NOT IN (SELECT h.person_id FROM ", pre, "measurement h WHERE (", .hba1c_percent_sql("h"), ") >= 6.5 AND (",
+           .hba1c_row_sql("h"), "))")
+  } else ""
   sprintf("
 WITH cond AS (
     SELECT person_id, condition_concept_id AS cid,
@@ -93,10 +98,10 @@ SELECT m.person_id, (m.person_id IN (SELECT person_id FROM prediab)) AS has_pred
 FROM met AS m
 WHERE (m.person_id IN (SELECT person_id FROM prediab) OR m.person_id IN (SELECT person_id FROM pcosp))
   AND m.person_id NOT IN (SELECT person_id FROM other)
-  AND m.person_id NOT IN (SELECT person_id FROM dm)
+  AND m.person_id NOT IN (SELECT person_id FROM dm)%s
 ORDER BY m.person_id
 ", pre, pre, .mf_concept_set(ca, prediabetes), .mf_concept_set(ca, pcos_ids), .mf_concept_set(ca, c(201820L, 442793L)),
-          .mf_concept_set(ca, 1503297L), other_set, pcos_src, other_words)
+          .mf_concept_set(ca, 1503297L), other_set, pcos_src, other_words, high)
 }
 
 # ---- cohort helpers (define_study_cohort) -----------------------------------------------------------
@@ -104,7 +109,7 @@ ORDER BY m.person_id
 .STUDY_METFORMIN_TABLE <- "_study_metformin_only"
 .DIABETES_DRUG_RULES <- c("names", "atc_a10", "rxnorm_cuis")
 .ATC_A10_CONCEPT <- 21600712L
-.DIABETES_DRUG_RECORDS <- c("all", "prescribed")
+.DIABETES_DRUG_RECORDS <- c("all", "prescribed", "prescribed_not_pregnant")
 # Drug types that are prescriptions: EHR prescription, prescription written, EHR.
 .PRESCRIBED_DRUG_TYPES <- c(32838, 38000177, 32817)
 
@@ -153,19 +158,19 @@ ORDER BY m.person_id
   list(ancestors = sort(as.integer(ids)), ca = ca)
 }
 
-# Validates diabetes_drug_records; "prescribed" on a database without one prescription is an error, not an empty arm.
+# Validates diabetes_drug_records; a prescriptions-only choice on a database without one is an error, not an empty arm.
 #' @keywords internal
 #' @noRd
 .resolve_diabetes_drug_records <- function(con, records, schema) {
   if (!is.character(records) || length(records) != 1L || !records %in% .DIABETES_DRUG_RECORDS) {
     stop("diabetes_drug_records must be one of ", paste(.DIABETES_DRUG_RECORDS, collapse = ", "), "; got ", deparse(records), ".", call. = FALSE)
   }
-  if (records == "prescribed") {
+  if (records != "all") {
     types <- .int_list(.PRESCRIBED_DRUG_TYPES)
     has <- nrow(DBI::dbGetQuery(con, sprintf("SELECT 1 FROM %s WHERE drug_type_concept_id IN (%s) LIMIT 1",
                                              if (is.null(schema)) "drug_exposure" else paste0(schema, ".drug_exposure"), types))) > 0L
     if (!has) {
-      stop("diabetes_drug_records = 'prescribed': drug_exposure has no prescription record (drug_type_concept_id ", types,
+      stop("diabetes_drug_records = '", records, "': drug_exposure has no prescription record (drug_type_concept_id ", types,
            "), so the medication criterion would find nobody.", call. = FALSE)
     }
   }
@@ -183,6 +188,6 @@ ORDER BY m.person_id
             "vocabulary. Attach or load the vocabulary (e.g. omop_connect()).", call. = FALSE)
   }
   DBI::dbExecute(con, sprintf("CREATE OR REPLACE TEMP TABLE %s AS SELECT person_id FROM (%s)", .STUDY_METFORMIN_TABLE,
-                              .metformin_only_sql(spec$metformin_only_pcos, spec$schema, ca)))
+                              .metformin_only_sql(spec$metformin_only_pcos, spec$schema, ca, isTRUE(spec$metformin_only_keep_hba1c))))
   invisible(NULL)
 }

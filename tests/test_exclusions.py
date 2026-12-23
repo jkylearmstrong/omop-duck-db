@@ -205,3 +205,89 @@ def test_the_study_script_takes_the_code_list(tmp_path, monkeypatch):
         with pytest.raises(RuntimeError, match="stop here"):
             reproduce_study.main(base + extra)
         assert seen["cohort_params"] == want
+
+
+def _condition(c, i, pid, day, code):
+    c.execute("INSERT INTO condition_occurrence (condition_occurrence_id, person_id, condition_concept_id, condition_start_date, condition_type_concept_id, "
+              f"condition_source_value) VALUES (?, ?, 0, DATE '{day}', 0, ?)", [9000 + i, pid, code])
+
+
+def _hba1c(c, i, pid, day, value):
+    c.execute("INSERT INTO measurement (measurement_id, person_id, measurement_concept_id, measurement_date, measurement_type_concept_id, "
+              f"value_as_number, unit_concept_id) VALUES (?, ?, 3004410, DATE '{day}', 0, ?, 8554)", [9000 + i, pid, value])
+
+
+def test_a_prescription_around_a_pregnancy_does_not_count_on_its_own():
+    """Stays: 2020-03-01 to 2020-03-05; prescriptions: 2019-01-01, so the window is 2018-03-27 to 2019-10-08."""
+    def found(*conds, records="prescribed_not_pregnant", more=None):
+        c = _stay_cdm()
+        rule = _listed_drugs(c)
+        c.execute("UPDATE drug_exposure SET drug_type_concept_id = 32838")
+        for i, (pid, day, code) in enumerate(conds):
+            _condition(c, i, pid, day, code)
+        if more:
+            more(c)
+        d = _ederri(c, **rule, diabetes_drug_records=records)
+        assert d.attrs["definition"]["diabetes_drug_records"] == records
+        return set(d["subject_id"])
+
+    base = found(records="prescribed")
+    assert {1, 3, 5, 7} <= base and found() == base                             # nobody is pregnant: nothing changes
+    codes = ((1, "2019-05-01", "O80"), (3, "2018-06-01", "Z34.90"), (5, "2019-10-08", "650"), (7, "2018-03-27", "V22.1"))
+    assert found(*codes, records="prescribed") == base
+    assert found(*codes) == base - {1, 3, 5, 7}
+    # a day outside the window, and codes that only look alike (a perinatal code, an ICD-9 code outside 630-679, a SNOMED number)
+    assert found((1, "2019-10-09", "O80"), (3, "2018-03-26", "O80"), (5, "2019-05-01", "P07.3"), (7, "2019-05-01", "63012345")) == base
+    # another prescription, a diagnosis or a high HbA1c still brings the patient in; 6.4 % does not
+    assert found(*codes, more=lambda c: c.execute("UPDATE drug_exposure SET drug_exposure_start_date = DATE '2017-01-01' WHERE person_id = 1")) >= {1}
+    assert found(*codes, (1, "2019-06-01", "E11.9")) >= {1}
+    kept = found(*codes, more=lambda c: (_hba1c(c, 1, 1, "2019-06-01", 6.5), _hba1c(c, 2, 5, "2019-06-01", 6.4)))
+    assert 1 in kept and 5 not in kept
+
+
+def test_a_pregnancy_code_after_the_stay_is_not_used():
+    c = _stay_cdm()
+    rule = _listed_drugs(c)
+    c.execute("UPDATE drug_exposure SET drug_type_concept_id = 32838, drug_exposure_start_date = DATE '2020-02-20'")
+    _condition(c, 1, 1, "2020-03-06", "O80")                                     # the day after discharge
+    _condition(c, 2, 5, "2020-03-05", "O80")                                     # the day of discharge
+    got = set(_ederri(c, **rule, diabetes_drug_records="prescribed_not_pregnant")["subject_id"])
+    assert 1 in got and 5 not in got
+
+
+def test_a_high_hba1c_keeps_a_metformin_only_patient():
+    c = _cdm()
+    _populate(c)
+    everyone = set(find_metformin_only_prediabetes_pcos(c)["person_id"])
+    assert everyone == {1, 2, 9} and set(find_metformin_only_prediabetes_pcos(c, keep_hba1c=True)["person_id"]) == everyone
+    _hba1c(c, 1, 1, "2021-06-01", 6.5)
+    _hba1c(c, 2, 2, "2019-06-01", 6.4)
+    assert set(find_metformin_only_prediabetes_pcos(c)["person_id"]) == everyone
+    assert set(find_metformin_only_prediabetes_pcos(c, keep_hba1c=True)["person_id"]) == {2, 9}
+    c = _stay_cdm()
+    c.execute("UPDATE drug_exposure SET drug_source_value = 'metformin' WHERE drug_concept_id IN (1000001, 1503297, 1000002)")
+    _hba1c(c, 1, 1, "2019-06-01", 7.0)
+    drop = {"exclude_metformin_only_prediabetes_pcos": True}
+    assert 1 not in set(_ederri(c, **drop)["subject_id"])
+    d = _ederri(c, **drop, metformin_only_keep_hba1c=True)
+    assert 1 in set(d["subject_id"]) and 2 not in set(d["subject_id"]) and d.attrs["definition"]["metformin_only_keep_hba1c"] is True
+    with pytest.raises(ValueError, match="needs exclude_metformin_only"):
+        _ederri(c, metformin_only_keep_hba1c=True)
+
+
+def test_the_study_script_passes_the_two_options_on(tmp_path, monkeypatch):
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    import reproduce_study
+    seen = {}
+
+    def fake(*a, **kw):
+        seen.update(kw)
+        raise RuntimeError("stop here")
+    monkeypatch.setattr(reproduce_study, "run_study", fake)
+    (tmp_path / "list.txt").write_text("6809\n", encoding="utf-8")
+    base = ["--db-dir", str(tmp_path), "--out", str(tmp_path / "o"), "--sites", "a"]
+    with pytest.raises(RuntimeError, match="stop here"):
+        reproduce_study.main([*base, "--diabetes-rxnorm-cuis", str(tmp_path / "list.txt"), "--not-pregnant-prescriptions", "--metformin-only-keep-hba1c"])
+    assert seen["cohort_params"]["diabetes_drug_records"] == "prescribed_not_pregnant" and seen["cohort_params"]["metformin_only_keep_hba1c"] is True
+    with pytest.raises(SystemExit):
+        reproduce_study.main([*base, "--not-pregnant-prescriptions"])

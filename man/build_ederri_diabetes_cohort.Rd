@@ -19,7 +19,8 @@ build_ederri_diabetes_cohort(
   diabetes_drug_rule = "names",
   diabetes_rxnorm_cuis = NULL,
   diabetes_drug_records = "all",
-  exclude_metformin_only_prediabetes_pcos = FALSE
+  exclude_metformin_only_prediabetes_pcos = FALSE,
+  metformin_only_keep_hba1c = FALSE
 )
 }
 \arguments{
@@ -57,7 +58,7 @@ column \code{followup_verified} is reported either way.}
 
 \item{still_in_hospital_status}{Discharge source values meaning still in hospital (default \code{"SH"}; \code{NULL} keeps those stays).}
 
-\item{diabetes_drug_rule, diabetes_rxnorm_cuis, diabetes_drug_records, exclude_metformin_only_prediabetes_pcos}{As in \code{\link[=define_study_cohort]{define_study_cohort()}}.}
+\item{diabetes_drug_rule, diabetes_rxnorm_cuis, diabetes_drug_records, exclude_metformin_only_prediabetes_pcos, metformin_only_keep_hba1c}{As in \code{\link[=define_study_cohort]{define_study_cohort()}}.}
 }
 \value{
 As \code{\link[=define_study_cohort]{define_study_cohort()}}.

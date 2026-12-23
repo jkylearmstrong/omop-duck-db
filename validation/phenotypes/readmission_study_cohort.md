@@ -32,7 +32,8 @@ With `s` the admission date and `e` the discharge date of a stay:
 - **Diabetes (patient-level, on or before admission):** a condition with ICD-9-CM 249/250 or ICD-10-CM E08–E13 source codes or one
   of 11 listed standard concepts; or a drug record whose source text names one of ten antidiabetic drugs (`diabetes_drug_rule =
   "names"`; `"atc_a10"` uses the ATC A10 hierarchy instead; `"rxnorm_cuis"` with a list of codes, matched exactly, and `diabetes_drug_records =
-  "prescribed"` is the rule of the SAS extraction, prescriptions only, not the default); or an HbA1c result of 6.5 % or more (listed concepts or LOINC codes) on the NGSP % scale: mmol/mol results (LOINC
+  "prescribed"` is the rule of the SAS extraction, prescriptions only, not the default; `"prescribed_not_pregnant"` also
+  leaves out a prescription within 280 days of a pregnancy or birth code, not the default and not in the SAS extraction); or an HbA1c result of 6.5 % or more (listed concepts or LOINC codes) on the NGSP % scale: mmol/mol results (LOINC
   59261-8, unit 9579) converted with the IFCC-NGSP master equation, results in any other recorded unit not used, unitless results
   read as % only up to 20 (review 2026-12-13 F4; needs clinical review). The PCORnet null codes `NI` and `UN` as unit text count as
   no unit; `OT` counts as no unit only for values up to 20 and above 20 is not used (C500 follow-up; the `OT` choice needs clinical
@@ -40,7 +41,8 @@ With `s` the admission date and `e` the discharge date of a stay:
 - **Excluded stays:** discharged to "Patient died" (4216643) or a death record on or before `e`; discharged to another acute-care
   hospital (8717); discharge status "SH" (still in hospital at extraction).
 - **Excluded patients:** metformin as the only antidiabetic drug with prediabetes or polycystic ovary syndrome and no diabetes
-  diagnosis (ICD-10 rule, `exclude_metformin_only_prediabetes_pcos = TRUE`).
+  diagnosis (ICD-10 rule, `exclude_metformin_only_prediabetes_pcos = TRUE`). `metformin_only_keep_hba1c = TRUE`,
+  not the default, keeps those with an HbA1c of 6.5 % or more at any time.
 - **Follow-up:** kept only with a readmission in the window or a visit, measurement, condition or drug record dated on or after
   `e + 30`. A death is not follow-up evidence for this outcome (default `readmission_estimand = "survivors"`; with `"population"`
   a death after discharge completes follow-up).

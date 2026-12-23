@@ -542,7 +542,7 @@ get_cohort_summary <- function(con, cohort_id = NULL) {
                             pinned_keys = FALSE, require_diabetes = FALSE, transfer_ids = integer(0),
                             still_in_hospital = character(0), diabetes_drug_rule = "names", diabetes_drug_ancestors = integer(0),
                             concept_ancestor_ref = NULL, diabetes_ancestor_ref = NULL, diabetes_drug_records = "all",
-                            metformin_only_pcos = NULL,
+                            metformin_only_pcos = NULL, metformin_only_keep_hba1c = FALSE,
                             one_per_patient = TRUE, death_completes_followup = FALSE) {
   list(cohort_id = cohort_id, outcome = outcome, label = label, schema = schema, visit_ids = visit_ids,
        outcome_visit_ids = outcome_visit_ids, study_start = study_start, study_end = study_end,
@@ -553,7 +553,7 @@ get_cohort_summary <- function(con, cohort_id = NULL) {
        transfer_ids = transfer_ids, still_in_hospital = still_in_hospital, diabetes_drug_rule = diabetes_drug_rule,
        diabetes_drug_ancestors = diabetes_drug_ancestors, concept_ancestor_ref = concept_ancestor_ref,
        diabetes_ancestor_ref = diabetes_ancestor_ref, diabetes_drug_records = diabetes_drug_records,
-       metformin_only_pcos = metformin_only_pcos, one_per_patient = one_per_patient,
+       metformin_only_pcos = metformin_only_pcos, metformin_only_keep_hba1c = metformin_only_keep_hba1c, one_per_patient = one_per_patient,
        death_completes_followup = death_completes_followup)
 }
 
@@ -760,7 +760,8 @@ get_cohort_summary <- function(con, cohort_id = NULL) {
     de <- .study_tbl(spec, "drug_exposure")
     meas <- .study_tbl(spec, "measurement")
     ca <- spec$concept_ancestor_ref %||% .study_tbl(spec, "concept_ancestor")
-    drug_arm <- .diabetes_drug_sql(spec$diabetes_drug_rule %||% "names", spec$diabetes_drug_ancestors, ca, spec$diabetes_drug_records %||% "all")
+    drug_arm <- .diabetes_drug_sql(spec$diabetes_drug_rule %||% "names", spec$diabetes_drug_ancestors, ca, spec$diabetes_drug_records %||% "all",
+                                   conditions = co, until = "v.visit_end_date")
     add("eDERRI diabetes phenotype (ICD-9 249/250, ICD-10 E08-E13, antidiabetic medication, or HbA1c >= 6.5%)",
         sprintf("(
             EXISTS (
@@ -797,7 +798,12 @@ get_cohort_summary <- function(con, cohort_id = NULL) {
           .condition_predicate_ref(ancestor_ref, "diabetes", paste0(a, ".condition_concept_id")), a)
 }
 
-.diabetes_drug_sql <- function(rule, ancestors, concept_ancestor, records, a = "de") {
+# Pregnancy, birth and the weeks after, as ICD-10-CM (O, Z33, Z34, Z36, Z37, Z39, Z3A) and ICD-9-CM (630-679, V22-V24, V27) source codes.
+.PREGNANCY_SOURCE_RE <- "^(O[0-9]|Z3[34679]|Z3A|6[3-7][0-9]([.]?[0-9]{1,2})?$|V2[234]([.]?[0-9]{1,2})?$|V27([.]?[0-9])?$)"
+.PREGNANCY_DAYS <- 280L
+
+# The medication criterion. until: the last day a pregnancy code may carry, so that a stay is not judged by later records.
+.diabetes_drug_sql <- function(rule, ancestors, concept_ancestor, records, a = "de", conditions = "condition_occurrence", until = NULL) {
   sql <- if (identical(rule, "names")) {
     sprintf("regexp_matches(lower(COALESCE(%s.drug_source_value, '')), '%s')", a, .DIABETES_DRUG_NAMES_RE)
   } else if (identical(rule, "rxnorm_cuis")) {   # the listed codes themselves: a broad code on the list must not bring in other drugs
@@ -806,7 +812,13 @@ get_cohort_summary <- function(con, cohort_id = NULL) {
     sprintf("%s.drug_concept_id IN (SELECT descendant_concept_id FROM %s WHERE ancestor_concept_id IN (%s))",
             a, concept_ancestor, .int_list(ancestors))
   }
-  if (identical(records, "prescribed")) sprintf("%s.drug_type_concept_id IN (%s) AND %s", a, .int_list(.PRESCRIBED_DRUG_TYPES), sql) else sql
+  if (identical(records, "all")) return(sql)
+  sql <- sprintf("%s.drug_type_concept_id IN (%s) AND %s", a, .int_list(.PRESCRIBED_DRUG_TYPES), sql)
+  if (identical(records, "prescribed")) return(sql)
+  day <- paste0(a, ".drug_exposure_start_date")
+  paste0(sql, " AND NOT EXISTS (SELECT 1 FROM ", conditions, " pc WHERE pc.person_id = ", a, ".person_id AND pc.condition_start_date BETWEEN ",
+         day, " - ", .PREGNANCY_DAYS, " AND ", day, " + ", .PREGNANCY_DAYS, if (!is.null(until)) paste0(" AND pc.condition_start_date <= ", until),
+         " AND regexp_matches(upper(trim(COALESCE(pc.condition_source_value, ''))), '", .PREGNANCY_SOURCE_RE, "'))")
 }
 
 .hba1c_row_sql <- function(a = "m") {
@@ -1669,6 +1681,7 @@ remap_discharge_status <- function(con, schema = NULL, concept_id = 8717L, dry_r
     diabetes_drug_rule = diabetes_drug_rule,
     diabetes_drug_records = spec$diabetes_drug_records,
     exclude_metformin_only_prediabetes_pcos = mf_pcos,
+    metformin_only_keep_hba1c = spec$metformin_only_keep_hba1c,
     death_sources = sources,
     followup_evidence = evidence,
     readmission_estimand = readmission_estimand,
@@ -1782,12 +1795,17 @@ remap_discharge_status <- function(con, schema = NULL, concept_id = 8717L, dry_r
 #'   list must name the codes the records use, not only ingredients). The last two need the vocabulary on the connection.
 #' @param diabetes_rxnorm_cuis RxNorm CUIs (vector, or a text/CSV file with one per line) for `diabetes_drug_rule = "rxnorm_cuis"`.
 #' @param diabetes_drug_records Drug records the medication arm reads: `"all"` (default, unchanged: every `drug_exposure` row,
-#'   doses given in hospital and dispensings included) or `"prescribed"` (prescriptions only, `drug_type_concept_id` 32838,
-#'   38000177 or 32817, as the SAS extraction did; a prescription written during a hospital stay counts). An error when the
+#'   doses given in hospital and dispensings included), `"prescribed"` (prescriptions only, `drug_type_concept_id` 32838,
+#'   38000177 or 32817, as the SAS extraction did; a prescription written during a hospital stay counts) or
+#'   `"prescribed_not_pregnant"` (also without a prescription that has a pregnancy or birth code (ICD-10-CM O, Z33, Z34, Z36, Z37,
+#'   Z39, Z3A; ICD-9-CM 630-679, V22-V24, V27 in `condition_source_value`) within 280 days of it, up to the discharge of the
+#'   stay; a diagnosis, an HbA1c of 6.5 % or more or another prescription still qualifies the patient). An error when the
 #'   database has no prescription record. Only the medication arm changes, not the metformin-only exclusion.
 #' @param exclude_metformin_only_prediabetes_pcos `FALSE` (default), `TRUE` (= `"icd10"`), `"icd10"`, `"snomed"` or `"both"`:
 #'   drop patients whose only diabetes drug is metformin and who have prediabetes or PCOS and no diabetes diagnosis (see
 #'   [find_metformin_only_prediabetes_pcos()]). Adds the attrition step "Not metformin-only prediabetes / PCOS (patient-level)".
+#' @param metformin_only_keep_hba1c `TRUE` keeps a patient of that exclusion who has an HbA1c of 6.5 % or more at any time (same rows
+#'   and unit rules as the HbA1c criterion). Default `FALSE`; needs `exclude_metformin_only_prediabetes_pcos`.
 #' @param transfer_discharge_concept_ids Discharge-disposition concepts meaning "transferred to another acute-care
 #'   hospital"; those index stays are excluded (replication rule A6; AMA is kept). Default none, so existing attrition
 #'   tables do not change; the PCORnet ETL writes `8717` for a transfer (`DISCHARGE_STATUS` 'IP'). Adds the attrition
@@ -1910,6 +1928,7 @@ define_study_cohort <- function(con,
                                 diabetes_rxnorm_cuis = NULL,
                                 diabetes_drug_records = "all",
                                 exclude_metformin_only_prediabetes_pcos = FALSE,
+                                metformin_only_keep_hba1c = FALSE,
                                 min_admit_date = NULL,
                                 max_admit_date = NULL,
                                 sample_stay_rule = NULL,
@@ -1976,6 +1995,9 @@ define_study_cohort <- function(con,
 
   oid <- .study_outcome_cohort_id(outcome_cohort_id, outcome, cohort_id)
   mf_pcos <- .study_metformin_pcos(exclude_metformin_only_prediabetes_pcos)
+  if (isTRUE(metformin_only_keep_hba1c) && is.null(mf_pcos)) {
+    stop("metformin_only_keep_hba1c = TRUE needs exclude_metformin_only_prediabetes_pcos.", call. = FALSE)
+  }
   drug <- .resolve_diabetes_drug_rule(con, diabetes_drug_rule, diabetes_rxnorm_cuis, schema)
   drug_records <- .resolve_diabetes_drug_records(con, diabetes_drug_records, schema)
 
@@ -1988,7 +2010,7 @@ define_study_cohort <- function(con,
     transfer_ids = transfer_ids, still_in_hospital = sih, diabetes_drug_rule = diabetes_drug_rule,
     diabetes_drug_ancestors = drug$ancestors, concept_ancestor_ref = drug$ca,
     diabetes_ancestor_ref = if (isTRUE(require_diabetes)) .resolve_concept_ancestor_ref(con, schema),
-    diabetes_drug_records = drug_records, metformin_only_pcos = mf_pcos,
+    diabetes_drug_records = drug_records, metformin_only_pcos = mf_pcos, metformin_only_keep_hba1c = isTRUE(metformin_only_keep_hba1c),
     one_per_patient = one_per_patient, death_completes_followup = population
   )
   merged <- .study_episode_merge(con, spec, merge_episodes_days, visit_ids, outcome_ids)
@@ -2873,7 +2895,7 @@ filter_measurements <- function(con,
 #' @param target_table Name of the table the cohort is written to when materialised (default `"cohort"`).
 #' @param transfer_discharge_concept_ids Transfer-to-acute-care discharge concepts to exclude (default `8717`; `integer(0)` keeps transfers).
 #' @param still_in_hospital_status Discharge source values meaning still in hospital (default `"SH"`; `NULL` keeps those stays).
-#' @param diabetes_drug_rule,diabetes_rxnorm_cuis,diabetes_drug_records,exclude_metformin_only_prediabetes_pcos As in [define_study_cohort()].
+#' @param diabetes_drug_rule,diabetes_rxnorm_cuis,diabetes_drug_records,exclude_metformin_only_prediabetes_pcos,metformin_only_keep_hba1c As in [define_study_cohort()].
 #' @return As [define_study_cohort()].
 #' @export
 build_ederri_diabetes_cohort <- function(con,
@@ -2890,7 +2912,8 @@ build_ederri_diabetes_cohort <- function(con,
                                          diabetes_drug_rule = "names",
                                          diabetes_rxnorm_cuis = NULL,
                                          diabetes_drug_records = "all",
-                                         exclude_metformin_only_prediabetes_pcos = FALSE) {
+                                         exclude_metformin_only_prediabetes_pcos = FALSE,
+                                         metformin_only_keep_hba1c = FALSE) {
   define_study_cohort(
     con,
     visit_type = c(9201, 262),   # inpatient + emergency-to-inpatient (PCORnet IP and EI)
@@ -2907,6 +2930,7 @@ build_ederri_diabetes_cohort <- function(con,
     diabetes_rxnorm_cuis = diabetes_rxnorm_cuis,
     diabetes_drug_records = diabetes_drug_records,
     exclude_metformin_only_prediabetes_pcos = exclude_metformin_only_prediabetes_pcos,
+    metformin_only_keep_hba1c = metformin_only_keep_hba1c,
     random_state = random_state,
     persist_keys = persist_keys,
     cohort_definition_id = cohort_definition_id,
