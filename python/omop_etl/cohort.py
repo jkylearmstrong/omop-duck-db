@@ -589,6 +589,7 @@ class _StudySpec:
     diabetes_drug_rule: str = "names"                  # names | atc_a10 | rxnorm_cuis (medication arm of the phenotype)
     diabetes_drug_ancestors: tuple[int, ...] = ()     # ancestor concept ids for the atc_a10 / rxnorm_cuis rules
     concept_ancestor_ref: str | None = None           # resolved concept_ancestor table for those rules
+    diabetes_ancestor_ref: str | None = None          # the same for the diagnosis arm (None: listed concept ids only)
     metformin_only_pcos: str | None = None            # PCOS concept set of the metformin-only exclusion, or None
     one_per_patient: bool = True                      # False keeps every eligible stay (adds stay_rank)
     visit_table: str | None = None                    # stands in for visit_occurrence (the merged episodes of merge_episodes_days)
@@ -908,6 +909,7 @@ def _study_conditions(spec: _StudySpec) -> list[tuple[str, str]]:
         ))
 
     if getattr(spec, "require_diabetes", False):
+        from omop_etl.clinical_concepts import condition_predicate_ref
         co, de, meas = _tbl(spec, "condition_occurrence"), _tbl(spec, "drug_exposure"), _tbl(spec, "measurement")
         ca = spec.concept_ancestor_ref or _tbl(spec, "concept_ancestor")
         if spec.diabetes_drug_rule == "names":
@@ -924,7 +926,7 @@ def _study_conditions(spec: _StudySpec) -> list[tuple[str, str]]:
                     WHERE co.person_id = v.person_id
                       AND co.condition_start_date <= v.visit_start_date
                       AND (
-                          co.condition_concept_id IN (201820, 201254, 435222, 443729, 443730, 443731, 443732, 443733, 443734, 443735, 4016045)
+                          {condition_predicate_ref(spec.diabetes_ancestor_ref, "diabetes", "co.condition_concept_id")}
                           OR regexp_matches(COALESCE(co.condition_source_value, ''), '^(249|250|E08|E09|E10|E11|E12|E13)')
                       )
                 )
@@ -2074,6 +2076,10 @@ def define_study_cohort(
     oid = _resolve_outcome_cohort_id(outcome_cohort_id, outcome, cohort_id)
     mf_pcos = _resolve_metformin_pcos(exclude_metformin_only_prediabetes_pcos)
     drug_ancestors, drug_ca = _resolve_diabetes_drug_rule(con, diabetes_drug_rule, diabetes_rxnorm_cuis, schema)
+    diabetes_ca = None
+    if require_diabetes:
+        from omop_etl.exclusions import resolve_concept_ancestor_ref
+        diabetes_ca = resolve_concept_ancestor_ref(con, schema)
     sih = _resolve_still_in_hospital(con, schema, still_in_hospital_status)
     spec = _StudySpec(
         cohort_id=cohort_id, outcome=outcome, label=label, schema=schema, visit_ids=visit_ids,
@@ -2082,7 +2088,8 @@ def define_study_cohort(
         death_ids=tuple(death_ids), death_sources=tuple(sources), transfer_ids=tuple(transfer_ids), still_in_hospital=sih, window_days=window, gap_days=gap_n,
         verified=verified, evidence=tuple(evidence), rule=rule, seed=seed_n,
         require_diabetes=bool(require_diabetes), diabetes_drug_rule=diabetes_drug_rule,
-        diabetes_drug_ancestors=drug_ancestors, concept_ancestor_ref=drug_ca, metformin_only_pcos=mf_pcos,
+        diabetes_drug_ancestors=drug_ancestors, concept_ancestor_ref=drug_ca, diabetes_ancestor_ref=diabetes_ca,
+        metformin_only_pcos=mf_pcos,
         one_per_patient=one_per_patient, death_completes_followup=population,
     )
     spec, merge_n = _apply_episode_merge(con, spec, merge_episodes_days, visit_ids, outcome_ids)

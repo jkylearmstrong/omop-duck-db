@@ -22,7 +22,7 @@ Concept sets (ids checked against an Athena vocabulary; descendants come from ``
 * metformin: RxNorm ingredient 6809 (1503297) and descendants, or the words metformin / glucophage in ``drug_source_value``;
 * other diabetes drug: ATC A10 (21600712) descendants that are NOT ATC A10BA biguanides (21600745), so a metformin
   combination counts as another drug, or other diabetes drug names in ``drug_source_value``;
-* diabetes: SNOMED 73211009 (201820) and descendants, or ICD-9 249/250 / ICD-10 E08-E13 source values.
+* diabetes: SNOMED 73211009 (201820), its complications (442793) and descendants, or ICD-9 249/250 / ICD-10 E08-E13 source values.
 
 Without a usable ``concept_ancestor`` the concept sets shrink to the listed ids and the source-value patterns, and a
 warning says so.
@@ -47,7 +47,7 @@ _PREDIABETES = (37018196, 40316773, 37201113)
 _PCOS = {"icd10": (40443308, 35206936), "snomed": (36683296, 195501)}
 _METFORMIN_INGREDIENT = 1503297
 _ATC_A10, _ATC_A10BA = 21600712, 21600745
-_DIABETES_DX = 201820
+_DIABETES_DX = (201820, 442793)   # Diabetes mellitus; Complication due to diabetes mellitus (not below the first)
 _OTHER_DRUG_WORDS = ("insulin|glipizide|glyburide|glibenclamide|glimepiride|gliclazide|sitagliptin|saxagliptin|linagliptin|"
                      "alogliptin|vildagliptin|empagliflozin|dapagliflozin|canagliflozin|ertugliflozin|liraglutide|semaglutide|"
                      "dulaglutide|exenatide|pioglitazone|rosiglitazone|repaglinide|nateglinide|acarbose|miglitol|pramlintide")
@@ -98,7 +98,7 @@ WITH cond AS (
     SELECT person_id, drug_concept_id AS did, lower(coalesce(drug_source_value, '')) AS s FROM {pre}drug_exposure
 ), pre_ids AS ({_concept_set(ca, _PREDIABETES)}),
    pcos_ids AS ({_concept_set(ca, pcos_ids)}),
-   dm_ids AS ({_concept_set(ca, (_DIABETES_DX,))}),
+   dm_ids AS ({_concept_set(ca, _DIABETES_DX)}),
    met_ids AS ({_concept_set(ca, (_METFORMIN_INGREDIENT,))}),
    other_ids AS ({_concept_set(ca, (_ATC_A10,), (_ATC_A10BA,)) if ca else "SELECT NULL::BIGINT AS id WHERE FALSE"}),
  prediab AS (SELECT DISTINCT person_id FROM cond WHERE cid IN (SELECT id FROM pre_ids) OR regexp_matches(src, '^R7303')),

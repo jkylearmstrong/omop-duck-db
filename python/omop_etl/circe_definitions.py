@@ -36,6 +36,7 @@ _C = {
     21600712: ("DRUGS USED IN DIABETES", "Drug", "ATC", "ATC 2nd", "C", "A10"),
     21600745: ("Biguanides", "Drug", "ATC", "ATC 4th", "C", "A10BA"),
     201820: ("Diabetes mellitus", "Condition", "SNOMED", "Disorder", "S", "73211009"),
+    442793: ("Complication due to diabetes mellitus", "Condition", "SNOMED", "Disorder", "S", "74627003"),
     4024659: ("Gestational diabetes mellitus", "Condition", "SNOMED", "Disorder", "S", "11687002"),
     3004410: ("Hemoglobin A1c/Hemoglobin.total in Blood", "Measurement", "LOINC", "Lab Test", "S", "4548-4"),
     3034639: ("Hemoglobin A1c [Mass/volume] in Blood", "Measurement", "LOINC", "Lab Test", "S", "41995-2"),
@@ -101,7 +102,7 @@ def metformin_only_prediabetes_pcos_circe(pcos: str = "icd10") -> dict[str, Any]
         _concept_set(2, "Polycystic ovary syndrome", [_item(c, descendants=True) for c in pcos_ids]),
         _concept_set(3, "Diabetes drugs other than metformin alone (ATC A10 without A10BA biguanides)",
                      [_item(21600712, descendants=True), _item(21600745, descendants=True, excluded=True)]),
-        _concept_set(4, "Diabetes mellitus", [_item(201820, descendants=True)]),
+        _concept_set(4, "Diabetes mellitus", [_item(201820, descendants=True), _item(442793, descendants=True)]),
     ]
     rules = [
         _rule("Prediabetes or PCOS at any time", "At least one prediabetes or PCOS condition, any date.", "ANY",
@@ -124,7 +125,8 @@ def diabetes_phenotype_circe(drug_rule: str = "atc_a10", rxnorm_concept_ids: Seq
     SNOMED places "Gestational diabetes mellitus" (4024659) under "Diabetes mellitus" (201820), so a plain descendant set
     would admit pregnancy-only diabetes, which the SAS extraction's ICD rule (249, 250, E08-E13; no O24) does not. The default
     ``include_gestational=False`` subtracts it from the diagnosis arm; ``True`` keeps it. A person with gestational diabetes who
-    also has a diabetes drug or an HbA1c >= 6.5 still enters through those arms."""
+    also has a diabetes drug or an HbA1c >= 6.5 still enters through those arms. "Complication due to diabetes mellitus" (442793)
+    is a set item of its own because the vocabulary does not place it under 201820; ICD-10 E11.2x to E11.6x map there."""
     if drug_rule == "atc_a10":
         drug_items = [_item(21600712, descendants=True)]
     elif drug_rule == "rxnorm_concepts":
@@ -137,7 +139,7 @@ def diabetes_phenotype_circe(drug_rule: str = "atc_a10", rxnorm_concept_ids: Seq
     else:
         raise ValueError("drug_rule must be 'atc_a10' or 'rxnorm_concepts'.")
     sets = [
-        _concept_set(0, "Diabetes mellitus", [_item(201820, descendants=True)]
+        _concept_set(0, "Diabetes mellitus", [_item(201820, descendants=True), _item(442793, descendants=True)]
                      + ([] if include_gestational else [_item(4024659, descendants=True, excluded=True)])),
         _concept_set(1, "Diabetes drugs", drug_items),
         _concept_set(2, "Hemoglobin A1c", [_item(c) for c in _HBA1C]),

@@ -541,7 +541,7 @@ get_cohort_summary <- function(con, cohort_id = NULL) {
                             evidence = .STUDY_FOLLOWUP_EVIDENCE, rule = "random", seed = 42,
                             pinned_keys = FALSE, require_diabetes = FALSE, transfer_ids = integer(0),
                             still_in_hospital = character(0), diabetes_drug_rule = "names", diabetes_drug_ancestors = integer(0),
-                            concept_ancestor_ref = NULL, metformin_only_pcos = NULL,
+                            concept_ancestor_ref = NULL, diabetes_ancestor_ref = NULL, metformin_only_pcos = NULL,
                             one_per_patient = TRUE, death_completes_followup = FALSE) {
   list(cohort_id = cohort_id, outcome = outcome, label = label, schema = schema, visit_ids = visit_ids,
        outcome_visit_ids = outcome_visit_ids, study_start = study_start, study_end = study_end,
@@ -551,6 +551,7 @@ get_cohort_summary <- function(con, cohort_id = NULL) {
        rule = rule, seed = seed, pinned_keys = pinned_keys, require_diabetes = require_diabetes,
        transfer_ids = transfer_ids, still_in_hospital = still_in_hospital, diabetes_drug_rule = diabetes_drug_rule,
        diabetes_drug_ancestors = diabetes_drug_ancestors, concept_ancestor_ref = concept_ancestor_ref,
+       diabetes_ancestor_ref = diabetes_ancestor_ref,
        metformin_only_pcos = metformin_only_pcos, one_per_patient = one_per_patient,
        death_completes_followup = death_completes_followup)
 }
@@ -771,7 +772,7 @@ get_cohort_summary <- function(con, cohort_id = NULL) {
                 WHERE co.person_id = v.person_id
                   AND co.condition_start_date <= v.visit_start_date
                   AND (
-                      co.condition_concept_id IN (201820, 201254, 435222, 443729, 443730, 443731, 443732, 443733, 443734, 443735, 4016045)
+                      %s
                       OR regexp_matches(COALESCE(co.condition_source_value, ''), '^(249|250|E08|E09|E10|E11|E12|E13)')
                   )
             )
@@ -791,7 +792,7 @@ get_cohort_summary <- function(con, cohort_id = NULL) {
                       OR regexp_matches(COALESCE(m.measurement_source_value, ''), '(4548-4|41995-2|55454-3|71875-9|4549-2|17856-6|59261-8|62388-4|17855-8|A1C|HBA1C|HbA1c)')
                   )
             )
-        )", co, de, drug_arm, meas, .hba1c_percent_sql("m")))
+        )", co, .condition_predicate_ref(spec$diabetes_ancestor_ref, "diabetes", "co.condition_concept_id"), de, drug_arm, meas, .hba1c_percent_sql("m")))
   }
   conds
 }
@@ -1961,7 +1962,9 @@ define_study_cohort <- function(con,
     death_ids = death_ids, death_sources = sources, window_days = stay$window, gap_days = gap_n, verified = verified,
     evidence = evidence, rule = sa$rule, seed = seed_n, require_diabetes = isTRUE(require_diabetes),
     transfer_ids = transfer_ids, still_in_hospital = sih, diabetes_drug_rule = diabetes_drug_rule,
-    diabetes_drug_ancestors = drug$ancestors, concept_ancestor_ref = drug$ca, metformin_only_pcos = mf_pcos,
+    diabetes_drug_ancestors = drug$ancestors, concept_ancestor_ref = drug$ca,
+    diabetes_ancestor_ref = if (isTRUE(require_diabetes)) .resolve_concept_ancestor_ref(con, schema),
+    metformin_only_pcos = mf_pcos,
     one_per_patient = one_per_patient, death_completes_followup = population
   )
   merged <- .study_episode_merge(con, spec, merge_episodes_days, visit_ids, outcome_ids)

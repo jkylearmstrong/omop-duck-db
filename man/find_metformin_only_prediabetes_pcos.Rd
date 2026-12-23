@@ -28,7 +28,7 @@ Concept sets (ids checked against an Athena vocabulary; descendants come from \c
 \code{"snomed"} = 36683296 / 195501 (SNOMED 69878008, "Polycystic ovary"), \code{"both"} = all; metformin = RxNorm ingredient 6809
 (1503297) and descendants, or the words metformin / glucophage in \code{drug_source_value}; other diabetes drug = ATC A10
 (21600712) descendants that are not ATC A10BA biguanides (21600745), so a metformin combination counts as another drug,
-or other diabetes drug names in \code{drug_source_value}; diabetes = 201820 and descendants, or ICD-9 249/250 / ICD-10
-E08-E13 source values. The whole history is used. Without a usable \code{concept_ancestor} the concept sets shrink to the
+or other diabetes drug names in \code{drug_source_value}; diabetes = 201820, its complications
+(442793) and descendants, or ICD-9 249/250 / ICD-10 E08-E13 source values. The whole history is used. Without a usable \code{concept_ancestor} the concept sets shrink to the
 listed ids and the source-value patterns, with a warning.
 }

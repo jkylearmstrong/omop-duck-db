@@ -8,14 +8,26 @@
 .CONDITION_ANCESTORS <- list(
   heart_failure = c("Heart failure" = 316139L),
   hypertension = c("Hypertensive disorder" = 316866L),
-  diabetes = c("Diabetes mellitus" = 201820L),
+  # the vocabulary keeps the complications (what E11.2x-E11.6x map to) outside "Diabetes mellitus"
+  diabetes = c("Diabetes mellitus" = 201820L, "Complication due to diabetes mellitus" = 442793L),
   stroke_tia = c("Cerebral infarction" = 443454L, "Cerebral artery occlusion" = 372924L, "Transient cerebral ischemia" = 373503L,
                  "Late effects of cerebrovascular disease" = 434056L),
   vascular_disease = c("Myocardial infarction" = 4329847L, "Peripheral vascular disease" = 321052L),
   malignancy = c("Malignant neoplastic disease" = 443392L)
 )
-# Common descendants, used only when no concept_ancestor is reachable.
-.WITHOUT_ANCESTOR <- list(hypertension = c("Essential hypertension" = 320128L), diabetes = c("Type 2 diabetes mellitus" = 201826L))
+# Below an ancestor, but not the condition: pregnancy-only diabetes is not in ICD-10 E08-E13 / ICD-9 249-250.
+.CONDITION_EXCLUDED <- list(diabetes = c("Gestational diabetes mellitus" = 4024659L))
+# Common members, always counted; with the ancestors they are the whole list when no concept_ancestor is reachable.
+.WITHOUT_ANCESTOR <- list(
+  hypertension = c("Essential hypertension" = 320128L),
+  diabetes = c("Type 2 diabetes mellitus" = 201826L, "Type 1 diabetes mellitus" = 201254L, "Secondary diabetes mellitus" = 195771L,
+               "Peripheral circulatory disorder due to type 2 diabetes mellitus" = 443729L,
+               "Disorder of nervous system due to diabetes mellitus" = 443730L,
+               "Renal disorder due to type 2 diabetes mellitus" = 443731L, "Disorder due to type 2 diabetes mellitus" = 443732L,
+               "Disorder of eye due to type 2 diabetes mellitus" = 443733L,
+               "Ketoacidosis due to type 2 diabetes mellitus" = 443734L, "Coma due to diabetes mellitus" = 443735L,
+               "Diabetic - good control" = 4016045L)
+)
 # In the hemoglobin set but in mmol/L; the cut-offs here are in g/dL.
 .OTHER_UNIT <- list(hemoglobin = 40762351L)
 .MEAN_BP <- list(items = list(
@@ -53,11 +65,19 @@
 
 # SQL condition: `column` is one of the condition's ancestors or below one in the vocabulary hierarchy.
 .condition_predicate <- function(con, name, column = "cond.condition_concept_id") {
-  top <- paste(.CONDITION_ANCESTORS[[name]], collapse = ", ")
-  ref <- .comorb_resolve_concept_ancestor(con)$ref
-  if (is.null(ref)) {
-    return(paste0(column, " IN (", paste(c(.CONDITION_ANCESTORS[[name]], .WITHOUT_ANCESTOR[[name]]), collapse = ", "), ")"))
+  .condition_predicate_ref(.comorb_resolve_concept_ancestor(con)$ref, name, column)
+}
+
+# The same for a concept_ancestor table already found; NULL leaves the listed ids only.
+.condition_predicate_ref <- function(ref, name, column) {
+  ids <- function(x) paste(x, collapse = ", ")
+  listed <- paste0(column, " IN (", ids(c(.CONDITION_ANCESTORS[[name]], .WITHOUT_ANCESTOR[[name]])), ")")
+  if (is.null(ref)) return(listed)
+  below <- paste0(column, " IN (SELECT descendant_concept_id FROM ", ref, " WHERE ancestor_concept_id IN (",
+                  ids(.CONDITION_ANCESTORS[[name]]), "))")
+  if (!is.null(.CONDITION_EXCLUDED[[name]])) {
+    below <- paste0("(", below, " AND ", column, " NOT IN (", ids(.CONDITION_EXCLUDED[[name]]), ") AND ", column,
+                    " NOT IN (SELECT descendant_concept_id FROM ", ref, " WHERE ancestor_concept_id IN (", ids(.CONDITION_EXCLUDED[[name]]), ")))")
   }
-  paste0("(", column, " IN (", top, ") OR ", column, " IN (SELECT descendant_concept_id FROM ", ref,
-         " WHERE ancestor_concept_id IN (", top, ")))")
+  paste0("(", listed, " OR ", below, ")")
 }
