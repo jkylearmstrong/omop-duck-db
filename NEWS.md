@@ -1,5 +1,10 @@
 # omopduckdb (development version)
 
+- **Breaking: `vocabulary_preflight()` no longer passes when it checked nothing (R and Python).** With `drug_exposure`,
+  `condition_occurrence` or `measurement` missing, empty or unreadable it returned `passed = TRUE`. It now fails and names the
+  table in `issues`; with `fail_fast = TRUE` (the default) that is an error. A database that legitimately lacks a table names
+  the ones it needs in the new `required_tables`. The study run does not call this function, so no result changes.
+
 - **Phenotype bundles rebuilt (`get_phenotype_concept_set()`, R and Python).** Most of the 25 bundles held condition ids typed in by
   hand that meant something else: hypertension under type 2 diabetes, depression under COPD, a drug under hypertension, two ids that
   are not in the vocabulary. Each bundle now names a few ancestor concepts, checked by official name, and is meant to be used with

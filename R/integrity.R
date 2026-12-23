@@ -560,15 +560,19 @@ scan_document_numbers <- function(doc_text_or_path, manifest, previous_manifest 
 #' @param con DuckDB OMOP database connection.
 #' @param required Required vocabulary IDs (default: RxNorm, ATC, LOINC, SNOMED).
 #' @param max_unmapped_rate Maximum allowable share of concept 0 unmapped rows before flagging (default 0.50 = 50%).
-#' @param fail_fast If TRUE, raises an error if any required vocabulary is missing.
+#' @param fail_fast If TRUE, raises an error when the preflight does not pass (see `issues`).
 #' @param vocab_schema Optional schema or attached database name for vocabulary tables.
 #' @param vocab_db Alias for vocab_schema.
 #' @param prescribed_type_concept_ids Optional integer vector of prescribed concept IDs (default: 32838, 38000177, 32817).
 #' @param administered_type_concept_ids Optional integer vector of administered concept IDs (default: 38000180, 32828).
 #' @param dispensed_type_concept_ids Optional integer vector of dispensed concept IDs (default: 38000175, 32823).
-#' @return Named list with preflight metrics, drug exposure type breakdown, and passed status.
+#' @param required_tables Clinical tables that must exist, be readable and hold rows, out of `drug_exposure`,
+#'   `condition_occurrence` and `measurement` (default: all three). A database that legitimately lacks one leaves it out;
+#'   its unmapped share is still checked when the table is there. `character(0)` requires none.
+#' @return Named list with preflight metrics, drug exposure type breakdown, `issues` and `passed`. `passed` is `FALSE` when
+#'   a required table is missing, empty or unreadable.
 #' @export
-vocabulary_preflight <- function(con, required = c("RxNorm", "ATC", "LOINC", "SNOMED"), max_unmapped_rate = 0.50, fail_fast = TRUE, vocab_schema = NULL, vocab_db = NULL, prescribed_type_concept_ids = NULL, administered_type_concept_ids = NULL, dispensed_type_concept_ids = NULL) {
+vocabulary_preflight <- function(con, required = c("RxNorm", "ATC", "LOINC", "SNOMED"), max_unmapped_rate = 0.50, fail_fast = TRUE, vocab_schema = NULL, vocab_db = NULL, prescribed_type_concept_ids = NULL, administered_type_concept_ids = NULL, dispensed_type_concept_ids = NULL, required_tables = c("drug_exposure", "condition_occurrence", "measurement")) {
   v_schema <- if (!is.null(vocab_schema)) vocab_schema else vocab_db
   concept_tbl <- if (!is.null(v_schema)) sprintf("%s.concept", v_schema) else "concept"
   ca_tbl <- if (!is.null(v_schema)) sprintf("%s.concept_ancestor", v_schema) else "concept_ancestor"
@@ -577,6 +581,14 @@ vocabulary_preflight <- function(con, required = c("RxNorm", "ATC", "LOINC", "SN
   a_ids <- if (!is.null(administered_type_concept_ids)) as.integer(administered_type_concept_ids) else DEFAULT_ADMINISTERED_TYPE_CONCEPT_IDS
   d_ids <- if (!is.null(dispensed_type_concept_ids)) as.integer(dispensed_type_concept_ids) else DEFAULT_DISPENSED_TYPE_CONCEPT_IDS
   all_known_ids <- unique(c(p_ids, a_ids, d_ids))
+
+  clinical <- c(drug_exposure = "drug_concept_id", condition_occurrence = "condition_concept_id",
+                measurement = "measurement_concept_id")
+  need <- tolower(as.character(required_tables))
+  if (length(setdiff(need, names(clinical)))) {
+    stop(sprintf("required_tables: unknown table(s) %s; choose from %s", paste(setdiff(need, names(clinical)), collapse = ", "),
+                 paste(names(clinical), collapse = ", ")), call. = FALSE)
+  }
 
   if (is.null(v_schema)) {
     has_c <- tryCatch(DBI::dbGetQuery(con, "SELECT 1 FROM concept LIMIT 1"), error = function(e) NULL)
@@ -681,18 +693,14 @@ vocabulary_preflight <- function(con, required = c("RxNorm", "ATC", "LOINC", "SN
   }, error = function(e) sum(unlist(report$vocabularies)))
   report$vocabulary_reachable <- tryCatch(report$concept_count > 0, error = function(e) FALSE)
 
-  for (tbl_info in list(
-    list(tbl = "drug_exposure", col = "drug_concept_id"),
-    list(tbl = "condition_occurrence", col = "condition_concept_id"),
-    list(tbl = "measurement", col = "measurement_concept_id")
-  )) {
-    tbl <- tbl_info$tbl
-    col <- tbl_info$col
-    tryCatch({
+  # A required table that cannot be checked fails: nothing was verified
+  for (tbl in names(clinical)) {
+    col <- clinical[[tbl]]
+    problem <- tryCatch({
       has_tbl <- DBI::dbGetQuery(con, sprintf("
         SELECT count(*) AS n FROM information_schema.tables WHERE lower(table_name) = '%s'
       ", tbl))$n[1] > 0
-      if (has_tbl) {
+      if (!has_tbl) "is missing" else {
         stats <- DBI::dbGetQuery(con, sprintf("
           SELECT
             count(*) AS total,
@@ -707,8 +715,13 @@ vocabulary_preflight <- function(con, required = c("RxNorm", "ATC", "LOINC", "SN
           report$passed <- FALSE
           report$issues <- c(report$issues, sprintf("Table '%s' has unmapped rate of %.1f%% (> threshold %.1f%%).", tbl, rate * 100, max_unmapped_rate * 100))
         }
+        if (tot == 0) "is empty (0 rows)" else NULL
       }
-    }, error = function(e) NULL)
+    }, error = function(e) "could not be read")
+    if (!is.null(problem) && tbl %in% need) {
+      report$passed <- FALSE
+      report$issues <- c(report$issues, sprintf("Required table '%s' %s, so its mapping was not checked.", tbl, problem))
+    }
   }
 
   if (fail_fast && !report$passed) {

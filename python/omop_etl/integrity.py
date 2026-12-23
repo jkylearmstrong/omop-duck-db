@@ -619,6 +619,7 @@ def vocabulary_preflight(
     administered_type_concept_ids: Optional[Sequence[int]] = None,
     dispensed_type_concept_ids: Optional[Sequence[int]] = None,
     required_vocabularies: Optional[Iterable[str]] = None,
+    required_tables: Iterable[str] = ("drug_exposure", "condition_occurrence", "measurement"),
 ) -> Dict[str, Any]:
     """Runs a comprehensive preflight verification of OMOP CDM vocabulary coverage, ATC hierarchies,
     unmapped concept 0 rates across clinical tables, and drug exposure types.
@@ -632,7 +633,7 @@ def vocabulary_preflight(
     max_unmapped_rate : float
         Maximum allowable share of concept 0 unmapped rows before flagging (default 0.50 = 50%).
     fail_fast : bool
-        If True, raises a ValueError if any required vocabulary has 0 concepts.
+        If True, raises a ValueError when the preflight does not pass (see ``issues``).
     vocab_schema : Optional[str]
         Schema or attached database containing Athena vocabulary tables (e.g. 'central_vocab').
     vocab_db : Optional[str]
@@ -643,11 +644,16 @@ def vocabulary_preflight(
         Concept IDs representing inpatient administrations (default: 38000180, 32828).
     dispensed_type_concept_ids : Optional[Sequence[int]]
         Concept IDs representing dispensings (default: 38000175, 32823).
+    required_tables : Iterable[str]
+        Clinical tables that must exist, be readable and hold rows, out of drug_exposure, condition_occurrence and
+        measurement (default: all three). A database that legitimately lacks one leaves it out of this list; its
+        unmapped share is still checked when the table is there. ``()`` requires none.
 
     Returns
     -------
     Dict[str, Any]
-        Dictionary of preflight metrics: vocabularies, unmapped_shares, atc_hierarchy_counts, drug_types, passed.
+        Dictionary of preflight metrics: vocabularies, unmapped_shares, atc_counts, drug_types, issues, passed.
+        ``passed`` is False when a required table is missing, empty or unreadable.
     """
     v_schema = vocab_schema or vocab_db
     concept_tbl = f"{v_schema}.concept" if v_schema else "concept"
@@ -657,6 +663,12 @@ def vocabulary_preflight(
     a_ids = tuple(DEFAULT_ADMINISTERED_TYPE_CONCEPT_IDS if administered_type_concept_ids is None else administered_type_concept_ids)
     d_ids = tuple(DEFAULT_DISPENSED_TYPE_CONCEPT_IDS if dispensed_type_concept_ids is None else dispensed_type_concept_ids)
     all_known_ids = set(p_ids) | set(a_ids) | set(d_ids)
+
+    clinical = {"drug_exposure": "drug_concept_id", "condition_occurrence": "condition_concept_id",
+                "measurement": "measurement_concept_id"}
+    need = {str(t).lower() for t in ([required_tables] if isinstance(required_tables, str) else required_tables)}
+    if need - set(clinical):
+        raise ValueError(f"required_tables: unknown table(s) {sorted(need - set(clinical))}; choose from {sorted(clinical)}")
 
     # Fall back to central_vocab if v_schema is None and concept is not in default schema
     if v_schema is None:
@@ -689,7 +701,7 @@ def vocabulary_preflight(
         "drug_type_breakdown": {},
         "issues": [],
     }
-    req = required if required_vocabularies is None else required_vocabularies
+    req = list(required if required_vocabularies is None else required_vocabularies)
     report["drug_type_breakdown"] = report["drug_types"]
     report["prescriptions_by_type"] = report["drug_types"]
 
@@ -717,7 +729,7 @@ def vocabulary_preflight(
             WHERE c.vocabulary_id = 'ATC'
         """))[0]
         report["atc_counts"]["total_descendants"] = atc_desc
-        if atc_desc == 0 and "ATC" in required:
+        if atc_desc == 0 and "ATC" in req:
             report["passed"] = False
             report["issues"].append("ATC concepts have zero descendants in concept_ancestor.")
     except Exception:
@@ -777,37 +789,41 @@ def vocabulary_preflight(
         report["concept_count"] = sum(report["vocabularies"].values())
         report["vocabulary_reachable"] = report["concept_count"] > 0
 
-    # Check unmapped concept_id = 0 shares in clinical tables
-    for tbl, col in [
-        ("drug_exposure", "drug_concept_id"),
-        ("condition_occurrence", "condition_concept_id"),
-        ("measurement", "measurement_concept_id"),
-    ]:
+    # Check unmapped concept_id = 0 shares in clinical tables. A required table that cannot be checked fails: nothing was verified
+    for tbl, col in clinical.items():
+        problem = None
         try:
             has_tbl = fetchone(con.execute(
                 f"SELECT count(*) FROM information_schema.tables WHERE lower(table_name) = '{tbl}'"
             ))[0] > 0
-            if has_tbl:
-                stats = fetchone(con.execute(f"""
+            if not has_tbl:
+                problem = "is missing"
+            else:
+                tot, unmap = fetchone(con.execute(f"""
                     SELECT
                         count(*) AS total,
                         count(CASE WHEN {col} = 0 OR {col} IS NULL THEN 1 END) AS unmapped
                     FROM {tbl}
                 """))
-                tot, unmap = stats[0], stats[1]
                 rate = (unmap / tot) if tot > 0 else 0.0
                 report["unmapped_shares"][tbl] = {
                     "total_rows": tot,
                     "unmapped_rows": unmap,
                     "unmapped_rate": round(rate, 4),
                 }
-                if rate > max_unmapped_rate:
+                if tot == 0:
+                    problem = "is empty (0 rows)"
+                elif rate > max_unmapped_rate:
                     report["passed"] = False
                     report["issues"].append(
                         f"Table '{tbl}' has unmapped rate of {rate:.1%} (> threshold {max_unmapped_rate:.1%})."
                     )
         except Exception as _exc:
             _debug_log(__name__).debug("ignored: %s: %s", type(_exc).__name__, _exc)
+            problem = f"could not be read ({type(_exc).__name__})"
+        if problem and tbl in need:
+            report["passed"] = False
+            report["issues"].append(f"Required table '{tbl}' {problem}, so its mapping was not checked.")
 
     if fail_fast and not report["passed"]:
         raise ValueError(f"Vocabulary preflight check failed:\n- " + "\n- ".join(report["issues"]))

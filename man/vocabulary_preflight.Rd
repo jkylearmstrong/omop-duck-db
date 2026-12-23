@@ -14,7 +14,8 @@ vocabulary_preflight(
   vocab_db = NULL,
   prescribed_type_concept_ids = NULL,
   administered_type_concept_ids = NULL,
-  dispensed_type_concept_ids = NULL
+  dispensed_type_concept_ids = NULL,
+  required_tables = c("drug_exposure", "condition_occurrence", "measurement")
 )
 }
 \arguments{
@@ -24,7 +25,7 @@ vocabulary_preflight(
 
 \item{max_unmapped_rate}{Maximum allowable share of concept 0 unmapped rows before flagging (default 0.50 = 50\%).}
 
-\item{fail_fast}{If TRUE, raises an error if any required vocabulary is missing.}
+\item{fail_fast}{If TRUE, raises an error when the preflight does not pass (see \code{issues}).}
 
 \item{vocab_schema}{Optional schema or attached database name for vocabulary tables.}
 
@@ -35,9 +36,14 @@ vocabulary_preflight(
 \item{administered_type_concept_ids}{Optional integer vector of administered concept IDs (default: 38000180, 32828).}
 
 \item{dispensed_type_concept_ids}{Optional integer vector of dispensed concept IDs (default: 38000175, 32823).}
+
+\item{required_tables}{Clinical tables that must exist, be readable and hold rows, out of \code{drug_exposure},
+\code{condition_occurrence} and \code{measurement} (default: all three). A database that legitimately lacks one leaves it out;
+its unmapped share is still checked when the table is there. \code{character(0)} requires none.}
 }
 \value{
-Named list with preflight metrics, drug exposure type breakdown, and passed status.
+Named list with preflight metrics, drug exposure type breakdown, \code{issues} and \code{passed}. \code{passed} is \code{FALSE} when
+a required table is missing, empty or unreadable.
 }
 \description{
 Runs a comprehensive preflight verification of OMOP CDM vocabulary coverage, ATC hierarchies,

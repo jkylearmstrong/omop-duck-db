@@ -212,7 +212,7 @@ def test_provenance_and_preflight(mock_cdm_integrity):
     assert "RxNorm" in prov["vocabularies"]
 
     # Preflight check
-    report = vocabulary_preflight(mock_cdm_integrity, required=["RxNorm", "ATC", "LOINC", "SNOMED"], fail_fast=True)
+    report = vocabulary_preflight(mock_cdm_integrity, required=["RxNorm", "ATC", "LOINC", "SNOMED"], fail_fast=True, required_tables=())
     assert report["passed"]
     assert report["vocabularies"]["RxNorm"] > 0
     assert report["atc_counts"]["total_descendants"] > 0
