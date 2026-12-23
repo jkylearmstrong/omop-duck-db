@@ -193,7 +193,7 @@ def test_hypertension_is_not_diabetes():
 
 def test_study_hba1c_ids_mean_hba1c():
     for f in ("python/omop_etl/cohort.py", "R/cohort.R"):
-        ids = re.search(r"m\.measurement_concept_id IN \(([\d, ]+)\)\s+OR", (ROOT / f).read_text(encoding="utf-8")).group(1)
+        ids = re.search(r"_?\.?HBA1C_CONCEPT_IDS (?:=|<-) c?\(([\d, ]+)\)", (ROOT / f).read_text(encoding="utf-8")).group(1)
         for i in map(int, ids.split(",")):
             assert re.search("hemoglobin a1c", NAMES[i], re.I), f"{f}: concept {i} is {NAMES.get(i)!r}"
 

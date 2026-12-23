@@ -8,6 +8,7 @@ AndromedaAdapter
 CIFResult
 CONDITION_PROVENANCE_MAP
 CORE_14_LAB_PANEL
+ClearedRun
 ClinicalSequenceTokens
 CohortExtractor
 CohortFlow
@@ -78,6 +79,8 @@ PhenotypeIntersect
 PhenotypeNot
 PhenotypeUnion
 PoolingCompatibilityError
+PreflightError
+PreflightReport
 PrivacyAuditResult
 PropensityResult
 REFERENCE_MEDIANS
@@ -165,6 +168,7 @@ check_unit_sanity
 check_vocabulary_provenance
 check_vocabulary_version
 checkpoint_database
+clear_run
 cluster_submit
 cohort_attrition
 cohort_definitions_dir
@@ -345,6 +349,7 @@ mapping_coverage_report
 match_nearest_neighbor
 materialize_crosswalk
 materialize_vocabulary
+measure_preflight_baseline
 migrate_database
 mirror_oracle
 missingness_by_outcome
@@ -385,6 +390,7 @@ read_bigquery_table
 read_build_history
 read_csv_sql
 read_parquet_sql
+read_preflight_report
 read_ruca_crosswalk
 read_sdi_table
 read_workbook_tables
@@ -413,6 +419,7 @@ run_cohort_sql
 run_dqd
 run_dqd_catalog
 run_dqd_full
+run_preflight
 run_provenance
 run_study
 run_study_grid
@@ -476,3 +483,4 @@ write_custom_covariates
 write_custom_features
 write_drift_report
 write_geography_measurements
+write_preflight_templates

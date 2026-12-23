@@ -124,6 +124,7 @@ check_unit_sanity
 check_vocabulary_provenance
 check_vocabulary_version
 checkpoint_database
+clear_run
 cm_database_details
 cohort_definition_set
 cohort_definitions_dir
@@ -328,6 +329,7 @@ map_risk_tiers
 match_nearest_neighbor
 materialize_concept_features
 materialize_crosswalk
+measure_preflight_baseline
 measurement_criteria
 medication_extractor
 medication_transitions
@@ -367,6 +369,7 @@ provenance
 read_build_history
 read_csv_sql
 read_parquet_sql
+read_preflight_report
 read_ruca_crosswalk
 read_sdi_table
 readonly_attach_sql
@@ -408,6 +411,7 @@ run_duckdb_demo
 run_manifest
 run_manifest_add_input
 run_manifest_add_step
+run_preflight
 run_provenance
 run_study_grid
 sanitize_measurements
@@ -473,4 +477,6 @@ write_drift_report
 write_feature_set
 write_geography_measurements
 write_model_bundle
+write_preflight_report
+write_preflight_templates
 write_run_manifest

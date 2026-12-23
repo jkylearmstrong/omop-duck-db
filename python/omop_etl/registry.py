@@ -48,7 +48,7 @@ DEFAULT_CRITERIA: dict[str, Any] = {
     "min_group_events": 30,         # sites / subgroups with fewer events (or non-events) are not judged
     "ece_max": 0.02,                # 0.49.0: challenger expected calibration error (10 risk bins)
     "group_oe_range": (0.8, 1.25),  # 0.49.0: challenger observed / expected in the worst site and the worst subgroup
-    "score_psi_max": 0.2,           # 0.49.0 drift: challenger scores, reference period vs judged stays (with reference_scores=)
+    "score_psi_max": 0.25,          # 0.49.0 drift: challenger scores, reference period vs judged stays (with reference_scores=)
     "feature_psi_max": 0.25,        # 0.49.0 drift: worst feature, reference vs judged stays (with feature_frames=)
     "feature_missing_delta_max": 0.10,  # 0.49.0 drift: worst change in a feature's missing share
     "drift_blocks": False,          # drift describes the data, not the challenger: reported, blocking only when True

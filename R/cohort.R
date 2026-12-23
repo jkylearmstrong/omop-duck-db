@@ -760,25 +760,14 @@ get_cohort_summary <- function(con, cohort_id = NULL) {
     de <- .study_tbl(spec, "drug_exposure")
     meas <- .study_tbl(spec, "measurement")
     ca <- spec$concept_ancestor_ref %||% .study_tbl(spec, "concept_ancestor")
-    drug_arm <- if (identical(spec$diabetes_drug_rule, "names") || is.null(spec$diabetes_drug_rule)) {
-      "regexp_matches(lower(COALESCE(de.drug_source_value, '')), '(insulin|metformin|glipizide|glyburide|glimepiride|sitagliptin|empagliflozin|dapagliflozin|liraglutide|semaglutide)')"
-    } else {
-      sprintf("de.drug_concept_id IN (SELECT descendant_concept_id FROM %s WHERE ancestor_concept_id IN (%s))",
-              ca, .int_list(spec$diabetes_drug_ancestors))
-    }
-    if (identical(spec$diabetes_drug_records, "prescribed")) {
-      drug_arm <- sprintf("de.drug_type_concept_id IN (%s) AND %s", .int_list(.PRESCRIBED_DRUG_TYPES), drug_arm)
-    }
+    drug_arm <- .diabetes_drug_sql(spec$diabetes_drug_rule %||% "names", spec$diabetes_drug_ancestors, ca, spec$diabetes_drug_records %||% "all")
     add("eDERRI diabetes phenotype (ICD-9 249/250, ICD-10 E08-E13, antidiabetic medication, or HbA1c >= 6.5%)",
         sprintf("(
             EXISTS (
                 SELECT 1 FROM %s co
                 WHERE co.person_id = v.person_id
                   AND co.condition_start_date <= v.visit_start_date
-                  AND (
-                      %s
-                      OR regexp_matches(COALESCE(co.condition_source_value, ''), '^(249|250|E08|E09|E10|E11|E12|E13)')
-                  )
+                  AND (%s)
             )
             OR EXISTS (
                 SELECT 1 FROM %s de
@@ -791,14 +780,38 @@ get_cohort_summary <- function(con, cohort_id = NULL) {
                 WHERE m.person_id = v.person_id
                   AND m.measurement_date <= v.visit_start_date
                   AND (%s) >= 6.5
-                  AND (
-                      m.measurement_concept_id IN (3004410, 3005673, 40762352, 3007263, 3034639, 40758583, 40765129, 42869630, 3003309)
-                      OR regexp_matches(COALESCE(m.measurement_source_value, ''), '(4548-4|41995-2|55454-3|71875-9|4549-2|17856-6|59261-8|62388-4|17855-8|A1C|HBA1C|HbA1c)')
-                  )
+                  AND (%s)
             )
-        )", co, .condition_predicate_ref(spec$diabetes_ancestor_ref, "diabetes", "co.condition_concept_id"), de, drug_arm, meas, .hba1c_percent_sql("m")))
+        )", co, .diabetes_diagnosis_sql(spec$diabetes_ancestor_ref), de, drug_arm, meas, .hba1c_percent_sql("m"), .hba1c_row_sql("m")))
   }
   conds
+}
+
+# The three criteria of the diabetes phenotype, one definition each: the cohort and the run preflight count the same rows.
+.DIABETES_DRUG_NAMES_RE <- "(insulin|metformin|glipizide|glyburide|glimepiride|sitagliptin|empagliflozin|dapagliflozin|liraglutide|semaglutide)"
+.HBA1C_CONCEPT_IDS <- c(3004410, 3005673, 40762352, 3007263, 3034639, 40758583, 40765129, 42869630, 3003309)
+.HBA1C_SOURCE_RE <- "(4548-4|41995-2|55454-3|71875-9|4549-2|17856-6|59261-8|62388-4|17855-8|A1C|HBA1C|HbA1c)"
+
+.diabetes_diagnosis_sql <- function(ancestor_ref, a = "co") {
+  sprintf("%s OR regexp_matches(COALESCE(%s.condition_source_value, ''), '^(249|250|E08|E09|E10|E11|E12|E13)')",
+          .condition_predicate_ref(ancestor_ref, "diabetes", paste0(a, ".condition_concept_id")), a)
+}
+
+.diabetes_drug_sql <- function(rule, ancestors, concept_ancestor, records, a = "de") {
+  sql <- if (identical(rule, "names")) {
+    sprintf("regexp_matches(lower(COALESCE(%s.drug_source_value, '')), '%s')", a, .DIABETES_DRUG_NAMES_RE)
+  } else if (identical(rule, "rxnorm_cuis")) {   # the listed codes themselves: a broad code on the list must not bring in other drugs
+    sprintf("%s.drug_concept_id IN (%s)", a, .int_list(ancestors))
+  } else {
+    sprintf("%s.drug_concept_id IN (SELECT descendant_concept_id FROM %s WHERE ancestor_concept_id IN (%s))",
+            a, concept_ancestor, .int_list(ancestors))
+  }
+  if (identical(records, "prescribed")) sprintf("%s.drug_type_concept_id IN (%s) AND %s", a, .int_list(.PRESCRIBED_DRUG_TYPES), sql) else sql
+}
+
+.hba1c_row_sql <- function(a = "m") {
+  sprintf("%s.measurement_concept_id IN (%s) OR regexp_matches(COALESCE(%s.measurement_source_value, ''), '%s')",
+          a, .int_list(.HBA1C_CONCEPT_IDS), a, .HBA1C_SOURCE_RE)
 }
 
 # HbA1c value on the NGSP % scale, or NULL when the unit cannot be trusted (review 2026-12-13, F4). Same rules as
@@ -1765,8 +1778,8 @@ remap_discharge_status <- function(con, schema = NULL, concept_id = 8717L, dry_r
 #'   medical advice' (now 32216), so on such databases consider passing `4216643`).
 #' @param diabetes_drug_rule Medication arm of `require_diabetes`: `"names"` (default, unchanged: ten drug names in
 #'   `drug_source_value`), `"atc_a10"` (`drug_concept_id` descending from ATC A10 in `concept_ancestor`, branded drugs and
-#'   combinations included) or `"rxnorm_cuis"` (descendants of the RxNorm concepts of `diabetes_rxnorm_cuis`). The last two
-#'   need the vocabulary on the connection.
+#'   combinations included) or `"rxnorm_cuis"` (the RxNorm concepts of `diabetes_rxnorm_cuis` and nothing below them, so the
+#'   list must name the codes the records use, not only ingredients). The last two need the vocabulary on the connection.
 #' @param diabetes_rxnorm_cuis RxNorm CUIs (vector, or a text/CSV file with one per line) for `diabetes_drug_rule = "rxnorm_cuis"`.
 #' @param diabetes_drug_records Drug records the medication arm reads: `"all"` (default, unchanged: every `drug_exposure` row,
 #'   doses given in hospital and dispensings included) or `"prescribed"` (prescriptions only, `drug_type_concept_id` 32838,

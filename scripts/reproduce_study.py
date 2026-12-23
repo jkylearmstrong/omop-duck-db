@@ -69,8 +69,10 @@ def main(argv=None) -> int:
                    help="lab and vital definitions: bundled (this release), legacy_2026_11_11 (the pre-0.29.0 LOINC lists; the delivered_2026_11_11 preset pins them) or an exact bundled version")
     p.add_argument("--age-method", choices=["completed_years", "year_difference"], help="age calculation method in cohort definition")
     p.add_argument("--diabetes-rxnorm-cuis", metavar="FILE",
-                   help="find the diabetes drugs of the phenotype by code instead of by name: a file of RxNorm CUIs (each with everything below "
-                        "it), read from prescriptions only, as the SAS extraction did. The cohort changes, so the features are extracted again")
+                   help="find the diabetes drugs of the phenotype by code instead of by name: a file of RxNorm CUIs (these "
+                        "codes only, nothing below them), read from prescriptions only, as the SAS extraction did. The cohort changes, so the features are extracted again")
+    p.add_argument("--preflight-report", metavar="FILE", help="report of `omop-duckdb preflight run` for these databases; the run stops unless it is cleared")
+    p.add_argument("--preflight-overrides", metavar="FILE", help="signed overrides for that report")
     p.add_argument("--save-benchmark", action="store_true",
                    help="also write the frozen model benchmark (row-level out-of-fold predictions, fold ids, manifest) to <private-dir>/benchmark")
     p.add_argument("--export-champion", action="store_true",
@@ -132,6 +134,17 @@ def main(argv=None) -> int:
 
         # the codes, not the path: the run record keeps the list and no folder name
         cohort.update(diabetes_drug_rule="rxnorm_cuis", diabetes_rxnorm_cuis=_read_cuis(a.diabetes_rxnorm_cuis), diabetes_drug_records="prescribed")
+    if a.preflight_overrides and not a.preflight_report:
+        p.error("--preflight-overrides needs --preflight-report")
+    cleared = None
+    if a.preflight_report:
+        from omop_etl.preflight import PreflightError, clear_run
+
+        try:
+            cleared = clear_run(a.preflight_report, a.preflight_overrides)
+        except (PreflightError, ValueError) as exc:
+            print(exc, file=sys.stderr)
+            return 1
     try:
         r = run_study(a.db_dir, a.out, sites=a.sites, site_labels=labels, label_seed=a.label_seed, labels_out=a.labels_out, start=a.start, end=a.end, profile=None if a.profile == "none" else a.profile,
                       pinned_stays=a.pinned_stays, ruca_crosswalk=a.ruca, sdi_table=a.sdi,
@@ -143,7 +156,7 @@ def main(argv=None) -> int:
                       sheet_site_labels=({"Table S1": dict(zip(labels.values(), a.s1_s3_labels)), "Table S3": dict(zip(labels.values(), a.s1_s3_labels))}
                                          if a.s1_s3_labels and isinstance(labels, dict) else None), preset=a.preset,
                       manuscript_profile=a.manuscript_profile, manuscript_params=a.manuscript_params,
-                      private_dir=a.private_dir, save_benchmark=a.save_benchmark, export_champion=a.export_champion, holdout_cutoff=a.holdout_cutoff, document=not a.no_document, document_formats=a.document_formats, document_title=a.doc_title,
+                      cleared=cleared, private_dir=a.private_dir, save_benchmark=a.save_benchmark, export_champion=a.export_champion, holdout_cutoff=a.holdout_cutoff, document=not a.no_document, document_formats=a.document_formats, document_title=a.doc_title,
                       document_author=a.doc_author, site_names=names, privacy_check=not a.no_privacy_check,
                       document_cache_dir=a.quarto_cache_dir, allow_data_gaps=a.allow_data_gaps, data_gap_threshold=a.data_gap_threshold, check_only=a.check_data,
                       known_source_gaps=a.known_source_gaps, observation_period_cap=a.observation_period_cap,

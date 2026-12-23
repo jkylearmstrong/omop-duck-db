@@ -351,6 +351,44 @@ print(last.round_num, round(last.val_loss, 3), round(last.val_auroc, 3))   # too
 Pass `manifests={"Site A": manifest_a, ...}` to have the versions and options compared before training, as in section 5. To ask whether a
 model travels to a site it has not seen, use `evaluate_loso_transport()` (R and Python).
 
+## 5c. Check the databases before a run
+
+The preflight finds setup and data problems before the long work starts. It opens the databases read-only and works the same from R, Python and
+the command line. It is experimental: its functions may change in any release.
+
+```bash
+omop-duckdb preflight templates private/            # blank terms.json, site.json and overrides.json
+omop-duckdb preflight run --terms private/terms.json --site "Site A=a.duckdb" --site "Site B=b.duckdb" \
+    --vocabulary central_vocabulary.duckdb --out private/report.json --summary preflight.md
+omop-duckdb preflight clear --report private/report.json
+```
+
+In R the same steps are `write_preflight_templates()`, `run_preflight()`, `write_preflight_report()` and `clear_run()`.
+
+1. **Fill in the terms file.** It states the window, preset, package version, vocabulary release, site labels, the diabetes medication rule and the
+   limits. A missing term stops the preflight before a database is opened. The limits in the blank file are starting values: check that they suit your data.
+2. **Run it.** Each check is `pass`, `warn`, `fail` or `not run`. The report holds counts per site, so keep it private. The summary holds only the worst
+   verdict of each check and can be shared.
+3. **Clear it.** A check that fails or did not run stops the run. To go on, sign an override for that one check at that one site, with a reason, a
+   person and a date. It names the report by its `report_id`, so it lapses when the databases, the terms or a result change. A missing vocabulary
+   and an empty required table cannot be overridden.
+4. **Start the run** with `scripts/reproduce_study.py --preflight-report private/report.json` (and `--preflight-overrides`). A run without a preflight
+   still works, but the final release checks do not accept it.
+
+**When a site differs for a good reason,** give it a site file (`--site-file "Site A=private/site_a.json"`):
+
+- `local_codes` lists exact source codes that have no standard concept. Those rows leave the unmapped share and are counted as explained. If a code does
+  have a right concept, map it in the database instead: the study's features cannot see an explained row.
+- `limits` records the site's current share of one quantity. The check then fails only when the share has risen by 5 points.
+
+Every entry needs a reason, a person, a date and a review date, and stops counting after the review date.
+
+**A site's own warning range.** `omop-duckdb preflight baseline` writes each site's share per quarter. With `--baseline`, a site is warned when it leaves its
+own usual range, in either direction. The fail limit does not move. Measure a new baseline only for a stated reason, or slow drift goes unnoticed.
+
+**Later runs** name the last cleared report in the terms file (`previous_report`) and pass it with `--previous`. Any change in how many people meet a
+criterion of the diabetes rule then needs a reason. Only the counts are compared, so equal numbers of people joining and leaving do not show.
+
 ## 6. Run the anonymous multi-site study and verify zero name leaks
 
 This needs every site's database in one folder, so it is for the hub. Keep `site_names.txt` (one institution name or alias per line) and `labels.json` outside the shareable output directory:
