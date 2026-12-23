@@ -104,6 +104,9 @@ ORDER BY m.person_id
 .STUDY_METFORMIN_TABLE <- "_study_metformin_only"
 .DIABETES_DRUG_RULES <- c("names", "atc_a10", "rxnorm_cuis")
 .ATC_A10_CONCEPT <- 21600712L
+.DIABETES_DRUG_RECORDS <- c("all", "prescribed")
+# Drug types that are prescriptions: EHR prescription, prescription written, EHR.
+.PRESCRIBED_DRUG_TYPES <- c(32838, 38000177, 32817)
 
 .read_cuis <- function(value) {
   if (is.character(value) && length(value) == 1L && file.exists(value)) {
@@ -148,6 +151,25 @@ ORDER BY m.person_id
                     length(wanted) - length(ids), length(wanted)), call. = FALSE)
   }
   list(ancestors = sort(as.integer(ids)), ca = ca)
+}
+
+# Validates diabetes_drug_records; "prescribed" on a database without one prescription is an error, not an empty arm.
+#' @keywords internal
+#' @noRd
+.resolve_diabetes_drug_records <- function(con, records, schema) {
+  if (!is.character(records) || length(records) != 1L || !records %in% .DIABETES_DRUG_RECORDS) {
+    stop("diabetes_drug_records must be one of ", paste(.DIABETES_DRUG_RECORDS, collapse = ", "), "; got ", deparse(records), ".", call. = FALSE)
+  }
+  if (records == "prescribed") {
+    types <- .int_list(.PRESCRIBED_DRUG_TYPES)
+    has <- nrow(DBI::dbGetQuery(con, sprintf("SELECT 1 FROM %s WHERE drug_type_concept_id IN (%s) LIMIT 1",
+                                             if (is.null(schema)) "drug_exposure" else paste0(schema, ".drug_exposure"), types))) > 0L
+    if (!has) {
+      stop("diabetes_drug_records = 'prescribed': drug_exposure has no prescription record (drug_type_concept_id ", types,
+           "), so the medication criterion would find nobody.", call. = FALSE)
+    }
+  }
+  records
 }
 
 #' @keywords internal

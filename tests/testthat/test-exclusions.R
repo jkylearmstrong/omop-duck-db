@@ -64,3 +64,22 @@ test_that("the diabetes medication rule can use ATC A10 or a CUI list", {
   empty <- excl_con(with_vocab = FALSE)
   expect_error(ederri(empty, diabetes_drug_rule = "atc_a10"), "concept_ancestor")
 })
+
+test_that("the medication arm can read prescriptions only, as the SAS extraction did", {
+  con <- excl_stays()
+  expect_error(ederri(con, diabetes_drug_records = "prescribed"), "no prescription record")
+  expect_error(ederri(con, diabetes_drug_records = "given"), "diabetes_drug_records must")
+  for (i in c(MET, INSULIN)) {
+    DBI::dbExecute(con, sprintf("INSERT INTO concept (concept_id, concept_name, domain_id, vocabulary_id, concept_class_id, concept_code, valid_start_date, valid_end_date) VALUES (%.0f, 'x', 'Drug', 'RxNorm', 'Ingredient', '%.0f', DATE '1970-01-01', DATE '2099-12-31')", i, i))
+  }
+  DBI::dbExecute(con, sprintf("INSERT INTO concept_ancestor VALUES (%.0f, %.0f, 0, 0)", INSULIN, INSULIN))
+  DBI::dbExecute(con, sprintf("DELETE FROM drug_exposure WHERE person_id = 3 AND drug_concept_id <> %.0f", INSULIN))
+  # person 3: a dose given in hospital; person 7: a dispensing; everyone else: a prescription
+  DBI::dbExecute(con, "UPDATE drug_exposure SET drug_type_concept_id = CASE WHEN person_id = 3 THEN 38000180 WHEN person_id = 7 THEN 38000175 ELSE 32838 END")
+  every <- ederri(con, diabetes_drug_rule = "rxnorm_cuis", diabetes_rxnorm_cuis = c(MET, INSULIN))
+  rx <- ederri(con, diabetes_drug_rule = "rxnorm_cuis", diabetes_rxnorm_cuis = c(MET, INSULIN), diabetes_drug_records = "prescribed")
+  expect_equal(sort(setdiff(every$subject_id, rx$subject_id)), c(3, 7))
+  expect_true(all(c(1, 5) %in% rx$subject_id) && all(rx$subject_id %in% every$subject_id))
+  expect_equal(attr(rx, "definition")$diabetes_drug_records, "prescribed")
+  expect_equal(attr(every, "definition")$diabetes_drug_records, "all")
+})

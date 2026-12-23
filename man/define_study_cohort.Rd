@@ -39,6 +39,7 @@ define_study_cohort(
   require_diabetes = FALSE,
   diabetes_drug_rule = "names",
   diabetes_rxnorm_cuis = NULL,
+  diabetes_drug_records = "all",
   exclude_metformin_only_prediabetes_pcos = FALSE,
   min_admit_date = NULL,
   max_admit_date = NULL,
@@ -170,6 +171,11 @@ combinations included) or \code{"rxnorm_cuis"} (descendants of the RxNorm concep
 need the vocabulary on the connection.}
 
 \item{diabetes_rxnorm_cuis}{RxNorm CUIs (vector, or a text/CSV file with one per line) for \code{diabetes_drug_rule = "rxnorm_cuis"}.}
+
+\item{diabetes_drug_records}{Drug records the medication arm reads: \code{"all"} (default, unchanged: every \code{drug_exposure} row,
+doses given in hospital and dispensings included) or \code{"prescribed"} (prescriptions only, \code{drug_type_concept_id} 32838,
+38000177 or 32817, as the SAS extraction did; a prescription written during a hospital stay counts). An error when the
+database has no prescription record. Only the medication arm changes, not the metformin-only exclusion.}
 
 \item{exclude_metformin_only_prediabetes_pcos}{\code{FALSE} (default), \code{TRUE} (= \code{"icd10"}), \code{"icd10"}, \code{"snomed"} or \code{"both"}:
 drop patients whose only diabetes drug is metformin and who have prediabetes or PCOS and no diabetes diagnosis (see

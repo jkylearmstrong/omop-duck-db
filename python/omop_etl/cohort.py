@@ -589,6 +589,7 @@ class _StudySpec:
     diabetes_drug_rule: str = "names"                  # names | atc_a10 | rxnorm_cuis (medication arm of the phenotype)
     diabetes_drug_ancestors: tuple[int, ...] = ()     # ancestor concept ids for the atc_a10 / rxnorm_cuis rules
     concept_ancestor_ref: str | None = None           # resolved concept_ancestor table for those rules
+    diabetes_drug_records: str = "all"                # all | prescribed (drug records the medication arm reads)
     diabetes_ancestor_ref: str | None = None          # the same for the diagnosis arm (None: listed concept ids only)
     metformin_only_pcos: str | None = None            # PCOS concept set of the metformin-only exclusion, or None
     one_per_patient: bool = True                      # False keeps every eligible stay (adds stay_rank)
@@ -632,6 +633,9 @@ _STUDY_METFORMIN_TABLE = "_study_metformin_only"
 
 _DIABETES_DRUG_RULES = ("names", "atc_a10", "rxnorm_cuis")
 _ATC_A10_CONCEPT = 21600712
+_DIABETES_DRUG_RECORDS = ("all", "prescribed")
+#: Drug types that are prescriptions: EHR prescription, prescription written, EHR (as in ``integrity``'s drug-type check).
+_PRESCRIBED_DRUG_TYPES = (32838, 38000177, 32817)
 
 
 def _read_cuis(value: Any) -> list[str]:
@@ -681,6 +685,18 @@ def _resolve_diabetes_drug_rule(con, rule: Any, cuis: Any, schema: str | None) -
         warnings.warn(f"diabetes_rxnorm_cuis: {missing} of {len(wanted)} CUIs are not RxNorm concepts in this vocabulary and "
                       "are ignored.", UserWarning, stacklevel=3)
     return tuple(sorted(ids)), ca
+
+
+def _resolve_diabetes_drug_records(con, records: Any, schema: str | None) -> str:
+    """Validates ``diabetes_drug_records``; 'prescribed' on a database without one prescription is an error, not an empty arm."""
+    if records not in _DIABETES_DRUG_RECORDS:
+        raise ValueError(f"diabetes_drug_records must be one of {_DIABETES_DRUG_RECORDS}; got {records!r}.")
+    if records == "prescribed":
+        table = f"{schema}.drug_exposure" if schema else "drug_exposure"
+        if fetchone(con.execute(f"SELECT 1 FROM {table} WHERE drug_type_concept_id IN ({_int_list(_PRESCRIBED_DRUG_TYPES)}) LIMIT 1")) is None:
+            raise ValueError("diabetes_drug_records='prescribed': drug_exposure has no prescription record (drug_type_concept_id "
+                             f"{_int_list(_PRESCRIBED_DRUG_TYPES)}), so the medication criterion would find nobody.")
+    return records
 
 
 def _create_metformin_only_table(con, spec: "_StudySpec") -> None:
@@ -918,6 +934,8 @@ def _study_conditions(spec: _StudySpec) -> list[tuple[str, str]]:
         else:
             drug_arm = (f"de.drug_concept_id IN (SELECT descendant_concept_id FROM {ca} "
                         f"WHERE ancestor_concept_id IN ({_int_list(spec.diabetes_drug_ancestors)}))")
+        if spec.diabetes_drug_records == "prescribed":
+            drug_arm = f"de.drug_type_concept_id IN ({_int_list(_PRESCRIBED_DRUG_TYPES)}) AND {drug_arm}"
         conds.append((
             "eDERRI diabetes phenotype (ICD-9 249/250, ICD-10 E08-E13, antidiabetic medication, or HbA1c >= 6.5%)",
             f"""(
@@ -1734,6 +1752,7 @@ def _study_definition(spec, *, visit_ids, outcome_ids, death_ids, sources, trans
         "transfer_discharge_concept_ids": list(transfer_ids),
         "still_in_hospital_status": list(spec.still_in_hospital),
         "diabetes_drug_rule": diabetes_drug_rule,
+        "diabetes_drug_records": spec.diabetes_drug_records,
         "exclude_metformin_only_prediabetes_pcos": spec.metformin_only_pcos,
         "followup_evidence": list(evidence),
         "readmission_estimand": readmission_estimand,
@@ -1779,6 +1798,7 @@ def define_study_cohort(
     require_diabetes: bool = False,
     diabetes_drug_rule: str = "names",
     diabetes_rxnorm_cuis: Sequence[str | int] | str | os.PathLike | None = None,
+    diabetes_drug_records: str = "all",
     exclude_metformin_only_prediabetes_pcos: bool | str = False,
     min_admit_date: Any = None,
     max_admit_date: Any = None,
@@ -1877,6 +1897,11 @@ def define_study_cohort(
         (branded drugs and combinations included). ``rxnorm_cuis`` matches descendants of the RxNorm concepts of
         ``diabetes_rxnorm_cuis`` (a list of CUIs, or a text/CSV file with one per line, e.g. the SAS extraction's list).
         The last two need the vocabulary on the connection.
+    diabetes_drug_records : {"all", "prescribed"}, default "all"
+        Drug records the medication arm reads. ``all`` (default, unchanged) takes every ``drug_exposure`` row, doses given in
+        hospital and dispensings included. ``prescribed`` takes prescriptions only (``drug_type_concept_id`` 32838, 38000177 or
+        32817), as the SAS extraction did; a prescription written during a hospital stay counts. An error when the database has
+        no prescription record. Only the medication arm changes, not the metformin-only exclusion.
     exclude_metformin_only_prediabetes_pcos : bool or {"icd10", "snomed", "both"}, default False
         Drop patients whose only diabetes drug is metformin and who have prediabetes or PCOS and no diabetes diagnosis
         (see :func:`omop_etl.exclusions.find_metformin_only_prediabetes_pcos`). ``True`` means ``"icd10"`` (PCOS = ICD-10
@@ -2076,6 +2101,7 @@ def define_study_cohort(
     oid = _resolve_outcome_cohort_id(outcome_cohort_id, outcome, cohort_id)
     mf_pcos = _resolve_metformin_pcos(exclude_metformin_only_prediabetes_pcos)
     drug_ancestors, drug_ca = _resolve_diabetes_drug_rule(con, diabetes_drug_rule, diabetes_rxnorm_cuis, schema)
+    drug_records = _resolve_diabetes_drug_records(con, diabetes_drug_records, schema)
     diabetes_ca = None
     if require_diabetes:
         from omop_etl.exclusions import resolve_concept_ancestor_ref
@@ -2089,6 +2115,7 @@ def define_study_cohort(
         verified=verified, evidence=tuple(evidence), rule=rule, seed=seed_n,
         require_diabetes=bool(require_diabetes), diabetes_drug_rule=diabetes_drug_rule,
         diabetes_drug_ancestors=drug_ancestors, concept_ancestor_ref=drug_ca, diabetes_ancestor_ref=diabetes_ca,
+        diabetes_drug_records=drug_records,
         metformin_only_pcos=mf_pcos,
         one_per_patient=one_per_patient, death_completes_followup=population,
     )
@@ -3138,11 +3165,12 @@ def build_ederri_diabetes_cohort(
     still_in_hospital_status: str | Sequence[str] | None = ("SH",),
     diabetes_drug_rule: str = "names",
     diabetes_rxnorm_cuis: Sequence[str | int] | str | os.PathLike | None = None,
+    diabetes_drug_records: str = "all",
     exclude_metformin_only_prediabetes_pcos: bool | str = False,
 ) -> pd.DataFrame:
     """Builds the authoritative eDERRI diabetes inclusion cohort (FR-A6).
 
-    ``diabetes_drug_rule`` / ``diabetes_rxnorm_cuis`` choose the medication arm and
+    ``diabetes_drug_rule`` / ``diabetes_rxnorm_cuis`` / ``diabetes_drug_records`` choose the medication arm and
     ``exclude_metformin_only_prediabetes_pcos`` drops metformin-only prediabetes / PCOS patients; see
     :func:`define_study_cohort`.
 
@@ -3172,6 +3200,7 @@ def build_ederri_diabetes_cohort(
         still_in_hospital_status=still_in_hospital_status,
         diabetes_drug_rule=diabetes_drug_rule,
         diabetes_rxnorm_cuis=diabetes_rxnorm_cuis,
+        diabetes_drug_records=diabetes_drug_records,
         exclude_metformin_only_prediabetes_pcos=exclude_metformin_only_prediabetes_pcos,
         random_state=random_state,
         persist_keys=persist_keys,
