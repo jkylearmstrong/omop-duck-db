@@ -71,6 +71,10 @@ def main(argv=None) -> int:
     p.add_argument("--diabetes-rxnorm-cuis", metavar="FILE",
                    help="find the diabetes drugs of the phenotype by code instead of by name: a file of RxNorm CUIs (these "
                         "codes only, nothing below them), read from prescriptions only, as the SAS extraction did. The cohort changes, so the features are extracted again")
+    p.add_argument("--not-pregnant-prescriptions", action="store_true",
+                   help="with --diabetes-rxnorm-cuis: a prescription within 280 days of a pregnancy or birth code does not count on its own")
+    p.add_argument("--metformin-only-keep-hba1c", action="store_true",
+                   help="keep patients of the metformin-only prediabetes / PCOS exclusion who have an HbA1c of 6.5 %% or more")
     p.add_argument("--preflight-report", metavar="FILE", help="report of `omop-duckdb preflight run` for these databases; the run stops unless it is cleared")
     p.add_argument("--preflight-overrides", metavar="FILE", help="signed overrides for that report")
     p.add_argument("--save-benchmark", action="store_true",
@@ -133,7 +137,11 @@ def main(argv=None) -> int:
         from omop_etl.cohort import _read_cuis
 
         # the codes, not the path: the run record keeps the list and no folder name
-        cohort.update(diabetes_drug_rule="rxnorm_cuis", diabetes_rxnorm_cuis=_read_cuis(a.diabetes_rxnorm_cuis), diabetes_drug_records="prescribed")
+        cohort.update(diabetes_drug_rule="rxnorm_cuis", diabetes_rxnorm_cuis=_read_cuis(a.diabetes_rxnorm_cuis), diabetes_drug_records="prescribed_not_pregnant" if a.not_pregnant_prescriptions else "prescribed")
+    elif a.not_pregnant_prescriptions:
+        p.error("--not-pregnant-prescriptions needs --diabetes-rxnorm-cuis")
+    if a.metformin_only_keep_hba1c:
+        cohort["metformin_only_keep_hba1c"] = True
     if a.preflight_overrides and not a.preflight_report:
         p.error("--preflight-overrides needs --preflight-report")
     cleared = None

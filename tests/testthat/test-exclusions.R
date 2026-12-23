@@ -85,3 +85,49 @@ test_that("the medication arm can read prescriptions only, as the SAS extraction
   expect_equal(attr(rx, "definition")$diabetes_drug_records, "prescribed")
   expect_equal(attr(every, "definition")$diabetes_drug_records, "all")
 })
+
+excl_condition <- function(con, i, pid, day, code) {
+  DBI::dbExecute(con, sprintf("INSERT INTO condition_occurrence (condition_occurrence_id, person_id, condition_concept_id, condition_start_date, condition_type_concept_id, condition_source_value) VALUES (%d, %d, 0, DATE '%s', 0, '%s')", 9000L + i, pid, day, code))
+}
+excl_hba1c <- function(con, i, pid, day, value) {
+  DBI::dbExecute(con, sprintf("INSERT INTO measurement (measurement_id, person_id, measurement_concept_id, measurement_date, measurement_type_concept_id, value_as_number, unit_concept_id) VALUES (%d, %d, 3004410, DATE '%s', 0, %f, 8554)", 9000L + i, pid, day, value))
+}
+
+test_that("a prescription around a pregnancy does not count on its own", {
+  con <- excl_stays()   # stays 2020-03-01 to 2020-03-05; prescriptions 2019-01-01, so the window is 2018-03-27 to 2019-10-08
+  for (i in c(MET_BRAND, INSULIN)) {
+    DBI::dbExecute(con, sprintf("INSERT INTO concept (concept_id, concept_name, domain_id, vocabulary_id, concept_class_id, concept_code, valid_start_date, valid_end_date) VALUES (%.0f, 'x', 'Drug', 'RxNorm', 'Ingredient', '%.0f', DATE '1970-01-01', DATE '2099-12-31')", i, i))
+  }
+  DBI::dbExecute(con, "UPDATE drug_exposure SET drug_type_concept_id = 32838")
+  found <- function(records = "prescribed_not_pregnant") {
+    sort(ederri(con, diabetes_drug_rule = "rxnorm_cuis", diabetes_rxnorm_cuis = c(MET_BRAND, INSULIN), diabetes_drug_records = records)$subject_id)
+  }
+  base <- found("prescribed")
+  expect_true(all(c(1, 3, 5, 7) %in% base))
+  excl_condition(con, 1, 1, "2019-10-09", "O80"); excl_condition(con, 2, 5, "2019-05-01", "P07.3"); excl_condition(con, 3, 7, "2019-05-01", "63012345")
+  expect_equal(found(), base)
+  excl_condition(con, 4, 1, "2019-05-01", "O80"); excl_condition(con, 5, 3, "2018-06-01", "Z34.90")
+  excl_condition(con, 6, 5, "2019-10-08", "650"); excl_condition(con, 7, 7, "2018-03-27", "V22.1")
+  expect_equal(found("prescribed"), base)
+  expect_equal(found(), sort(setdiff(base, c(1, 3, 5, 7))))
+  excl_hba1c(con, 1, 1, "2019-06-01", 6.5); excl_hba1c(con, 2, 5, "2019-06-01", 6.4)
+  expect_equal(found(), sort(setdiff(base, c(3, 5, 7))))
+  DBI::dbExecute(con, "UPDATE drug_exposure SET drug_exposure_start_date = DATE '2020-02-20'")
+  DBI::dbExecute(con, "DELETE FROM condition_occurrence WHERE condition_occurrence_id >= 9000")
+  excl_condition(con, 1, 3, "2020-03-06", "O80"); excl_condition(con, 2, 5, "2020-03-05", "O80")
+  got <- found()
+  expect_true(3 %in% got && !5 %in% got)   # a code after discharge is not used
+})
+
+test_that("a high HbA1c keeps a metformin-only patient", {
+  con <- excl_stays()
+  DBI::dbExecute(con, "UPDATE drug_exposure SET drug_source_value = 'metformin' WHERE drug_concept_id IN (1000001, 1503297, 1000002)")
+  excl_hba1c(con, 1, 1, "2019-06-01", 6.5); excl_hba1c(con, 2, 2, "2019-06-01", 6.4)
+  expect_equal(find_metformin_only_prediabetes_pcos(con)$person_id, c(1, 2, 9))
+  expect_equal(find_metformin_only_prediabetes_pcos(con, keep_hba1c = TRUE)$person_id, c(2, 9))
+  expect_false(1 %in% ederri(con, exclude_metformin_only_prediabetes_pcos = TRUE)$subject_id)
+  out <- ederri(con, exclude_metformin_only_prediabetes_pcos = TRUE, metformin_only_keep_hba1c = TRUE)
+  expect_true(1 %in% out$subject_id && !2 %in% out$subject_id)
+  expect_true(attr(out, "definition")$metformin_only_keep_hba1c)
+  expect_error(ederri(con, metformin_only_keep_hba1c = TRUE), "needs exclude_metformin_only")
+})

@@ -589,9 +589,10 @@ class _StudySpec:
     diabetes_drug_rule: str = "names"                  # names | atc_a10 | rxnorm_cuis (medication arm of the phenotype)
     diabetes_drug_ancestors: tuple[int, ...] = ()     # atc_a10: the ancestor concept; rxnorm_cuis: the listed concepts
     concept_ancestor_ref: str | None = None           # resolved concept_ancestor table for those rules
-    diabetes_drug_records: str = "all"                # all | prescribed (drug records the medication arm reads)
+    diabetes_drug_records: str = "all"                # all | prescribed | prescribed_not_pregnant (drug records the medication arm reads)
     diabetes_ancestor_ref: str | None = None          # the same for the diagnosis arm (None: listed concept ids only)
     metformin_only_pcos: str | None = None            # PCOS concept set of the metformin-only exclusion, or None
+    metformin_only_keep_hba1c: bool = False           # an HbA1c >= 6.5 % keeps a patient of that exclusion
     one_per_patient: bool = True                      # False keeps every eligible stay (adds stay_rank)
     visit_table: str | None = None                    # stands in for visit_occurrence (the merged episodes of merge_episodes_days)
     death_completes_followup: bool = False            # readmission_estimand="population": a death after discharge verifies follow-up
@@ -633,7 +634,7 @@ _STUDY_METFORMIN_TABLE = "_study_metformin_only"
 
 _DIABETES_DRUG_RULES = ("names", "atc_a10", "rxnorm_cuis")
 _ATC_A10_CONCEPT = 21600712
-_DIABETES_DRUG_RECORDS = ("all", "prescribed")
+_DIABETES_DRUG_RECORDS = ("all", "prescribed", "prescribed_not_pregnant")
 #: Drug types that are prescriptions: EHR prescription, prescription written, EHR (as in ``integrity``'s drug-type check).
 _PRESCRIBED_DRUG_TYPES = (32838, 38000177, 32817)
 
@@ -688,13 +689,13 @@ def _resolve_diabetes_drug_rule(con, rule: Any, cuis: Any, schema: str | None) -
 
 
 def _resolve_diabetes_drug_records(con, records: Any, schema: str | None) -> str:
-    """Validates ``diabetes_drug_records``; 'prescribed' on a database without one prescription is an error, not an empty arm."""
+    """Validates ``diabetes_drug_records``; a prescriptions-only choice on a database without one is an error, not an empty arm."""
     if records not in _DIABETES_DRUG_RECORDS:
         raise ValueError(f"diabetes_drug_records must be one of {_DIABETES_DRUG_RECORDS}; got {records!r}.")
-    if records == "prescribed":
+    if records != "all":
         table = f"{schema}.drug_exposure" if schema else "drug_exposure"
         if fetchone(con.execute(f"SELECT 1 FROM {table} WHERE drug_type_concept_id IN ({_int_list(_PRESCRIBED_DRUG_TYPES)}) LIMIT 1")) is None:
-            raise ValueError("diabetes_drug_records='prescribed': drug_exposure has no prescription record (drug_type_concept_id "
+            raise ValueError(f"diabetes_drug_records={records!r}: drug_exposure has no prescription record (drug_type_concept_id "
                              f"{_int_list(_PRESCRIBED_DRUG_TYPES)}), so the medication criterion would find nobody.")
     return records
 
@@ -711,7 +712,7 @@ def _create_metformin_only_table(con, spec: "_StudySpec") -> None:
                                      "built with the vocabulary. Attach or load the vocabulary (e.g. omop_connect()).", "vocabulary"),
                       stacklevel=3)
     con.execute(f"CREATE OR REPLACE TEMP TABLE {_STUDY_METFORMIN_TABLE} AS SELECT person_id FROM "
-                f"({metformin_only_sql(spec.metformin_only_pcos, spec.schema, ca)})")
+                f"({metformin_only_sql(spec.metformin_only_pcos, spec.schema, ca, spec.metformin_only_keep_hba1c)})")
 
 
 def _warn_unmapped_transfer_discharge(con, spec: "_StudySpec") -> None:
@@ -927,7 +928,8 @@ def _study_conditions(spec: _StudySpec) -> list[tuple[str, str]]:
     if getattr(spec, "require_diabetes", False):
         co, de, meas = _tbl(spec, "condition_occurrence"), _tbl(spec, "drug_exposure"), _tbl(spec, "measurement")
         drug_arm = _diabetes_drug_sql(spec.diabetes_drug_rule, spec.diabetes_drug_ancestors,
-                                      spec.concept_ancestor_ref or _tbl(spec, "concept_ancestor"), spec.diabetes_drug_records)
+                                      spec.concept_ancestor_ref or _tbl(spec, "concept_ancestor"), spec.diabetes_drug_records,
+                                      conditions=co, until="v.visit_end_date")
         conds.append((
             "eDERRI diabetes phenotype (ICD-9 249/250, ICD-10 E08-E13, antidiabetic medication, or HbA1c >= 6.5%)",
             f"""(
@@ -957,6 +959,9 @@ def _study_conditions(spec: _StudySpec) -> list[tuple[str, str]]:
 
 # The three criteria of the diabetes phenotype, one definition each: the cohort and the run preflight count the same rows.
 _DIABETES_DRUG_NAMES_RE = "(insulin|metformin|glipizide|glyburide|glimepiride|sitagliptin|empagliflozin|dapagliflozin|liraglutide|semaglutide)"
+#: Pregnancy, birth and the weeks after, as ICD-10-CM (O, Z33, Z34, Z36, Z37, Z39, Z3A) and ICD-9-CM (630-679, V22-V24, V27) source codes.
+_PREGNANCY_SOURCE_RE = r"^(O[0-9]|Z3[34679]|Z3A|6[3-7][0-9]([.]?[0-9]{1,2})?$|V2[234]([.]?[0-9]{1,2})?$|V27([.]?[0-9])?$)"
+_PREGNANCY_DAYS = 280
 _HBA1C_CONCEPT_IDS = (3004410, 3005673, 40762352, 3007263, 3034639, 40758583, 40765129, 42869630, 3003309)
 _HBA1C_SOURCE_RE = "(4548-4|41995-2|55454-3|71875-9|4549-2|17856-6|59261-8|62388-4|17855-8|A1C|HBA1C|HbA1c)"
 
@@ -968,7 +973,9 @@ def _diabetes_diagnosis_sql(ancestor_ref: str | None, alias: str = "co") -> str:
             f"OR regexp_matches(COALESCE({alias}.condition_source_value, ''), '^(249|250|E08|E09|E10|E11|E12|E13)')")
 
 
-def _diabetes_drug_sql(rule: str, ancestors: Sequence[int], concept_ancestor: str | None, records: str, alias: str = "de") -> str:
+def _diabetes_drug_sql(rule: str, ancestors: Sequence[int], concept_ancestor: str | None, records: str, alias: str = "de",
+                       *, conditions: str = "condition_occurrence", until: str | None = None) -> str:
+    """The medication criterion. ``until``: the last day a pregnancy code may carry, so that a stay is not judged by later records."""
     if rule == "names":
         sql = f"regexp_matches(lower(COALESCE({alias}.drug_source_value, '')), '{_DIABETES_DRUG_NAMES_RE}')"
     elif rule == "rxnorm_cuis":                       # the listed codes themselves: a broad code on the list must not bring in other drugs
@@ -976,7 +983,15 @@ def _diabetes_drug_sql(rule: str, ancestors: Sequence[int], concept_ancestor: st
     else:
         sql = (f"{alias}.drug_concept_id IN (SELECT descendant_concept_id FROM {concept_ancestor} "
                f"WHERE ancestor_concept_id IN ({_int_list(ancestors)}))")
-    return f"{alias}.drug_type_concept_id IN ({_int_list(_PRESCRIBED_DRUG_TYPES)}) AND {sql}" if records == "prescribed" else sql
+    if records == "all":
+        return sql
+    sql = f"{alias}.drug_type_concept_id IN ({_int_list(_PRESCRIBED_DRUG_TYPES)}) AND {sql}"
+    if records == "prescribed":
+        return sql
+    day, bound = f"{alias}.drug_exposure_start_date", "" if until is None else f" AND pc.condition_start_date <= {until}"
+    return (f"{sql} AND NOT EXISTS (SELECT 1 FROM {conditions} pc WHERE pc.person_id = {alias}.person_id "
+            f"AND pc.condition_start_date BETWEEN {day} - {_PREGNANCY_DAYS} AND {day} + {_PREGNANCY_DAYS}{bound} "
+            f"AND regexp_matches(upper(trim(COALESCE(pc.condition_source_value, ''))), '{_PREGNANCY_SOURCE_RE}'))")
 
 
 def _hba1c_row_sql(alias: str = "m") -> str:
@@ -1770,6 +1785,7 @@ def _study_definition(spec, *, visit_ids, outcome_ids, death_ids, sources, trans
         "diabetes_drug_rule": diabetes_drug_rule,
         "diabetes_drug_records": spec.diabetes_drug_records,
         "exclude_metformin_only_prediabetes_pcos": spec.metformin_only_pcos,
+        "metformin_only_keep_hba1c": spec.metformin_only_keep_hba1c,
         "followup_evidence": list(evidence),
         "readmission_estimand": readmission_estimand,
         "one_per_patient": one_per_patient,
@@ -1816,6 +1832,7 @@ def define_study_cohort(
     diabetes_rxnorm_cuis: Sequence[str | int] | str | os.PathLike | None = None,
     diabetes_drug_records: str = "all",
     exclude_metformin_only_prediabetes_pcos: bool | str = False,
+    metformin_only_keep_hba1c: bool = False,
     min_admit_date: Any = None,
     max_admit_date: Any = None,
     sample_stay_rule: str | None = None,
@@ -1914,16 +1931,22 @@ def define_study_cohort(
         (a list of CUIs, or a text/CSV file with one per line, e.g. the SAS extraction's list) and nothing below them, so the
         list must name the codes the records use (clinical drugs), not only ingredients.
         The last two need the vocabulary on the connection.
-    diabetes_drug_records : {"all", "prescribed"}, default "all"
+    diabetes_drug_records : {"all", "prescribed", "prescribed_not_pregnant"}, default "all"
         Drug records the medication arm reads. ``all`` (default, unchanged) takes every ``drug_exposure`` row, doses given in
         hospital and dispensings included. ``prescribed`` takes prescriptions only (``drug_type_concept_id`` 32838, 38000177 or
         32817), as the SAS extraction did; a prescription written during a hospital stay counts. An error when the database has
-        no prescription record. Only the medication arm changes, not the metformin-only exclusion.
+        no prescription record. ``prescribed_not_pregnant`` also leaves out a prescription with a pregnancy or birth code (ICD-10-CM
+        O, Z33, Z34, Z36, Z37, Z39, Z3A; ICD-9-CM 630-679, V22-V24, V27 in ``condition_source_value``) within 280 days of it, up
+        to the discharge of the stay; a diagnosis, an HbA1c of 6.5 % or more or another prescription still qualifies the patient.
+        Only the medication arm changes, not the metformin-only exclusion.
     exclude_metformin_only_prediabetes_pcos : bool or {"icd10", "snomed", "both"}, default False
         Drop patients whose only diabetes drug is metformin and who have prediabetes or PCOS and no diabetes diagnosis
         (see :func:`omop_etl.exclusions.find_metformin_only_prediabetes_pcos`). ``True`` means ``"icd10"`` (PCOS = ICD-10
         E28.2 / "Polycystic ovary syndrome"); ``"snomed"`` uses SNOMED 69878008 / "Polycystic ovary". Adds the attrition
         step "Not metformin-only prediabetes / PCOS (patient-level)".
+    metformin_only_keep_hba1c : bool, default False
+        Keep a patient of that exclusion who has an HbA1c of 6.5 % or more at any time (same rows and unit rules as the HbA1c
+        criterion). Needs ``exclude_metformin_only_prediabetes_pcos``.
     min_admit_date, max_admit_date : str, date or None, default None
         Calendar bounds on the index admission date (inclusive), e.g. ``min_admit_date="2010-01-01"``,
         ``max_admit_date="2022-09-30"``. They are shorthand for ``study_window=(min_admit_date, max_admit_date)`` and are
@@ -2117,6 +2140,8 @@ def define_study_cohort(
         evidence = tuple(evidence) + (() if "death" in evidence else ("death",))
     oid = _resolve_outcome_cohort_id(outcome_cohort_id, outcome, cohort_id)
     mf_pcos = _resolve_metformin_pcos(exclude_metformin_only_prediabetes_pcos)
+    if metformin_only_keep_hba1c and mf_pcos is None:
+        raise ValueError("metformin_only_keep_hba1c=True needs exclude_metformin_only_prediabetes_pcos.")
     drug_ancestors, drug_ca = _resolve_diabetes_drug_rule(con, diabetes_drug_rule, diabetes_rxnorm_cuis, schema)
     drug_records = _resolve_diabetes_drug_records(con, diabetes_drug_records, schema)
     diabetes_ca = None
@@ -2133,7 +2158,7 @@ def define_study_cohort(
         require_diabetes=bool(require_diabetes), diabetes_drug_rule=diabetes_drug_rule,
         diabetes_drug_ancestors=drug_ancestors, concept_ancestor_ref=drug_ca, diabetes_ancestor_ref=diabetes_ca,
         diabetes_drug_records=drug_records,
-        metformin_only_pcos=mf_pcos,
+        metformin_only_pcos=mf_pcos, metformin_only_keep_hba1c=bool(metformin_only_keep_hba1c),
         one_per_patient=one_per_patient, death_completes_followup=population,
     )
     spec, merge_n = _apply_episode_merge(con, spec, merge_episodes_days, visit_ids, outcome_ids)
@@ -3184,12 +3209,13 @@ def build_ederri_diabetes_cohort(
     diabetes_rxnorm_cuis: Sequence[str | int] | str | os.PathLike | None = None,
     diabetes_drug_records: str = "all",
     exclude_metformin_only_prediabetes_pcos: bool | str = False,
+    metformin_only_keep_hba1c: bool = False,
 ) -> pd.DataFrame:
     """Builds the authoritative eDERRI diabetes inclusion cohort (FR-A6).
 
     ``diabetes_drug_rule`` / ``diabetes_rxnorm_cuis`` / ``diabetes_drug_records`` choose the medication arm and
-    ``exclude_metformin_only_prediabetes_pcos`` drops metformin-only prediabetes / PCOS patients; see
-    :func:`define_study_cohort`.
+    ``exclude_metformin_only_prediabetes_pcos`` drops metformin-only prediabetes / PCOS patients
+    (``metformin_only_keep_hba1c`` keeps those with an HbA1c of 6.5 % or more); see :func:`define_study_cohort`.
 
     Stays discharged to another acute-care hospital (``transfer_discharge_concept_ids``, default 8717) are excluded;
     AMA discharges are kept. Pass ``()`` to keep transfers. Stays still in hospital at extraction (``still_in_hospital_status``,
@@ -3219,6 +3245,7 @@ def build_ederri_diabetes_cohort(
         diabetes_rxnorm_cuis=diabetes_rxnorm_cuis,
         diabetes_drug_records=diabetes_drug_records,
         exclude_metformin_only_prediabetes_pcos=exclude_metformin_only_prediabetes_pcos,
+        metformin_only_keep_hba1c=metformin_only_keep_hba1c,
         random_state=random_state,
         persist_keys=persist_keys,
         cohort_definition_id=cohort_definition_id,

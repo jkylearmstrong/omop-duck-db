@@ -4,7 +4,12 @@
 \alias{find_metformin_only_prediabetes_pcos}
 \title{Metformin-only prediabetes / PCOS patients}
 \usage{
-find_metformin_only_prediabetes_pcos(con, pcos = "icd10", schema = NULL)
+find_metformin_only_prediabetes_pcos(
+  con,
+  pcos = "icd10",
+  schema = NULL,
+  keep_hba1c = FALSE
+)
 }
 \arguments{
 \item{con}{A DBI connection to an OMOP DuckDB.}
@@ -12,6 +17,8 @@ find_metformin_only_prediabetes_pcos(con, pcos = "icd10", schema = NULL)
 \item{pcos}{PCOS concept set: \code{"icd10"} (default), \code{"snomed"} or \code{"both"}.}
 
 \item{schema}{Optional schema holding the CDM tables.}
+
+\item{keep_hba1c}{\code{TRUE} leaves out patients with an HbA1c of 6.5 \% or more at any time, who then stay in the study. Default \code{FALSE}.}
 }
 \value{
 A data frame with \code{person_id}, \code{has_prediabetes} and \code{has_pcos}.
