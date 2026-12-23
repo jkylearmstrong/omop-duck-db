@@ -375,7 +375,7 @@ run_codelist_diagnostics <- function(cdm_path,
   con <- DBI::dbConnect(duckdb::duckdb(), dbdir = scratch, read_only = FALSE)
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE), add = TRUE)
 
-  codelist <- .extract_codelist_from_cohorts(con, cohorts)
+  codelist <- omopgenerics::newCodelist(.extract_codelist_from_cohorts(con, cohorts))   # CodelistGenerator refuses a plain list
   cdm <- CDMConnector::cdmFromCon(
     con = con,
     cdmSchema = "main",

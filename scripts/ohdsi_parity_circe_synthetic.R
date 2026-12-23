@@ -7,7 +7,7 @@
 if (!"omopduckdb" %in% loadedNamespaces()) suppressMessages(library(omopduckdb))
 parity_root <- Sys.getenv("PARITY_ROOT", ".")
 work <- tempfile("circe_parity_"); dir.create(file.path(work, "definitions"), recursive = TRUE)
-shipped <- list.files(file.path(parity_root, "inst", "cohorts"), pattern = "\\.json$", full.names = TRUE)
+shipped <- list.files(file.path(parity_root, "inst", "cohorts"), pattern = "\\.circe\\.json$", full.names = TRUE)
 stopifnot(length(shipped) > 0, file.copy(shipped, file.path(work, "definitions")))
 set.seed(20261212)
 
