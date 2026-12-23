@@ -68,6 +68,7 @@ test_that("the diabetes medication rule can use ATC A10 or a CUI list", {
 test_that("the medication arm can read prescriptions only, as the SAS extraction did", {
   con <- excl_stays()
   expect_error(ederri(con, diabetes_drug_records = "prescribed"), "no prescription record")
+  expect_error(ederri(con, diabetes_drug_records = "dispensed"), "must be one of")
   expect_error(ederri(con, diabetes_drug_records = "given"), "diabetes_drug_records must")
   for (i in c(MET, INSULIN)) {
     DBI::dbExecute(con, sprintf("INSERT INTO concept (concept_id, concept_name, domain_id, vocabulary_id, concept_class_id, concept_code, valid_start_date, valid_end_date) VALUES (%.0f, 'x', 'Drug', 'RxNorm', 'Ingredient', '%.0f', DATE '1970-01-01', DATE '2099-12-31')", i, i))

@@ -551,6 +551,8 @@ reference:
   - build_manuscript_scaffold
   - export_concept_vocabulary
   - make_pretraining_targets
+  - run_preflight
+  - clear_run
 - subtitle: Default values you can inspect or override
   desc: "Constants, not functions: the code lists, limits and options the functions above use when you do not pass your own."
   contents:

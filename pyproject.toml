@@ -85,6 +85,7 @@ packages = ["python/omop_etl", "python/omop_duck_db"]
 "inst/sql/bigquery_demo_features.sql" = "omop_etl/resources/sql/bigquery_demo_features.sql"
 "inst/sql/bigquery_demo_availability.sql" = "omop_etl/resources/sql/bigquery_demo_availability.sql"
 "inst/sql/duckdb_demo_features.sql" = "omop_etl/resources/sql/duckdb_demo_features.sql"
+"inst/sql/preflight_checks.sql" = "omop_etl/resources/sql/preflight_checks.sql"
 "inst/sql/omop_learn" = "omop_etl/resources/sql/omop_learn"
 "inst/extdata/5.4/duckdb/OMOPCDM_duckdb_5.4_ddl.sql" = "omop_etl/resources/extdata/5.4/duckdb/OMOPCDM_duckdb_5.4_ddl.sql"
 "inst/extdata/comorbidity" = "omop_etl/resources/extdata/comorbidity"
@@ -93,6 +94,7 @@ packages = ["python/omop_etl", "python/omop_duck_db"]
 "inst/extdata/code_lists" = "omop_etl/resources/extdata/code_lists"
 "inst/extdata/physiologic_limits.csv" = "omop_etl/resources/extdata/physiologic_limits.csv"
 "inst/extdata/lab_mappings" = "omop_etl/resources/extdata/lab_mappings"
+"inst/extdata/preflight" = "omop_etl/resources/extdata/preflight"
 "inst/extdata/dqd" = "omop_etl/resources/extdata/dqd"
 "inst/extdata/telemetry_packet.schema.json" = "omop_etl/resources/extdata/telemetry_packet.schema.json"
 

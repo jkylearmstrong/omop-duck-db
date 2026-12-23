@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "study_window": {"start": "", "end": ""},
+  "preset": "package",
+  "package_version": "",
+  "vocabulary_version": "",
+  "sites": [],
+  "diabetes_drug_rule": "names",
+  "diabetes_drug_records": "all",
+  "diabetes_rxnorm_cuis": [],
+  "previous_report": "none",
+  "limits": {
+    "unmapped_conditions": {"warn": 0.02, "fail": 0.10},
+    "unmapped_measurements": {"warn": 0.02, "fail": 0.10},
+    "unmapped_drugs": {"warn": 0.10, "fail": 0.20},
+    "unmapped_procedures": {"warn": 0.05, "fail": 0.15},
+    "discharge_status": {"warn": 0.05, "fail": 0.15},
+    "hba1c_unit": {"warn": 0.005, "fail": 0.02}
+  }
+}

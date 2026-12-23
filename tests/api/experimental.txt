@@ -1,8 +1,11 @@
 # API snapshot for the exports outside the stable API (R and Python) (one name per line, sorted). The API-freeze test fails when EXPERIMENTAL_MODULES in scripts/update_api_snapshot.py adds or drops a name
 # that this file does not. Update it with `python scripts/update_api_snapshot.py` only for a deliberate API change,
 # and note the change in NEWS.md (a removed name breaks code at other sites).
+ClearedRun
 ConsortiumManuscript
 PROTOCOL_COHORT_PARAMS
+PreflightError
+PreflightReport
 RunPrivacyError
 STUDY_DECISIONS
 STUDY_PRESETS
@@ -10,6 +13,7 @@ assign_site_labels
 balanced_training_indices
 build_manuscript_scaffold
 build_study_tables
+clear_run
 compare_workbooks
 deep_oof_predictions
 deep_study_tables
@@ -36,6 +40,7 @@ manuscript_frame
 manuscript_regression
 manuscript_table1
 manuscript_workbook
+measure_preflight_baseline
 missingness_table
 performance_from_predictions
 pin_stays
@@ -43,12 +48,14 @@ plot_cohort_flowchart
 plot_shap_beeswarm
 plot_shap_panels
 random_stay_draw
+read_preflight_report
 read_workbook_tables
 relabel_outputs
 relabel_text
 render_manuscript_document
 render_results_report
 resolve_decisions
+run_preflight
 run_study
 save_site_labels
 seed_sensitivity
@@ -60,3 +67,4 @@ tune_models
 validate_site_labels
 workbook_deltas
 workbook_similarity
+write_preflight_templates

@@ -1,5 +1,17 @@
 # omopduckdb (development version)
 
+- **Run preflight: one gate before a study run (R and Python; experimental).** `run_preflight()` checks every site database, read-only, against a
+  terms file: package and vocabulary versions, required tables, study window, unmapped rows per domain, discharge status, HbA1c units, that each
+  criterion of the diabetes rule finds someone at every site, and any change in how many people meet it. `clear_run()` is the only gate: a check that
+  fails or did not run stops the run unless a signed override names that check, that site and that report. A signed site file can explain exact local codes
+  or set a site's own limit until a review date, and `measure_preflight_baseline()` gives each site its own warning range. Command line:
+  `omop-duckdb preflight templates | baseline | run | clear`. See "Check the databases before a run" in the sister-site guide.
+- **A final run needs a cleared preflight.** `run_study(cleared=)` and `reproduce_study.py --preflight-report` take the cleared preflight and stop
+  when the databases, window, preset, medication rule or package version differ from what was checked. Ordinary runs work without one, and their record says
+  so; `run_record_checks(final=True)` fails without one. Records written by 0.52.0 and earlier releases are judged as before.
+- **Registry: the default limit for score drift is 0.25 instead of 0.20** (`score_psi_max`), the value monthly monitoring already uses. Drift is
+  reported and does not block a promotion unless asked, so no past decision changes.
+
 - **Breaking: `vocabulary_preflight()` no longer passes when it checked nothing (R and Python).** With `drug_exposure`,
   `condition_occurrence` or `measurement` missing, empty or unreadable it returned `passed = TRUE`. It now fails and names the
   table in `issues`; with `fail_fast = TRUE` (the default) that is an error. A database that legitimately lacks a table names

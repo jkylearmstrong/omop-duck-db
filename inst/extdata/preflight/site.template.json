@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "site": "",
+  "local_codes": [
+    {"check": "unmapped_procedures", "code": "", "reason": "", "person": "", "date": "", "review_by": ""}
+  ],
+  "limits": [
+    {"check": "discharge_status", "share": 0, "reason": "", "person": "", "date": "", "review_by": ""}
+  ]
+}

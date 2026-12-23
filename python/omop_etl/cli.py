@@ -151,6 +151,26 @@ def create_parser() -> argparse.ArgumentParser:
     imp.add_argument("--table-map", default=None, help="JSON or CSV mapping CDM table -> server table name.")
     imp.add_argument("--chunksize", type=int, default=500_000)
 
+    pf = subparsers.add_parser("preflight", help="Check the site databases against a terms file before a run, and clear the run.")
+    pf_sub = pf.add_subparsers(dest="preflight_command", required=True)
+    pt = pf_sub.add_parser("templates", help="Write blank terms, site and overrides files.")
+    pt.add_argument("directory")
+    for name, text in (("run", "Run every check, read-only, and write the private report."),
+                       ("baseline", "Write each site's share per quarter, the baseline of its warnings.")):
+        q = pf_sub.add_parser(name, help=text)
+        q.add_argument("--terms", required=True, help="Terms file (JSON).")
+        q.add_argument("--site", action="append", required=True, metavar="LABEL=FILE", help="A site label of the terms file and its database; repeat per site.")
+        q.add_argument("--vocabulary", default=None, help="Separate vocabulary database.")
+        q.add_argument("--site-file", action="append", default=[], metavar="LABEL=FILE", help="A site's signed file of local codes and limits.")
+        q.add_argument("--out", required=True, help="Output file; it holds counts per site, so keep it private.")
+        if name == "run":
+            q.add_argument("--baseline", default=None, help="File written by 'preflight baseline'.")
+            q.add_argument("--previous", default=None, help="Report of the last cleared run.")
+            q.add_argument("--summary", default=None, help="Also write the shareable summary (verdicts only) here.")
+    pc = pf_sub.add_parser("clear", help="Exit 0 when the run may start, 1 with the list of failures when it may not.")
+    pc.add_argument("--report", required=True)
+    pc.add_argument("--overrides", default=None, help="Signed overrides file.")
+
     cs = subparsers.add_parser("check-source", help="Check a source directory against the ETL file/column contract.")
     cs.add_argument("source_dir", help="Directory of <table>.csv / <table>.parquet files.")
     cs.add_argument("--format", choices=["csv", "parquet"], default=None, help="Restrict to one format.")
@@ -492,6 +512,44 @@ def handle_import_omop(args: argparse.Namespace) -> int:
     return 0
 
 
+def handle_preflight(args) -> int:
+    from omop_etl import preflight as pf
+
+    def by_label(pairs):
+        out = {}
+        for x in pairs:
+            label, sep, path = x.partition("=")
+            if not sep or label in out:
+                raise ValueError("--site and --site-file take LABEL=FILE, once per label")
+            out[label] = path
+        return out
+
+    try:
+        if args.preflight_command == "templates":
+            for f in pf.write_preflight_templates(args.directory):
+                print(f"Wrote {f.name}")
+            return 0
+        if args.preflight_command == "clear":
+            pf.clear_run(args.report, args.overrides)
+            print("Cleared: the run may start.")
+            return 0
+        common = dict(vocabulary=args.vocabulary, site_files=by_label(args.site_file))
+        if args.preflight_command == "baseline":
+            pf.measure_preflight_baseline(args.terms, by_label(args.site), args.out, **common)
+            print("Wrote the baseline. Keep it private.")
+            return 0
+        rep = pf.run_preflight(args.terms, by_label(args.site), baseline=args.baseline, previous=args.previous, **common)
+        rep.write(args.out)
+        if args.summary:
+            Path(args.summary).write_text(rep.summary(), encoding="utf-8")
+        print(rep.summary())
+        print(f"report_id: {rep.report_id}\nChecks that block the run: {len(rep.blocking())}")
+        return 1 if rep.blocking() else 0
+    except (pf.PreflightError, ValueError, FileExistsError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+
 def handle_check_source(args: argparse.Namespace) -> int:
     from omop_etl.source_check import check_source, format_report
 
@@ -771,6 +829,8 @@ def main(argv: list[str] | None = None) -> int:
         return handle_import_omop(args)
     if args.command == "check-source":
         return handle_check_source(args)
+    if args.command == "preflight":
+        return handle_preflight(args)
 
     parser.print_help()
     return 0

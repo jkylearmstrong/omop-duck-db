@@ -198,6 +198,10 @@ def check_shell(block: Block) -> None:
             if cmd is None:
                 continue
             text = _help(cmd)
+            nested = re.search(r"\{([\w,-]+)\} \.\.\.", text or "")  # a command with its own subcommands, such as `omop-duckdb preflight run`
+            if nested and rest and rest[0] in nested.group(1).split(","):
+                cmd, rest = (*cmd, rest[0]), rest[1:]
+                text = _help(cmd)
             if text is None:
                 block.findings.append(f"`{' '.join(cmd).replace('-m omop_etl.cli', 'omop-duckdb')} --help` fails (block line {n})")
                 break

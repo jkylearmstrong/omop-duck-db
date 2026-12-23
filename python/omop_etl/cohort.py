@@ -925,17 +925,9 @@ def _study_conditions(spec: _StudySpec) -> list[tuple[str, str]]:
         ))
 
     if getattr(spec, "require_diabetes", False):
-        from omop_etl.clinical_concepts import condition_predicate_ref
         co, de, meas = _tbl(spec, "condition_occurrence"), _tbl(spec, "drug_exposure"), _tbl(spec, "measurement")
-        ca = spec.concept_ancestor_ref or _tbl(spec, "concept_ancestor")
-        if spec.diabetes_drug_rule == "names":
-            drug_arm = ("regexp_matches(lower(COALESCE(de.drug_source_value, '')), "
-                        "'(insulin|metformin|glipizide|glyburide|glimepiride|sitagliptin|empagliflozin|dapagliflozin|liraglutide|semaglutide)')")
-        else:
-            drug_arm = (f"de.drug_concept_id IN (SELECT descendant_concept_id FROM {ca} "
-                        f"WHERE ancestor_concept_id IN ({_int_list(spec.diabetes_drug_ancestors)}))")
-        if spec.diabetes_drug_records == "prescribed":
-            drug_arm = f"de.drug_type_concept_id IN ({_int_list(_PRESCRIBED_DRUG_TYPES)}) AND {drug_arm}"
+        drug_arm = _diabetes_drug_sql(spec.diabetes_drug_rule, spec.diabetes_drug_ancestors,
+                                      spec.concept_ancestor_ref or _tbl(spec, "concept_ancestor"), spec.diabetes_drug_records)
         conds.append((
             "eDERRI diabetes phenotype (ICD-9 249/250, ICD-10 E08-E13, antidiabetic medication, or HbA1c >= 6.5%)",
             f"""(
@@ -943,10 +935,7 @@ def _study_conditions(spec: _StudySpec) -> list[tuple[str, str]]:
                     SELECT 1 FROM {co} co
                     WHERE co.person_id = v.person_id
                       AND co.condition_start_date <= v.visit_start_date
-                      AND (
-                          {condition_predicate_ref(spec.diabetes_ancestor_ref, "diabetes", "co.condition_concept_id")}
-                          OR regexp_matches(COALESCE(co.condition_source_value, ''), '^(249|250|E08|E09|E10|E11|E12|E13)')
-                      )
+                      AND ({_diabetes_diagnosis_sql(spec.diabetes_ancestor_ref)})
                 )
                 OR EXISTS (
                     SELECT 1 FROM {de} de
@@ -959,14 +948,39 @@ def _study_conditions(spec: _StudySpec) -> list[tuple[str, str]]:
                     WHERE m.person_id = v.person_id
                       AND m.measurement_date <= v.visit_start_date
                       AND ({_hba1c_percent_sql('m')}) >= 6.5
-                      AND (
-                          m.measurement_concept_id IN (3004410, 3005673, 40762352, 3007263, 3034639, 40758583, 40765129, 42869630, 3003309)
-                          OR regexp_matches(COALESCE(m.measurement_source_value, ''), '(4548-4|41995-2|55454-3|71875-9|4549-2|17856-6|59261-8|62388-4|17855-8|A1C|HBA1C|HbA1c)')
-                      )
+                      AND ({_hba1c_row_sql('m')})
                 )
             )""",
         ))
     return conds
+
+
+# The three criteria of the diabetes phenotype, one definition each: the cohort and the run preflight count the same rows.
+_DIABETES_DRUG_NAMES_RE = "(insulin|metformin|glipizide|glyburide|glimepiride|sitagliptin|empagliflozin|dapagliflozin|liraglutide|semaglutide)"
+_HBA1C_CONCEPT_IDS = (3004410, 3005673, 40762352, 3007263, 3034639, 40758583, 40765129, 42869630, 3003309)
+_HBA1C_SOURCE_RE = "(4548-4|41995-2|55454-3|71875-9|4549-2|17856-6|59261-8|62388-4|17855-8|A1C|HBA1C|HbA1c)"
+
+
+def _diabetes_diagnosis_sql(ancestor_ref: str | None, alias: str = "co") -> str:
+    from omop_etl.clinical_concepts import condition_predicate_ref
+
+    return (f"{condition_predicate_ref(ancestor_ref, 'diabetes', f'{alias}.condition_concept_id')} "
+            f"OR regexp_matches(COALESCE({alias}.condition_source_value, ''), '^(249|250|E08|E09|E10|E11|E12|E13)')")
+
+
+def _diabetes_drug_sql(rule: str, ancestors: Sequence[int], concept_ancestor: str | None, records: str, alias: str = "de") -> str:
+    if rule == "names":
+        sql = f"regexp_matches(lower(COALESCE({alias}.drug_source_value, '')), '{_DIABETES_DRUG_NAMES_RE}')"
+    else:
+        sql = (f"{alias}.drug_concept_id IN (SELECT descendant_concept_id FROM {concept_ancestor} "
+               f"WHERE ancestor_concept_id IN ({_int_list(ancestors)}))")
+    return f"{alias}.drug_type_concept_id IN ({_int_list(_PRESCRIBED_DRUG_TYPES)}) AND {sql}" if records == "prescribed" else sql
+
+
+def _hba1c_row_sql(alias: str = "m") -> str:
+    """An HbA1c row, by concept or by its source code or name."""
+    return (f"{alias}.measurement_concept_id IN ({_int_list(_HBA1C_CONCEPT_IDS)}) "
+            f"OR regexp_matches(COALESCE({alias}.measurement_source_value, ''), '{_HBA1C_SOURCE_RE}')")
 
 
 # HbA1c concepts / LOINC codes reported in mmol/mol (IFCC): LOINC 59261-8.

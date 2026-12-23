@@ -25,7 +25,7 @@ EXPERIMENTAL = ROOT / "tests" / "api" / "experimental.txt"
 #: Exports defined here are outside the stable API: deep models and the study pipeline. Modules that are not exported at the top level
 #: (blend_bundle, champion, challenger, registry, encounter_fields) are experimental too.
 EXPERIMENTAL_MODULES = ("deep_dataset", "deep_models", "study_run", "study_report", "study_relabel", "manuscript", "manuscript_document",
-                        "manuscript_report", "manuscript_tables")
+                        "manuscript_report", "manuscript_tables", "preflight")
 EXPERIMENTAL_CONSTANTS = ("PROTOCOL_COHORT_PARAMS", "STUDY_DECISIONS", "STUDY_PRESETS")  # of study_run; a constant has no __module__
 COUNTS_RE = re.compile(r"(<!-- api-counts[^>]*-->)(.*?)(<!-- /api-counts -->)", flags=re.S)
 HEADER = ("# API snapshot for the {what} (one name per line, sorted). The API-freeze test fails when {src} adds or drops a name\n"

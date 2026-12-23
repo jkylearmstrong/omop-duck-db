@@ -574,7 +574,8 @@ def run_record_checks(run_json: str | Path | dict, *, final: bool = False, min_b
     privacy scan ran and found nothing; no unexpected data-check finding; the document lacks no format and no value; the
     manuscript cites the omop-duck-db version that ran; the model columns follow the decisions (:func:`model_feature_problems`, for
     a record written by 0.37.1 or later, or any record with ``model_features``). ``final=True`` (the submission run) also needs at
-    least ``min_bootstraps`` bootstrap replicates and an observation-period cap."""
+    least ``min_bootstraps`` bootstrap replicates, an observation-period cap and, for a release that records one, a cleared preflight
+    (:func:`omop_etl.preflight.clear_run`)."""
     import json
 
     r = run_json if isinstance(run_json, dict) else json.loads(Path(run_json).read_text(encoding="utf-8"))
@@ -601,6 +602,8 @@ def run_record_checks(run_json: str | Path | dict, *, final: bool = False, min_b
     if final:
         add("run: final bootstraps", (r.get("bootstraps") or 0) >= min_bootstraps, f"{r.get('bootstraps')} < {min_bootstraps}")
         add("run: final observation-period cap", bool((r.get("observation_period_cap") or {}).get("cap")), "no cap")
+        if "preflight" in r or _version(env) > (0, 52, 0):  # records of 0.52.0 and earlier releases have no such field
+            add("run: final preflight cleared", (r.get("preflight") or {}).get("cleared") is True, "no cleared preflight")
     for x in out:
         if x["ok"]:
             x["detail"] = ""

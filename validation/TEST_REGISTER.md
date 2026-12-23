@@ -111,6 +111,7 @@ such as row-order invariance), **Adversarial** (an attempt to get around a contr
 | FD-06 | 4 bedside scores over sites equal each site scored alone, with person ids that repeat across sites | `tests/test_multisite.py::test_each_site_scores_as_it_does_alone` / `tests/testthat/test-multisite.R` | Single-site run | Independent, Regression | Multi-site fixes |
 | FD-07 | 4 a cohort whose rows cannot be assigned to a site is refused | `tests/test_multisite.py::test_a_cohort_without_a_site_is_refused_when_ids_repeat` / `tests/testthat/test-multisite.R` | Analytical | Adversarial | Multi-site fixes |
 | FD-08 | 4 Table 1 over sites counts stays and patients, per site | `tests/test_multisite.py::test_table1_counts_stays_and_patients_and_keeps_sites_apart` / `tests/testthat/test-multisite.R` | Hand calculation | Analytical, Regression | Multi-site fixes |
+| PF-01 | 4 run preflight: a check that fails, did not run, is missing or was edited blocks the run; an override covers one check at one site of one report; required tables and the vocabulary cannot be overridden; R and Python give the same values | `tests/test_preflight.py` / `tests/testthat/test-preflight.R` | Hand count (shared fixture) | Adversarial, Property | Run preflight |
 
 The *Added in* column is blank (—) for tests that predate this register. IDs are never reused: a new row takes the next free
 number of its prefix.

@@ -908,6 +908,20 @@ __all__ += [
     "route_drug_domains",
 ]
 
+from omop_etl.preflight import (  # noqa: E402
+    ClearedRun,
+    PreflightError,
+    PreflightReport,
+    clear_run,
+    measure_preflight_baseline,
+    read_preflight_report,
+    run_preflight,
+    write_preflight_templates,
+)
+
+__all__ += ["ClearedRun", "PreflightError", "PreflightReport", "clear_run", "measure_preflight_baseline", "read_preflight_report",
+            "run_preflight", "write_preflight_templates"]
+
 from omop_etl.db_build import (  # noqa: E402
     DatabaseBuildNote,
     DatabaseBuildWarning,

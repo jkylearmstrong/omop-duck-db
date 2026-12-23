@@ -548,6 +548,16 @@ def _site_provenance(db_dir: Path, site: str) -> dict[str, Any]:
         con.close()
 
 
+def _verify_cleared(cleared: Any, db: Path, labels: Mapping[str, str], start: str, end: str, preset: str, c_params: Mapping[str, Any]) -> None:
+    """Stops unless ``cleared`` came from the gate and is for this run."""
+    from omop_etl.preflight import ClearedRun, rule_id
+
+    if not isinstance(cleared, ClearedRun):
+        raise TypeError("cleared must be the result of omop_etl.clear_run()")
+    cleared.verify(databases={labels[s]: _site_provenance(db, s)["database_fingerprint"] for s in labels}, window=(start, end), preset=preset,
+                   diabetes_drug_rule=rule_id(c_params.get("diabetes_drug_rule", "names"), c_params.get("diabetes_rxnorm_cuis")), diabetes_drug_records=c_params.get("diabetes_drug_records", "all"))
+
+
 def _pooled_provenance(by_site: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     """The shareable stamp of a multi-site run: this run's versions, the distinct vocabulary releases and package versions the
     features were made with, and one fingerprint over the sorted site fingerprints. No site label is attached to any value:
@@ -1135,7 +1145,7 @@ def _write_run_records(out: Path, priv: Path, *, prefix, labels, sites, start, e
                        bmi_fill_used, sens_summary, observation_period_cap, hgb_from_hct, res, pooled, n_qualifying, n_bootstraps,
                        random_state, timings, c_params, address_table, ruca_crosswalk, sdi_table, sdi_cut_points, transfer_source_values,
                        label_mode, concept_sets, pinned_stays, compare_to, gaps: _GapLog, doc_record, privacy, run_stamp, pooling,
-                       label_seed, run_args) -> None:
+                       label_seed, run_args, cleared=None) -> None:
     """``<prefix>_run.json`` (shareable) and ``<prefix>_run_private.json`` (private_dir: the --sites order and the command line)."""
     from omop_etl.data_gaps import GAP_CAUSES
 
@@ -1169,6 +1179,7 @@ def _write_run_records(out: Path, priv: Path, *, prefix, labels, sites, start, e
                                                                        "known_source_gaps": len(gaps.known_gaps)},
                                                        "document": doc_record, "privacy_check": privacy, "environment": run_environment(),
                                                        "provenance": run_stamp,
+                                                       "preflight": None if cleared is None else cleared.record(),
                                                        "pooling_compatibility": {"checked": sorted(pooling["values"]),
                                                                                  "differences": [d["check"] for d in pooling["differences"]],
                                                                                  "allowed": pooling["allowed"]}}, indent=1, default=str), encoding="utf-8")
@@ -1197,7 +1208,7 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
               manuscript_profile: str | None = None, manuscript_params: Mapping[str, Any] | str | Path | None = None,
               known_source_gaps: Mapping[str, str] | Sequence[str] | str | Path | None = None, observation_period_cap: str | None = None,
               sensitivity: bool = False, sensitivity_seeds: Sequence[int] = tuple(range(1, 11)), save_benchmark: bool = False,
-              export_champion: bool = False, holdout_cutoff: str | None = None) -> dict[str, Any]:
+              export_champion: bool = False, holdout_cutoff: str | None = None, cleared: Any = None) -> dict[str, Any]:
     """Runs the whole study; returns ``{"data": pooled DataFrame, "tables": {...}, "workbook": Path, "files": [...], "comparison": (summary, differences) | None}``.
 
     ``db_dir`` holds ``omop_<site>.duckdb`` per site (and, optionally, ``central_vocabulary.duckdb``). ``site_labels`` maps site to the
@@ -1253,6 +1264,9 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
     ``private_dir``) and runs :func:`omop_etl.study_report.stay_sensitivity`: the random draw repeated with each of
     ``sensitivity_seeds`` and every eligible stay scored with patient-grouped folds. The results go to ``<prefix>_Sensitivity.csv``,
     to ``sensitivity`` in the run record and to the manuscript's sensitivity paragraphs. The primary analysis does not change.
+    ``cleared``: the :class:`omop_etl.preflight.ClearedRun` of this run's preflight. It must be for the same databases, window, preset,
+    medication rule and package version, else the run stops before a site is built. Without it the run works as before and its record says that no
+    preflight was cleared, which :func:`omop_etl.manuscript_checks.run_record_checks` does not accept for a final run.
     **Provenance and pooling (0.49.0).** Each site's features record :func:`omop_etl.run_manifest.run_provenance` of its database
     (package, DuckDB, vocabulary and CDM versions, database fingerprint). Before pooling, the sites must agree on package version,
     DuckDB major.minor, vocabulary release and CDM major.minor (check ``pooling_compatibility``, an error that ``allow_data_gaps`` can accept);
@@ -1280,6 +1294,8 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
     site_labels_arg = site_labels
     out.mkdir(parents=True, exist_ok=True)
     labels = _resolve_run_labels(sites, site_labels, label_seed)
+    if cleared is not None:
+        _verify_cleared(cleared, db, labels, start, end, preset, c_params)
     priv = _private_run_dir(out, private_dir)
     if labels_out is not None:
         save_site_labels(labels, labels_out)
@@ -1447,7 +1463,7 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
                        address_table=address_table, ruca_crosswalk=ruca_crosswalk, sdi_table=sdi_table, sdi_cut_points=sdi_cut_points,
                        transfer_source_values=transfer_source_values, label_mode=_label_mode(site_labels_arg), concept_sets=concept_sets,
                        pinned_stays=pinned_stays, compare_to=compare_to, gaps=gaps, doc_record=doc_record, privacy=privacy,
-                       run_stamp=run_stamp, pooling=pooling, label_seed=label_seed, run_args=run_args)
+                       run_stamp=run_stamp, pooling=pooling, label_seed=label_seed, run_args=run_args, cleared=cleared)
     # last: every shareable file (run record, workbook, CSVs, figures, manuscript) hashed under the run's provenance stamp
     out_manifest = write_output_manifest(out, run_stamp, prefix=prefix)
     files.append(str(out_manifest))
