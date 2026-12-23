@@ -2,21 +2,21 @@
 % Please edit documentation in R/phenotypes.R
 \name{get_phenotype_concept_set}
 \alias{get_phenotype_concept_set}
-\title{Retrieve pre-compiled concept set definition for an OHDSI phenotype}
+\title{One phenotype bundle: ancestor concepts, ICD code prefixes and a ready-made concept set}
 \usage{
 get_phenotype_concept_set(phenotype_name, version = "ohdsi_v2.0")
 }
 \arguments{
-\item{phenotype_name}{Standard phenotype name (e.g., \code{"heart_failure"}, \code{"type_2_diabetes"},
-\code{"sepsis"}, \code{"copd"}, \code{"acute_kidney_injury"}, \code{"atrial_fibrillation"}, \code{"hypertension"},
-\code{"ischemic_stroke"}).}
+\item{phenotype_name}{Bundle name, such as \code{"heart_failure"}; see \code{\link[=list_available_phenotypes]{list_available_phenotypes()}}.}
 
-\item{version}{Bundle version string (default \code{"ohdsi_v2.0"}).}
+\item{version}{Label returned as \code{version} (default \code{"ohdsi_v2.0"}); it does not select a different definition.}
 }
 \value{
-A list containing \code{name}, \code{domain_id}, \code{standard_concept_ids}, \code{icd10_prefixes},
+A list containing \code{name}, \code{domain_id}, \code{standard_concept_ids}, \code{concept_names} (named by concept id), \code{concept_set}
+(an ATLAS / Circe expression with descendants), \code{primary_snomed_id} (the first concept id), \code{icd10_prefixes},
 \code{icd9_prefixes}, \code{description}, and \code{version}.
 }
 \description{
-Retrieve pre-compiled concept set definition for an OHDSI phenotype
+\code{standard_concept_ids} are ancestors, not the full list: a patient has the condition when a record is one of them or a
+descendant. Resolve the full list in your vocabulary with \code{resolve_concept_set(con, bundle$standard_concept_ids)}.
 }

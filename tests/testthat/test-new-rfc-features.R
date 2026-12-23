@@ -12,6 +12,9 @@ test_that("Phenotype bundles are correctly exposed", {
   expect_true(316139 %in% hf$standard_concept_ids)
   expect_true("I50" %in% hf$icd10_prefixes)
   expect_equal(hf$domain_id, "Condition")
+  expect_equal(hf$concept_names[["316139"]], "Heart failure")
+  expect_true(all(vapply(hf$concept_set$items, function(i) i$includeDescendants, logical(1))))
+  expect_false(316866 %in% get_phenotype_concept_set("type_2_diabetes")$standard_concept_ids)
 
   expect_error(get_phenotype_concept_set("non_existent_phenotype"))
 })
