@@ -66,8 +66,9 @@ removes a limitation.
   only O24.0-O24.3 or 648.0 is missed. Neonatal diabetes (P70.2) is below "Diabetes mellitus" and counts, although its code is not
   in the source-code list; the study takes adults only. Without `concept_ancestor`, only
   the listed ids and source codes count.
-- **`get_phenotype_concept_set()` bundles** hold condition ids typed in by hand. At least one is wrong (316866, hypertension, under
-  type 2 diabetes). No other function uses them; do not use their concept ids until they have been checked.
+- **`get_phenotype_concept_set()` bundles** are starting points without clinical review. `standard_concept_ids` are ancestors: use the
+  `concept_set` with descendants. The aortic stenosis bundle has no concept id yet, atrial flutter and rectal cancer are covered by
+  their ICD prefixes only, and the ICD-9 prefix lists are not complete.
 
 - No phenotype has had independent clinical review or reference-standard validation. Circe parity shows the compiler matches
   CirceR; it does not show that a definition captures the intended patients.
