@@ -40,7 +40,10 @@ def _official_names() -> dict[int, str]:
     for r in csv.DictReader(open(EXT / "dqd" / "OMOP_CDMv5.4_Concept_Level.csv", encoding="utf-8")):
         if r["conceptId"].isdigit():
             out[int(r["conceptId"])] = r["conceptName"]
-    return out
+    for r in csv.DictReader(open(ROOT / "tests" / "fixtures" / "confirmed_concept_names.csv", encoding="utf-8")):
+        out[int(r["concept_id"])] = r["concept_name"]   # looked up in a full Athena vocabulary, 2026-12-22
+    from omop_etl.circe_definitions import _C
+    return out | {i: c[0] for i, c in _C.items() if i not in out}
 
 
 NAMES = _official_names()
@@ -81,7 +84,7 @@ def test_unit_conversion_concepts_mean_the_analyte(name):
 
 
 def test_condition_ancestors_have_their_official_name():
-    for table in (cc.CONDITION_ANCESTORS, cc._WITHOUT_ANCESTOR):
+    for table in (cc.CONDITION_ANCESTORS, cc._WITHOUT_ANCESTOR, cc.CONDITION_EXCLUDED):
         for name, ids in table.items():
             for i, label in ids.items():
                 assert NAMES.get(i) == label, f"{name}: concept {i} is {NAMES.get(i)!r}, not {label!r}"
@@ -98,7 +101,7 @@ def test_no_id_serves_two_labs():
 #: Files that may keep a typed list, with the reason.
 _TYPED_LISTS = {
     "measurement_filter": "height, weight and BMI, one or two standard concepts each",
-    "cohort": "the diabetes phenotype of the study cohort, matched on ICD and LOINC source codes as well",
+    "cohort": "the HbA1c ids of the diabetes phenotype (test_study_hba1c_ids_mean_hba1c)",
 }
 
 
@@ -186,6 +189,31 @@ def test_hypertension_is_not_diabetes():
     # below an ancestor in the hierarchy (diabetes and heart failure), and an unrelated condition
     tree = [(201820, 999001), (316139, 999002), (255573, 999003)]
     assert _score("chads_vasc", conditions=[(999001, None), (999002, None), (999003, None)], ancestors=tree) == 2
+
+
+def test_study_hba1c_ids_mean_hba1c():
+    for f in ("python/omop_etl/cohort.py", "R/cohort.R"):
+        ids = re.search(r"m\.measurement_concept_id IN \(([\d, ]+)\)\s+OR", (ROOT / f).read_text(encoding="utf-8")).group(1)
+        for i in map(int, ids.split(",")):
+            assert re.search("hemoglobin a1c", NAMES[i], re.I), f"{f}: concept {i} is {NAMES.get(i)!r}"
+
+
+@pytest.mark.parametrize("vocabulary", [True, False])
+def test_study_diabetes_diagnosis_is_diabetes(vocabulary):
+    """The study cohort counted 435222, a behavior problem of childhood, as diabetes, and only some complications."""
+    tree = [(201820, 999001), (442793, 443731), (442793, 999002), (201820, 4024659), (4024659, 999003),
+            (201820, 999004), (4058243, 999004), (201820, 999005), (444094, 999005)] if vocabulary else []
+    want = {201820, 201826, 443731, 4016045} | ({999001, 999002} if vocabulary else set())
+    got = set()
+    for cid in (201820, 201826, 443731, 4016045, 999001, 999002, 999003, 999004, 999005, 4024659, 4058243, 435222, 316866):
+        con = _cdm(conditions=[(cid, None)], ancestors=tree)
+        con.execute("CREATE TABLE d AS SELECT unnest([%s]) AS cid" % cid)
+        ref = cc._resolve_concept_ancestor(con)[0]
+        if con.execute(f"SELECT count(*) FROM d WHERE {cc.condition_predicate_ref(ref, 'diabetes', 'cid')}").fetchone()[0]:
+            got.add(cid)
+    assert got == want
+    for f in ("python/omop_etl/cohort.py", "R/cohort.R"):
+        assert "435222" not in (ROOT / f).read_text(encoding="utf-8")
 
 
 def test_velocity_labs_are_not_swapped():

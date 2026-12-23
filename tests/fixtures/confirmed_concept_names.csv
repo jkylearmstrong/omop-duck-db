@@ -1,0 +1,13 @@
+concept_id,concept_name,vocabulary_id,concept_code
+201254,Type 1 diabetes mellitus,SNOMED,46635009
+435222,Behavior problem of childhood and adolescence,SNOMED,386817001
+443729,Peripheral circulatory disorder due to type 2 diabetes mellitus,SNOMED,422166005
+443730,Disorder of nervous system due to diabetes mellitus,SNOMED,422088007
+443731,Renal disorder due to type 2 diabetes mellitus,SNOMED,420279001
+443732,Disorder due to type 2 diabetes mellitus,SNOMED,422014003
+443733,Disorder of eye due to type 2 diabetes mellitus,SNOMED,422099009
+443734,Ketoacidosis due to type 2 diabetes mellitus,SNOMED,421750000
+443735,Coma due to diabetes mellitus,SNOMED,420662003
+4016045,Diabetic - good control,SNOMED,170763003
+4058243,"Diabetes mellitus during pregnancy, childbirth and the puerperium",,
+444094,Finding related to pregnancy,,

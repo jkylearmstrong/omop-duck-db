@@ -10,8 +10,8 @@
 #' `"snomed"` = 36683296 / 195501 (SNOMED 69878008, "Polycystic ovary"), `"both"` = all; metformin = RxNorm ingredient 6809
 #' (1503297) and descendants, or the words metformin / glucophage in `drug_source_value`; other diabetes drug = ATC A10
 #' (21600712) descendants that are not ATC A10BA biguanides (21600745), so a metformin combination counts as another drug,
-#' or other diabetes drug names in `drug_source_value`; diabetes = 201820 and descendants, or ICD-9 249/250 / ICD-10
-#' E08-E13 source values. The whole history is used. Without a usable `concept_ancestor` the concept sets shrink to the
+#' or other diabetes drug names in `drug_source_value`; diabetes = 201820, its complications
+#' (442793) and descendants, or ICD-9 249/250 / ICD-10 E08-E13 source values. The whole history is used. Without a usable `concept_ancestor` the concept sets shrink to the
 #' listed ids and the source-value patterns, with a warning.
 #'
 #' @param con A DBI connection to an OMOP DuckDB.
@@ -95,7 +95,7 @@ WHERE (m.person_id IN (SELECT person_id FROM prediab) OR m.person_id IN (SELECT 
   AND m.person_id NOT IN (SELECT person_id FROM other)
   AND m.person_id NOT IN (SELECT person_id FROM dm)
 ORDER BY m.person_id
-", pre, pre, .mf_concept_set(ca, prediabetes), .mf_concept_set(ca, pcos_ids), .mf_concept_set(ca, 201820L),
+", pre, pre, .mf_concept_set(ca, prediabetes), .mf_concept_set(ca, pcos_ids), .mf_concept_set(ca, c(201820L, 442793L)),
           .mf_concept_set(ca, 1503297L), other_set, pcos_src, other_words)
 }
 

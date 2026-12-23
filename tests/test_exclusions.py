@@ -126,7 +126,8 @@ def test_metformin_only_exclusion_in_the_cohort_and_attrition():
 def test_diabetes_medication_rules(tmp_path):
     c = _stay_cdm()
     names = set(_ederri(c)["subject_id"])
-    assert names == {9, 10, 11}                                                 # names rule: metformin source name (9), E11 source code (10), insulin name (11)
+    # a concept below "Diabetes mellitus" (4); names rule: metformin source name (9), insulin name (11); E11 source code (10)
+    assert names == {4, 9, 10, 11}
     # the ATC rule adds everyone with a drug concept under A10 (brands and combinations included)
     atc = set(_ederri(c, diabetes_drug_rule="atc_a10")["subject_id"])
     assert {1, 3, 5, 7, 8, 11}.issubset(atc) and 6 not in atc                   # metformin brands (A10BA) and combos (A10BD) qualify
