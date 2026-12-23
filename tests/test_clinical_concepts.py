@@ -217,6 +217,24 @@ def test_study_diabetes_diagnosis_is_diabetes(vocabulary):
         assert "435222" not in (ROOT / f).read_text(encoding="utf-8")
 
 
+#: Outside every named parent on purpose: a statement that the patient's diabetes is well controlled, and the pregnancy branch that is excluded.
+OUTSIDE_PARENTS = {4016045, 444094}
+
+
+def test_condition_ids_sit_under_their_parent():
+    """``condition_parents.csv`` was read from ``concept_ancestor`` of a full vocabulary; an id it does not hold must be looked up there first."""
+    with open(ROOT / "tests" / "fixtures" / "condition_parents.csv", encoding="utf-8", newline="") as f:
+        found = {(r["condition"], int(r["parent_id"]), int(r["concept_id"])): r["under_parent"] == "yes" for r in csv.DictReader(f)}
+    outside = set()
+    for condition, parents in cc.CONDITION_ANCESTORS.items():
+        for cid in {**cc._WITHOUT_ANCESTOR.get(condition, {}), **cc.CONDITION_EXCLUDED.get(condition, {})}:
+            looked_up = [found.get((condition, parent, cid)) for parent in parents]
+            assert None not in looked_up, f"{condition}: {cid} was never looked up below {sorted(parents)}"
+            if not any(looked_up):
+                outside.add(cid)
+    assert outside == OUTSIDE_PARENTS
+
+
 def test_velocity_labs_are_not_swapped():
     """Chloride has the lower row id: it must not be read as sodium, nor LDL as potassium."""
     con = _cdm(labs=[(3014576, 101.0, None), (3028437, 160.0, None), (3019550, 139.0, None), (3023103, 4.2, None)])
