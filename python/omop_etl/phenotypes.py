@@ -26,7 +26,8 @@ PHENOTYPE_BUNDLES: dict[str, dict[str, Any]] = {
     "heart_failure": {
         "name": "Heart Failure",
         "domain_id": "Condition",
-        "concept_names": {316139: "Heart failure", 314378: "Hypertensive heart disease with congestive heart failure"},
+        "concept_names": {316139: "Heart failure", 314378: "Hypertensive heart disease with congestive heart failure",
+                          40482727: "Combined systolic and diastolic dysfunction"},
         "primary_snomed_id": 316139,
         "icd10_prefixes": ["I50", "I50.1", "I50.2", "I50.3", "I50.4", "I50.9", "I11.0", "I13.0", "I13.2"],
         "icd9_prefixes": ["428.0", "428.1", "428.2", "428.3", "428.4", "428.9"],
@@ -44,7 +45,8 @@ PHENOTYPE_BUNDLES: dict[str, dict[str, Any]] = {
     "copd": {
         "name": "Chronic Obstructive Pulmonary Disease",
         "domain_id": "Condition",
-        "concept_names": {255573: "Chronic obstructive pulmonary disease", 261325: "Pulmonary emphysema"},
+        "concept_names": {255573: "Chronic obstructive pulmonary disease", 261325: "Pulmonary emphysema",
+                          258780: "Emphysematous bronchitis", 46270376: "Acute exacerbation of chronic obstructive bronchitis"},
         "primary_snomed_id": 255573,
         "icd10_prefixes": ["J44", "J44.0", "J44.1", "J44.9", "J43"],
         "icd9_prefixes": ["491.2", "492.8", "496"],
@@ -53,7 +55,8 @@ PHENOTYPE_BUNDLES: dict[str, dict[str, Any]] = {
     "acute_kidney_injury": {
         "name": "Acute Kidney Injury",
         "domain_id": "Condition",
-        "concept_names": {197320: "Acute kidney injury", 432961: "Acute renal papillary necrosis with renal failure"},
+        "concept_names": {197320: "Acute kidney injury", 432961: "Acute renal papillary necrosis with renal failure",
+                          444044: "Acute tubular necrosis"},
         "primary_snomed_id": 197320,
         "icd10_prefixes": ["N17", "N17.0", "N17.1", "N17.2", "N17.8", "N17.9"],
         "icd9_prefixes": ["584.5", "584.6", "584.7", "584.8", "584.9"],
@@ -62,7 +65,7 @@ PHENOTYPE_BUNDLES: dict[str, dict[str, Any]] = {
     "atrial_fibrillation": {
         "name": "Atrial Fibrillation & Flutter",
         "domain_id": "Condition",
-        "concept_names": {313217: "Atrial fibrillation"},
+        "concept_names": {313217: "Atrial fibrillation", 314665: "Atrial flutter"},
         "primary_snomed_id": 313217,
         "icd10_prefixes": ["I48", "I48.0", "I48.1", "I48.2", "I48.9", "I48.91", "I48.92"],
         "icd9_prefixes": ["427.31", "427.32"],
@@ -108,7 +111,9 @@ PHENOTYPE_BUNDLES: dict[str, dict[str, Any]] = {
     "rheumatoid_arthritis": {
         "name": "Rheumatoid Arthritis",
         "domain_id": "Condition",
-        "concept_names": {80809: "Rheumatoid arthritis"},
+        "concept_names": {80809: "Rheumatoid arthritis", 81097: "Felty's syndrome",
+                          4102493: "Polyneuropathy in rheumatoid arthritis", 4107913: "Myopathy due to rheumatoid arthritis",
+                          256197: "Rheumatoid lung disease", 4142899: "Subcutaneous rheumatoid nodule"},
         "primary_snomed_id": 80809,
         "icd10_prefixes": ["M05", "M06", "M05.0", "M05.1", "M05.2", "M05.3", "M06.0", "M06.9"],
         "icd9_prefixes": ["714.0", "714.1", "714.2"],
@@ -153,7 +158,8 @@ PHENOTYPE_BUNDLES: dict[str, dict[str, Any]] = {
     "colorectal_cancer": {
         "name": "Colorectal Cancer",
         "domain_id": "Condition",
-        "concept_names": {4180790: "Malignant tumor of colon"},
+        "concept_names": {4180790: "Malignant neoplasm of colon", 443390: "Malignant neoplasm of rectum",
+                          4180792: "Malignant neoplasm of rectosigmoid junction", 432837: "Primary malignant neoplasm of cecum"},
         "primary_snomed_id": 4180790,
         "icd10_prefixes": ["C18", "C19", "C20", "C18.0", "C18.2", "C18.7", "C18.9", "C20"],
         "icd9_prefixes": ["153.0", "153.1", "153.2", "153.3", "153.4", "153.9", "154.0", "154.1"],
@@ -162,7 +168,7 @@ PHENOTYPE_BUNDLES: dict[str, dict[str, Any]] = {
     "lung_cancer": {
         "name": "Malignant Neoplasm of Lung and Bronchus",
         "domain_id": "Condition",
-        "concept_names": {443388: "Malignant tumor of lung"},
+        "concept_names": {443388: "Malignant neoplasm of lung", 257503: "Primary malignant neoplasm of main bronchus"},
         "primary_snomed_id": 443388,
         "icd10_prefixes": ["C34", "C34.0", "C34.1", "C34.2", "C34.3", "C34.8", "C34.9"],
         "icd9_prefixes": ["162.2", "162.3", "162.4", "162.5", "162.8", "162.9"],
@@ -189,7 +195,9 @@ PHENOTYPE_BUNDLES: dict[str, dict[str, Any]] = {
     "venous_thromboembolism": {
         "name": "Venous Thromboembolism (DVT & PE)",
         "domain_id": "Condition",
-        "concept_names": {4133004: "Deep venous thrombosis", 440417: "Pulmonary embolism"},
+        "concept_names": {4133004: "Deep venous thrombosis", 440417: "Pulmonary embolism",
+                          40481089: "Embolism from thrombosis of vein of lower extremity", 46273489: "Thrombosis of vein of upper limb",
+                          435565: "Embolism and thrombosis of the vena cava", 4327889: "Thromboembolism of vein"},
         "primary_snomed_id": 4133004,
         "icd10_prefixes": ["I82", "I82.4", "I82.9", "I26", "I26.0", "I26.9"],
         "icd9_prefixes": ["453.4", "453.8", "453.9", "415.11", "415.19"],
@@ -216,8 +224,8 @@ PHENOTYPE_BUNDLES: dict[str, dict[str, Any]] = {
     "severe_aortic_stenosis": {
         "name": "Severe Aortic Stenosis",
         "domain_id": "Condition",
-        "concept_names": {},
-        "primary_snomed_id": None,
+        "concept_names": {4189343: "Aortic valve stenosis", 313221: "Rheumatic aortic stenosis"},
+        "primary_snomed_id": 4189343,
         "icd10_prefixes": ["I35.0", "I35.2", "I06.0", "I06.2"],
         "icd9_prefixes": ["424.1", "395.0", "395.2"],
         "description": "Aortic valve stenosis (calcific, rheumatic, or non-rheumatic).",

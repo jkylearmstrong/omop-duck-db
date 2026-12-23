@@ -64,11 +64,12 @@ removes a limitation.
 - **Diabetes diagnosis in the study phenotype** follows the vocabulary hierarchy, so its members depend on the vocabulary release.
   Diabetes coded only in pregnancy does not count, gestational or not, so a patient with pre-existing diabetes whose record holds
   only O24.0-O24.3 or 648.0 is missed. Neonatal diabetes (P70.2) is below "Diabetes mellitus" and counts, although its code is not
-  in the source-code list; the study takes adults only. Without `concept_ancestor`, only
+  in the source-code list; so do a few conditions of the newborn of a diabetic mother. The study takes adults only. Without `concept_ancestor`, only
   the listed ids and source codes count.
 - **`get_phenotype_concept_set()` bundles** are starting points without clinical review. `standard_concept_ids` are ancestors: use the
-  `concept_set` with descendants. The aortic stenosis bundle has no concept id yet, atrial flutter and rectal cancer are covered by
-  their ICD prefixes only, and the ICD-9 prefix lists are not complete.
+  `concept_set` with descendants. A bundle does not hold every concept its ICD codes map to: codes that map to a broad
+  concept (such as "Disorder of vein of lower extremity") are left out on purpose, and the ICD-9 prefix lists are not complete. The aortic
+  stenosis bundle does not grade severity.
 
 - No phenotype has had independent clinical review or reference-standard validation. Circe parity shows the compiler matches
   CirceR; it does not show that a definition captures the intended patients.

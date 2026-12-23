@@ -26,6 +26,9 @@
 
 - The nine HbA1c ids of the diabetes phenotype come from a bundled concept set (`cohorts/hba1c_diabetes_phenotype.concept_set.json`) instead of a list
   typed in R, Python and the Circe definitions. The ids are the same, so no cohort changes.
+- **Phenotype bundles filled in** (`get_phenotype_concept_set()`, R and Python): aortic stenosis has concept ids for the first time, atrial flutter and
+  cancer of the rectum, rectosigmoid junction and cecum are included, and heart failure, COPD, acute kidney injury, rheumatoid arthritis, lung cancer and
+  venous thromboembolism take concepts their ICD codes map to. Names and ids were looked up in a full vocabulary. The readmission study does not use them.
 - `scripts/validation/cohort_rule_comparison.py`: how many stays and patients each version of a cohort rule moves, read-only, totals only.
 
 - **Breaking for `diabetes_drug_rule = "rxnorm_cuis"` (opt-in; the default rule and every released result are unchanged): the list is
