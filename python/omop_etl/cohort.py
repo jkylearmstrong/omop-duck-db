@@ -587,7 +587,7 @@ class _StudySpec:
     pinned_keys: bool = False  # prefer stays listed in the _study_pinned_keys temp table (see persist_keys)
     require_diabetes: bool = False
     diabetes_drug_rule: str = "names"                  # names | atc_a10 | rxnorm_cuis (medication arm of the phenotype)
-    diabetes_drug_ancestors: tuple[int, ...] = ()     # ancestor concept ids for the atc_a10 / rxnorm_cuis rules
+    diabetes_drug_ancestors: tuple[int, ...] = ()     # atc_a10: the ancestor concept; rxnorm_cuis: the listed concepts
     concept_ancestor_ref: str | None = None           # resolved concept_ancestor table for those rules
     diabetes_drug_records: str = "all"                # all | prescribed (drug records the medication arm reads)
     diabetes_ancestor_ref: str | None = None          # the same for the diagnosis arm (None: listed concept ids only)
@@ -654,7 +654,7 @@ def _read_cuis(value: Any) -> list[str]:
 
 
 def _resolve_diabetes_drug_rule(con, rule: Any, cuis: Any, schema: str | None) -> tuple[tuple[int, ...], str | None]:
-    """Validates the medication-arm rule of the diabetes phenotype; returns (ancestor ids, concept_ancestor reference)."""
+    """Validates the medication-arm rule of the diabetes phenotype; returns (concept ids, concept_ancestor reference)."""
     if rule not in _DIABETES_DRUG_RULES:
         raise ValueError(f"diabetes_drug_rule must be one of {_DIABETES_DRUG_RULES}; got {rule!r}.")
     if rule != "rxnorm_cuis" and cuis is not None:
@@ -971,6 +971,8 @@ def _diabetes_diagnosis_sql(ancestor_ref: str | None, alias: str = "co") -> str:
 def _diabetes_drug_sql(rule: str, ancestors: Sequence[int], concept_ancestor: str | None, records: str, alias: str = "de") -> str:
     if rule == "names":
         sql = f"regexp_matches(lower(COALESCE({alias}.drug_source_value, '')), '{_DIABETES_DRUG_NAMES_RE}')"
+    elif rule == "rxnorm_cuis":                       # the listed codes themselves: a broad code on the list must not bring in other drugs
+        sql = f"{alias}.drug_concept_id IN ({_int_list(ancestors)})"
     else:
         sql = (f"{alias}.drug_concept_id IN (SELECT descendant_concept_id FROM {concept_ancestor} "
                f"WHERE ancestor_concept_id IN ({_int_list(ancestors)}))")
@@ -1908,8 +1910,9 @@ def define_study_cohort(
     diabetes_drug_rule : {"names", "atc_a10", "rxnorm_cuis"}, default "names"
         Medication arm of ``require_diabetes``. ``names`` (default, unchanged) matches ten drug names in
         ``drug_source_value``. ``atc_a10`` matches ``drug_concept_id`` that descends from ATC A10 in ``concept_ancestor``
-        (branded drugs and combinations included). ``rxnorm_cuis`` matches descendants of the RxNorm concepts of
-        ``diabetes_rxnorm_cuis`` (a list of CUIs, or a text/CSV file with one per line, e.g. the SAS extraction's list).
+        (branded drugs and combinations included). ``rxnorm_cuis`` matches the RxNorm concepts of ``diabetes_rxnorm_cuis``
+        (a list of CUIs, or a text/CSV file with one per line, e.g. the SAS extraction's list) and nothing below them, so the
+        list must name the codes the records use (clinical drugs), not only ingredients.
         The last two need the vocabulary on the connection.
     diabetes_drug_records : {"all", "prescribed"}, default "all"
         Drug records the medication arm reads. ``all`` (default, unchanged) takes every ``drug_exposure`` row, doses given in

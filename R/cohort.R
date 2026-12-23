@@ -800,6 +800,8 @@ get_cohort_summary <- function(con, cohort_id = NULL) {
 .diabetes_drug_sql <- function(rule, ancestors, concept_ancestor, records, a = "de") {
   sql <- if (identical(rule, "names")) {
     sprintf("regexp_matches(lower(COALESCE(%s.drug_source_value, '')), '%s')", a, .DIABETES_DRUG_NAMES_RE)
+  } else if (identical(rule, "rxnorm_cuis")) {   # the listed codes themselves: a broad code on the list must not bring in other drugs
+    sprintf("%s.drug_concept_id IN (%s)", a, .int_list(ancestors))
   } else {
     sprintf("%s.drug_concept_id IN (SELECT descendant_concept_id FROM %s WHERE ancestor_concept_id IN (%s))",
             a, concept_ancestor, .int_list(ancestors))
@@ -1776,8 +1778,8 @@ remap_discharge_status <- function(con, schema = NULL, concept_id = 8717L, dry_r
 #'   medical advice' (now 32216), so on such databases consider passing `4216643`).
 #' @param diabetes_drug_rule Medication arm of `require_diabetes`: `"names"` (default, unchanged: ten drug names in
 #'   `drug_source_value`), `"atc_a10"` (`drug_concept_id` descending from ATC A10 in `concept_ancestor`, branded drugs and
-#'   combinations included) or `"rxnorm_cuis"` (descendants of the RxNorm concepts of `diabetes_rxnorm_cuis`). The last two
-#'   need the vocabulary on the connection.
+#'   combinations included) or `"rxnorm_cuis"` (the RxNorm concepts of `diabetes_rxnorm_cuis` and nothing below them, so the
+#'   list must name the codes the records use, not only ingredients). The last two need the vocabulary on the connection.
 #' @param diabetes_rxnorm_cuis RxNorm CUIs (vector, or a text/CSV file with one per line) for `diabetes_drug_rule = "rxnorm_cuis"`.
 #' @param diabetes_drug_records Drug records the medication arm reads: `"all"` (default, unchanged: every `drug_exposure` row,
 #'   doses given in hospital and dispensings included) or `"prescribed"` (prescriptions only, `drug_type_concept_id` 32838,

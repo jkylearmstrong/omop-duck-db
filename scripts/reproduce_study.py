@@ -69,8 +69,8 @@ def main(argv=None) -> int:
                    help="lab and vital definitions: bundled (this release), legacy_2026_11_11 (the pre-0.29.0 LOINC lists; the delivered_2026_11_11 preset pins them) or an exact bundled version")
     p.add_argument("--age-method", choices=["completed_years", "year_difference"], help="age calculation method in cohort definition")
     p.add_argument("--diabetes-rxnorm-cuis", metavar="FILE",
-                   help="find the diabetes drugs of the phenotype by code instead of by name: a file of RxNorm CUIs (each with everything below "
-                        "it), read from prescriptions only, as the SAS extraction did. The cohort changes, so the features are extracted again")
+                   help="find the diabetes drugs of the phenotype by code instead of by name: a file of RxNorm CUIs (these "
+                        "codes only, nothing below them), read from prescriptions only, as the SAS extraction did. The cohort changes, so the features are extracted again")
     p.add_argument("--preflight-report", metavar="FILE", help="report of `omop-duckdb preflight run` for these databases; the run stops unless it is cleared")
     p.add_argument("--preflight-overrides", metavar="FILE", help="signed overrides for that report")
     p.add_argument("--save-benchmark", action="store_true",

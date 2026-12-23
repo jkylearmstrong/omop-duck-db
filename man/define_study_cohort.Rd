@@ -167,8 +167,8 @@ HbA1c) in the wash-in window; used by \code{\link[=build_ederri_diabetes_cohort]
 
 \item{diabetes_drug_rule}{Medication arm of \code{require_diabetes}: \code{"names"} (default, unchanged: ten drug names in
 \code{drug_source_value}), \code{"atc_a10"} (\code{drug_concept_id} descending from ATC A10 in \code{concept_ancestor}, branded drugs and
-combinations included) or \code{"rxnorm_cuis"} (descendants of the RxNorm concepts of \code{diabetes_rxnorm_cuis}). The last two
-need the vocabulary on the connection.}
+combinations included) or \code{"rxnorm_cuis"} (the RxNorm concepts of \code{diabetes_rxnorm_cuis} and nothing below them, so the
+list must name the codes the records use, not only ingredients). The last two need the vocabulary on the connection.}
 
 \item{diabetes_rxnorm_cuis}{RxNorm CUIs (vector, or a text/CSV file with one per line) for \code{diabetes_drug_rule = "rxnorm_cuis"}.}
 

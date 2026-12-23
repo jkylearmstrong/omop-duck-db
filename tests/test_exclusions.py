@@ -140,10 +140,13 @@ def test_diabetes_medication_rules(tmp_path):
               "visit_type_concept_id) VALUES (12, 12, 9201, DATE '2020-03-01', DATE '2020-03-05', 0)")
     with pytest.warns(UserWarning, match="not RxNorm concepts"):
         cuis = set(_ederri(c, diabetes_drug_rule="rxnorm_cuis", diabetes_rxnorm_cuis=tmp_path / "cuis.txt")["subject_id"])
-    assert 12 not in cuis                                                       # SU has no ancestor row for the ingredient (1000004 -> SU only if listed)
-    c.execute(f"INSERT INTO concept_ancestor VALUES (1000004, {SU}, 0, 0)")
-    cuis = set(_ederri(c, diabetes_drug_rule="rxnorm_cuis", diabetes_rxnorm_cuis=[1000004])["subject_id"])
     assert 12 in cuis and 1 not in cuis
+    # M05, 2026-12-22: only the listed codes count. A broad code (the metformin ingredient) finds its own records, not the brands below it.
+    c.execute("DELETE FROM concept WHERE concept_id = 1503297")
+    c.execute("INSERT INTO concept (concept_id, concept_name, domain_id, vocabulary_id, concept_class_id, concept_code, "
+              "valid_start_date, valid_end_date) VALUES (1503297, 'x', 'Drug', 'RxNorm', 'Ingredient', '6809', DATE '1970-01-01', DATE '2099-12-31')")
+    cuis = set(_ederri(c, diabetes_drug_rule="rxnorm_cuis", diabetes_rxnorm_cuis=[6809])["subject_id"])
+    assert 2 in cuis and not cuis & {1, 5, 7, 8, 12}
     for kw, msg in (({"diabetes_drug_rule": "x"}, "diabetes_drug_rule must"),
                     ({"diabetes_drug_rule": "rxnorm_cuis"}, "needs diabetes_rxnorm_cuis"),
                     ({"diabetes_rxnorm_cuis": [1]}, "only used with")):
@@ -156,13 +159,12 @@ def test_diabetes_medication_rules(tmp_path):
 
 def _listed_drugs(c):
     """A CUI list with metformin and insulin; person 3's insulin becomes a dose given in hospital, person 5's drug a prescription."""
-    for i in (MET, INSULIN):
+    for i in (MET_BRAND, INSULIN):
         c.execute("INSERT INTO concept (concept_id, concept_name, domain_id, vocabulary_id, concept_class_id, concept_code, valid_start_date, "
                   "valid_end_date) VALUES (?, 'x', 'Drug', 'RxNorm', 'Ingredient', ?, DATE '1970-01-01', DATE '2099-12-31')", [i, str(i)])
-    c.execute(f"INSERT INTO concept_ancestor VALUES ({INSULIN}, {INSULIN}, 0, 0)")
     c.execute("DELETE FROM drug_exposure WHERE person_id = 3 AND drug_concept_id <> " + str(INSULIN))
     c.execute("UPDATE drug_exposure SET drug_type_concept_id = CASE WHEN person_id = 3 THEN 38000180 WHEN person_id = 7 THEN 38000175 ELSE 32838 END")
-    return {"diabetes_drug_rule": "rxnorm_cuis", "diabetes_rxnorm_cuis": [MET, INSULIN]}
+    return {"diabetes_drug_rule": "rxnorm_cuis", "diabetes_rxnorm_cuis": [MET_BRAND, INSULIN]}
 
 
 def test_the_medication_arm_can_read_prescriptions_only():

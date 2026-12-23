@@ -54,10 +54,12 @@ test_that("the diabetes medication rule can use ATC A10 or a CUI list", {
   DBI::dbExecute(con, "INSERT INTO visit_occurrence (visit_occurrence_id, person_id, visit_concept_id, visit_start_date, visit_end_date, visit_type_concept_id) VALUES (12, 12, 9201, DATE '2020-03-01', DATE '2020-03-05', 0)")
   cuis_file <- tempfile(fileext = ".txt"); writeLines(c("'1000004'", "'999999'"), cuis_file)
   expect_warning(f <- ederri(con, diabetes_drug_rule = "rxnorm_cuis", diabetes_rxnorm_cuis = cuis_file), "not RxNorm concepts")
-  expect_false(12 %in% f$subject_id)
-  DBI::dbExecute(con, sprintf("INSERT INTO concept_ancestor VALUES (1000004, %.0f, 0, 0)", SU))
-  g <- ederri(con, diabetes_drug_rule = "rxnorm_cuis", diabetes_rxnorm_cuis = 1000004)
-  expect_true(12 %in% g$subject_id && !1 %in% g$subject_id)
+  expect_true(12 %in% f$subject_id && !1 %in% f$subject_id)
+  # M05, 2026-12-22: only the listed codes count. A broad code (the metformin ingredient) finds its own records, not the brands below it.
+  DBI::dbExecute(con, "DELETE FROM concept WHERE concept_id = 1503297")
+  DBI::dbExecute(con, "INSERT INTO concept (concept_id, concept_name, domain_id, vocabulary_id, concept_class_id, concept_code, valid_start_date, valid_end_date) VALUES (1503297, 'x', 'Drug', 'RxNorm', 'Ingredient', '6809', DATE '1970-01-01', DATE '2099-12-31')")
+  g <- ederri(con, diabetes_drug_rule = "rxnorm_cuis", diabetes_rxnorm_cuis = 6809)
+  expect_true(2 %in% g$subject_id && !any(c(1, 5, 7, 8, 12) %in% g$subject_id))
   expect_error(ederri(con, diabetes_drug_rule = "x"), "diabetes_drug_rule must")
   expect_error(ederri(con, diabetes_drug_rule = "rxnorm_cuis"), "needs diabetes_rxnorm_cuis")
   expect_error(ederri(con, diabetes_rxnorm_cuis = 1), "only used with")
@@ -70,15 +72,14 @@ test_that("the medication arm can read prescriptions only, as the SAS extraction
   expect_error(ederri(con, diabetes_drug_records = "prescribed"), "no prescription record")
   expect_error(ederri(con, diabetes_drug_records = "dispensed"), "must be one of")
   expect_error(ederri(con, diabetes_drug_records = "given"), "diabetes_drug_records must")
-  for (i in c(MET, INSULIN)) {
+  for (i in c(MET_BRAND, INSULIN)) {
     DBI::dbExecute(con, sprintf("INSERT INTO concept (concept_id, concept_name, domain_id, vocabulary_id, concept_class_id, concept_code, valid_start_date, valid_end_date) VALUES (%.0f, 'x', 'Drug', 'RxNorm', 'Ingredient', '%.0f', DATE '1970-01-01', DATE '2099-12-31')", i, i))
   }
-  DBI::dbExecute(con, sprintf("INSERT INTO concept_ancestor VALUES (%.0f, %.0f, 0, 0)", INSULIN, INSULIN))
   DBI::dbExecute(con, sprintf("DELETE FROM drug_exposure WHERE person_id = 3 AND drug_concept_id <> %.0f", INSULIN))
   # person 3: a dose given in hospital; person 7: a dispensing; everyone else: a prescription
   DBI::dbExecute(con, "UPDATE drug_exposure SET drug_type_concept_id = CASE WHEN person_id = 3 THEN 38000180 WHEN person_id = 7 THEN 38000175 ELSE 32838 END")
-  every <- ederri(con, diabetes_drug_rule = "rxnorm_cuis", diabetes_rxnorm_cuis = c(MET, INSULIN))
-  rx <- ederri(con, diabetes_drug_rule = "rxnorm_cuis", diabetes_rxnorm_cuis = c(MET, INSULIN), diabetes_drug_records = "prescribed")
+  every <- ederri(con, diabetes_drug_rule = "rxnorm_cuis", diabetes_rxnorm_cuis = c(MET_BRAND, INSULIN))
+  rx <- ederri(con, diabetes_drug_rule = "rxnorm_cuis", diabetes_rxnorm_cuis = c(MET_BRAND, INSULIN), diabetes_drug_records = "prescribed")
   expect_equal(sort(setdiff(every$subject_id, rx$subject_id)), c(3, 7))
   expect_true(all(c(1, 5) %in% rx$subject_id) && all(rx$subject_id %in% every$subject_id))
   expect_equal(attr(rx, "definition")$diabetes_drug_records, "prescribed")

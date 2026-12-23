@@ -17,6 +17,11 @@
   table in `issues`; with `fail_fast = TRUE` (the default) that is an error. A database that legitimately lacks a table names
   the ones it needs in the new `required_tables`. The study run does not call this function, so no result changes.
 
+- **Breaking for `diabetes_drug_rule = "rxnorm_cuis"` (opt-in; the default rule and every released result are unchanged): the list is
+  matched code by code (R and Python).** Each code used to bring in everything below it in the vocabulary, so a few broad codes on a
+  list pulled in thousands of other drugs, statins among them on the extraction's list. The SAS extraction matched the codes
+  themselves, and so does the rule now. A list of ingredients finds nobody whose records name clinical drugs; use `"atc_a10"` for that.
+
 - **The medication criterion of the diabetes phenotype can read prescriptions only (R and Python; opt-in, the default does not change).**
   New argument `diabetes_drug_records = "prescribed"` in `define_study_cohort()` and `build_ederri_diabetes_cohort()`: doses given in
   hospital and dispensings no longer qualify a patient; a prescription written during a hospital stay does. A database without
