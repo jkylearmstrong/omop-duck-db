@@ -1,5 +1,10 @@
 # omopduckdb (development version)
 
+- **Breaking: `vocabulary_preflight()` no longer passes when it checked nothing (R and Python).** With `drug_exposure`,
+  `condition_occurrence` or `measurement` missing, empty or unreadable it returned `passed = TRUE`. It now fails and names the
+  table in `issues`; with `fail_fast = TRUE` (the default) that is an error. A database that legitimately lacks a table names
+  the ones it needs in the new `required_tables`. The study run does not call this function, so no result changes.
+
 - **Wrong labs and conditions in the bedside scores and small feature helpers (results change; the study pipeline is not
   affected).** Several older helpers carried typed lists of concept ids, some of them for another lab. They now use the
   bundled concept sets for labs and the vocabulary hierarchy (`concept_ancestor`) for conditions, in R and Python alike:

@@ -187,7 +187,7 @@ def test_vocab_schema_and_preflight_drug_types():
         """)
 
         # Call vocabulary_preflight with vocab_schema
-        res = vocabulary_preflight(con, required=["RxNorm"], vocab_schema="central_vocab")
+        res = vocabulary_preflight(con, required=["RxNorm"], vocab_schema="central_vocab", required_tables=["drug_exposure"])
         assert res["vocabulary_reachable"] is True
         assert res["concept_count"] == 2
         assert "drug_types" in res

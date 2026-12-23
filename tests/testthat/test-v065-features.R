@@ -41,7 +41,7 @@ test_that("Vocabulary preflight and provenance support vocab_schema and drug typ
       (3, 1, 222, 38000175, '2023-01-03');
   ")
 
-  res <- vocabulary_preflight(con, required = "RxNorm", vocab_schema = "central_vocab")
+  res <- vocabulary_preflight(con, required = "RxNorm", vocab_schema = "central_vocab", required_tables = "drug_exposure")
   expect_true(res$passed)
   expect_true(res$vocabulary_reachable)
   expect_equal(res$concept_count, 2L)
