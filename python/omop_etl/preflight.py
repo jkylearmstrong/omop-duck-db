@@ -3,7 +3,7 @@
 Three steps:
 
 1. A **terms file** (JSON) states what the run is: window, preset, package version, vocabulary release, sites by anonymous label,
-   the diabetes medication rule and the limits. A missing term stops everything before a database is opened.
+   the diabetes medication rule, the observation period cap and the limits. A missing term stops everything before a database is opened.
 2. :func:`run_preflight` opens the databases read-only, counts, and returns a :class:`PreflightReport`.
 3. :func:`clear_run` is the only gate. It returns a :class:`ClearedRun`, or raises :class:`PreflightError` naming every check that
    fails or did not run and has no signed override.
@@ -71,7 +71,7 @@ _BAND_MIN_ROWS, _BAND_MIN_QUARTERS = 1000, 4
 _WINDOW_SLACK_DAYS = 90
 _BLANK_CODES = {"", "ni", "un", "ot", "null", "none", "na", "n/a", "nan", "unknown"}
 _TERMS = ("format", "study_window", "preset", "package_version", "vocabulary_version", "sites", "diabetes_drug_rule",
-          "diabetes_drug_records", "diabetes_rxnorm_cuis", "previous_report", "limits")
+          "diabetes_drug_records", "diabetes_rxnorm_cuis", "observation_period_cap", "previous_report", "limits")
 
 
 class PreflightError(RuntimeError):
@@ -161,6 +161,7 @@ class PreflightReport:
     preset: str
     diabetes_drug_rule: str
     diabetes_drug_records: str
+    observation_period_cap: str
     previous_report: str
     databases: Mapping[str, str]
     checks: tuple[PreflightCheck, ...]
@@ -169,7 +170,7 @@ class PreflightReport:
     @property
     def report_id(self) -> str:
         lines = [f"format|{FORMAT}", self.package_version, self.terms_sha256, *self.window, self.preset, self.diabetes_drug_rule,
-                 self.diabetes_drug_records, self.previous_report]
+                 self.diabetes_drug_records, self.observation_period_cap, self.previous_report]
         lines += [f"{s}|{self.databases[s]}" for s in sorted(self.databases)]
         lines += sorted(c._line() for c in self.checks)
         return "sha256:" + hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
@@ -198,7 +199,7 @@ class PreflightReport:
         rec = {"format": FORMAT, "report_id": self.report_id, "created": self.created, "package_version": self.package_version,
                "terms_sha256": self.terms_sha256, "window": list(self.window), "preset": self.preset,
                "diabetes_drug_rule": self.diabetes_drug_rule, "diabetes_drug_records": self.diabetes_drug_records,
-               "previous_report": self.previous_report, "databases": dict(self.databases),
+               "observation_period_cap": self.observation_period_cap, "previous_report": self.previous_report, "databases": dict(self.databases),
                "checks": [{k: getattr(c, k) for k in _CHECK_FIELDS} for c in self.checks]}
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -208,7 +209,7 @@ class PreflightReport:
 
 _CHECK_FIELDS = ("check", "site", "numerator", "denominator", "explained", "warn_low", "warn", "fail", "verdict")
 _REPORT_KEYS = {"format", "report_id", "created", "package_version", "terms_sha256", "window", "preset", "diabetes_drug_rule",
-                "diabetes_drug_records", "previous_report", "databases", "checks"}
+                "diabetes_drug_records", "observation_period_cap", "previous_report", "databases", "checks"}
 
 
 def read_preflight_report(path: str | Path) -> PreflightReport:
@@ -220,7 +221,7 @@ def read_preflight_report(path: str | Path) -> PreflightReport:
         _exact_keys(c, set(_CHECK_FIELDS), "a check in the preflight report")
         checks.append(PreflightCheck(**{**c, **{k: _count(c[k], k) for k in ("numerator", "denominator", "explained")}}))
     rep = PreflightReport(rec["package_version"], rec["terms_sha256"], (rec["window"][0], rec["window"][1]), rec["preset"], rec["diabetes_drug_rule"],
-                          rec["diabetes_drug_records"], rec["previous_report"], dict(rec["databases"]), tuple(checks), rec["created"])
+                          rec["diabetes_drug_records"], rec["observation_period_cap"], rec["previous_report"], dict(rec["databases"]), tuple(checks), rec["created"])
     if rep.report_id != rec["report_id"]:
         raise ValueError("the preflight report was changed after it was written (its report_id does not match); run the preflight again")
     return rep
@@ -281,8 +282,10 @@ def _read_terms(path: str | Path) -> dict[str, Any]:
     start, end = (_date(t["study_window"][k], f"terms file: study_window {k}") for k in ("start", "end"))
     if start >= end:
         raise ValueError("terms file: study_window must start before it ends")
-    for k in ("preset", "package_version", "vocabulary_version", "previous_report"):
+    for k in ("preset", "package_version", "vocabulary_version", "previous_report", "observation_period_cap"):
         _text(t[k], f"terms file: {k}")
+    if t["observation_period_cap"] != "none" and _date(t["observation_period_cap"], "terms file: observation_period_cap (or 'none')") < end:
+        raise ValueError("terms file: observation_period_cap is before the end of the study window")
     sites = t["sites"]
     if not isinstance(sites, list) or not sites:
         raise ValueError("terms file: sites is missing")
@@ -477,6 +480,12 @@ def _site_checks(con: Any, site: str, terms: Mapping[str, Any], codes: Mapping[s
                                                    end=terms["study_window"]["end"])))
         return int(short), int(stays > 0)
 
+    def period_ends() -> tuple[int, int]:
+        # a pile on or after the cap is what the cap is for: the run reads those periods as ending at the cap
+        got, cap = check_observation_period_ends(con, warn=False), terms["observation_period_cap"]
+        flagged = bool(got.get("flagged")) and (cap == "none" or str(got["end_date"])[:10] < cap)
+        return int(flagged), int(rows("observation_period") > 0)
+
     prov = run_provenance(con)
     # an empty or absent table is a fail, not a check that did not run: the missing table is the finding
     for t in _TABLES:
@@ -495,7 +504,7 @@ def _site_checks(con: Any, site: str, terms: Mapping[str, Any], codes: Mapping[s
     # a database from another builder has no stamp: expected, so only a stale or newer build fails
     take("database_build", lambda: (int(check_database_build(con)["status"] in ("stale", "newer")), 1))
     take("study_window", window)
-    take("observation_period_ends", lambda: (int(bool(check_observation_period_ends(con, warn=False).get("flagged"))), int(rows("observation_period") > 0)))
+    take("observation_period_ends", period_ends)
     for c in _SHARES:
         take(c, lambda c=c: share(c), **_site_limits(c, terms, shares.get(c), bands.get((c, site))))
     for a in _ARMS:
@@ -555,7 +564,7 @@ def run_preflight(terms: str | Path, databases: Mapping[str, str | Path], *, voc
             con.close()
         checks += got
     return PreflightReport(str(version), t["sha256"], (t["study_window"]["start"], t["study_window"]["end"]), t["preset"], rule,
-                           t["diabetes_drug_records"], t["previous_report"], fingerprints, tuple(checks), today.isoformat())
+                           t["diabetes_drug_records"], t["observation_period_cap"], t["previous_report"], fingerprints, tuple(checks), today.isoformat())
 
 
 def measure_preflight_baseline(terms: str | Path, databases: Mapping[str, str | Path], out: str | Path, *, vocabulary: str | Path | None = None,
@@ -609,13 +618,14 @@ class ClearedRun:
                 "n_warnings": sum(c.verdict == WARN for c in self.report.checks), "n_overrides": self.n_overrides}
 
     def verify(self, *, databases: Mapping[str, str | None], window: Sequence[str], preset: str, diabetes_drug_rule: str = "names",
-               diabetes_drug_records: str = "all") -> None:
+               diabetes_drug_records: str = "all", observation_period_cap: str | None = None) -> None:
         """Raises :class:`PreflightError` unless the run about to start is the one that was cleared."""
         from omop_etl.run_manifest import _package_version
 
         r = self.report
         pairs = {"package version": (_package_version(), r.package_version), "study window": (tuple(window), tuple(r.window)), "preset": (preset, r.preset),
                  "diabetes medication rule": ((diabetes_drug_rule, diabetes_drug_records), (r.diabetes_drug_rule, r.diabetes_drug_records)),
+                 "observation period cap": (observation_period_cap or "none", r.observation_period_cap),
                  "sites": (sorted(databases), sorted(r.databases)), "databases": (dict(databases), dict(r.databases))}
         bad = [k for k, (now, was) in pairs.items() if now != was]
         if bad:

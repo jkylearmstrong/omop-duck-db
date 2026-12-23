@@ -22,10 +22,10 @@
 .PF_NEVER_OVERRIDE <- c("vocabulary", paste0("table_", .PF_TABLES))
 .PF_BLANK_CODES <- c("", "ni", "un", "ot", "null", "none", "na", "n/a", "nan", "unknown")
 .PF_TERMS <- c("format", "study_window", "preset", "package_version", "vocabulary_version", "sites", "diabetes_drug_rule",
-               "diabetes_drug_records", "diabetes_rxnorm_cuis", "previous_report", "limits")
+               "diabetes_drug_records", "diabetes_rxnorm_cuis", "observation_period_cap", "previous_report", "limits")
 .PF_FIELDS <- c("check", "site", "numerator", "denominator", "explained", "warn_low", "warn", "fail", "verdict")
 .PF_REPORT <- c("format", "report_id", "created", "package_version", "terms_sha256", "window", "preset", "diabetes_drug_rule",
-                "diabetes_drug_records", "previous_report", "databases", "checks")
+                "diabetes_drug_records", "observation_period_cap", "previous_report", "databases", "checks")
 
 .pf_stop <- function(...) stop(..., call. = FALSE)
 
@@ -76,13 +76,13 @@
                 lim(k$warn_low), lim(k$warn), lim(k$fail), k$verdict, sep = "|")
   sites <- sort(names(r$databases), method = "radix")
   lines <- c(paste0("format|", .PF_FORMAT), r$package_version, r$terms_sha256, r$window, r$preset, r$diabetes_drug_rule, r$diabetes_drug_records,
-             r$previous_report, paste0(sites, "|", unlist(r$databases[sites])), sort(rows, method = "radix"))
+             r$observation_period_cap, r$previous_report, paste0(sites, "|", unlist(r$databases[sites])), sort(rows, method = "radix"))
   paste0("sha256:", .pf_sha(paste(lines, collapse = "\n")))
 }
 
-.pf_report <- function(package_version, terms_sha256, window, preset, rule, records, previous_report, databases, checks, created) {
+.pf_report <- function(package_version, terms_sha256, window, preset, rule, records, cap, previous_report, databases, checks, created) {
   r <- list(package_version = package_version, terms_sha256 = terms_sha256, window = as.character(unlist(window)), preset = preset,
-            diabetes_drug_rule = rule, diabetes_drug_records = records, previous_report = previous_report, databases = databases,
+            diabetes_drug_rule = rule, diabetes_drug_records = records, observation_period_cap = cap, previous_report = previous_report, databases = databases,
             checks = checks, created = created)
   r$report_id <- .pf_report_id(r)
   structure(r, class = "preflight_report")
@@ -126,7 +126,12 @@
   if (.pf_date(t$study_window$start, "terms file: study_window start") >= .pf_date(t$study_window$end, "terms file: study_window end")) {
     .pf_stop("terms file: study_window must start before it ends")
   }
-  for (k in c("preset", "package_version", "vocabulary_version", "previous_report")) if (!.pf_is_text(t[[k]])) .pf_stop("terms file: ", k, " is missing")
+  for (k in c("preset", "package_version", "vocabulary_version", "previous_report", "observation_period_cap")) {
+    if (!.pf_is_text(t[[k]])) .pf_stop("terms file: ", k, " is missing")
+  }
+  if (t$observation_period_cap != "none" && .pf_date(t$observation_period_cap, "terms file: observation_period_cap (or 'none')") < as.Date(t$study_window$end)) {
+    .pf_stop("terms file: observation_period_cap is before the end of the study window")
+  }
   if (!length(t$sites) || !all(vapply(t$sites, .pf_is_text, logical(1)))) .pf_stop("terms file: sites is missing")
   t$sites <- as.character(unlist(t$sites))
   if (any(t$sites != trimws(t$sites) | t$sites == "all" | grepl("[|\n]", t$sites))) {
@@ -302,7 +307,11 @@
     c(as.numeric(w$short), as.numeric(w$stays > 0))
   })
   take("observation_period_ends", function() {
-    c(as.numeric(isTRUE(check_observation_period_ends(con, warn = FALSE)$flagged)), as.numeric(.pf_n(con, "observation_period") > 0))
+    # a pile on or after the cap is what the cap is for: the run reads those periods as ending at the cap
+    got <- check_observation_period_ends(con, warn = FALSE)
+    cap <- terms$observation_period_cap
+    flagged <- isTRUE(got$flagged) && (cap == "none" || as.Date(got$end_date) < as.Date(cap))
+    c(as.numeric(flagged), as.numeric(.pf_n(con, "observation_period") > 0))
   })
   for (k in names(.PF_SHARES)) {
     take(k, function() {
@@ -344,7 +353,7 @@
 #' own warning limits. `write_preflight_templates()` writes blank terms, site and overrides files.
 #'
 #' The **terms file** (JSON) states the window, preset, package version, vocabulary release, sites by anonymous label, the diabetes
-#' medication rule and the limits. A missing term stops everything before a database is opened. The checks: package version,
+#' medication rule, the observation period cap of the run (or `"none"`) and the limits. A missing term stops everything before a database is opened. The checks: package version,
 #' required tables, vocabulary and its release, database build, study window, observation period ends, the share of unmapped rows per
 #' domain, discharge status, HbA1c values not used because of their unit, that each criterion of the diabetes rule finds someone at every
 #' site, and any change in how many people meet it since the previous report.
@@ -391,8 +400,8 @@ run_preflight <- function(terms, databases, vocabulary = NULL, site_files = NULL
     fingerprints[[s]] <- got$fingerprint
     checks[[length(checks) + 1L]] <- got$checks
   }
-  .pf_report(version, t$sha256, c(t$study_window$start, t$study_window$end), t$preset, rule, t$diabetes_drug_records, t$previous_report,
-             fingerprints, do.call(rbind, checks), format(today))
+  .pf_report(version, t$sha256, c(t$study_window$start, t$study_window$end), t$preset, rule, t$diabetes_drug_records, t$observation_period_cap,
+             t$previous_report, fingerprints, do.call(rbind, checks), format(today))
 }
 
 #' @rdname run_preflight
@@ -496,8 +505,8 @@ read_preflight_report <- function(path) {
     k[vapply(k, is.null, logical(1))] <- NA_real_
     do.call(.pf_check, k[.PF_FIELDS])
   })
-  r <- .pf_report(d$package_version, d$terms_sha256, d$window, d$preset, d$diabetes_drug_rule, d$diabetes_drug_records, d$previous_report,
-                  d$databases, do.call(rbind, rows), d$created)
+  r <- .pf_report(d$package_version, d$terms_sha256, d$window, d$preset, d$diabetes_drug_rule, d$diabetes_drug_records, d$observation_period_cap,
+                  d$previous_report, d$databases, do.call(rbind, rows), d$created)
   if (!identical(r$report_id, d$report_id)) {
     .pf_stop("the preflight report was changed after it was written (its report_id does not match); run the preflight again")
   }

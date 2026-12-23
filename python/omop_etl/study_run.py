@@ -548,14 +548,16 @@ def _site_provenance(db_dir: Path, site: str) -> dict[str, Any]:
         con.close()
 
 
-def _verify_cleared(cleared: Any, db: Path, labels: Mapping[str, str], start: str, end: str, preset: str, c_params: Mapping[str, Any]) -> None:
+def _verify_cleared(cleared: Any, db: Path, labels: Mapping[str, str], start: str, end: str, preset: str, c_params: Mapping[str, Any],
+                    observation_period_cap: str | None = None) -> None:
     """Stops unless ``cleared`` came from the gate and is for this run."""
     from omop_etl.preflight import ClearedRun, rule_id
 
     if not isinstance(cleared, ClearedRun):
         raise TypeError("cleared must be the result of omop_etl.clear_run()")
     cleared.verify(databases={labels[s]: _site_provenance(db, s)["database_fingerprint"] for s in labels}, window=(start, end), preset=preset,
-                   diabetes_drug_rule=rule_id(c_params.get("diabetes_drug_rule", "names"), c_params.get("diabetes_rxnorm_cuis")), diabetes_drug_records=c_params.get("diabetes_drug_records", "all"))
+                   diabetes_drug_rule=rule_id(c_params.get("diabetes_drug_rule", "names"), c_params.get("diabetes_rxnorm_cuis")), diabetes_drug_records=c_params.get("diabetes_drug_records", "all"),
+                   observation_period_cap=observation_period_cap)
 
 
 def _pooled_provenance(by_site: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
@@ -1265,7 +1267,7 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
     ``sensitivity_seeds`` and every eligible stay scored with patient-grouped folds. The results go to ``<prefix>_Sensitivity.csv``,
     to ``sensitivity`` in the run record and to the manuscript's sensitivity paragraphs. The primary analysis does not change.
     ``cleared``: the :class:`omop_etl.preflight.ClearedRun` of this run's preflight. It must be for the same databases, window, preset,
-    medication rule and package version, else the run stops before a site is built. Without it the run works as before and its record says that no
+    medication rule, observation period cap and package version, else the run stops before a site is built. Without it the run works as before and its record says that no
     preflight was cleared, which :func:`omop_etl.manuscript_checks.run_record_checks` does not accept for a final run.
     **Provenance and pooling (0.49.0).** Each site's features record :func:`omop_etl.run_manifest.run_provenance` of its database
     (package, DuckDB, vocabulary and CDM versions, database fingerprint). Before pooling, the sites must agree on package version,
@@ -1294,8 +1296,9 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
     site_labels_arg = site_labels
     out.mkdir(parents=True, exist_ok=True)
     labels = _resolve_run_labels(sites, site_labels, label_seed)
+    observation_period_cap = _check_observation_period_cap(observation_period_cap, end, c_params)
     if cleared is not None:
-        _verify_cleared(cleared, db, labels, start, end, preset, c_params)
+        _verify_cleared(cleared, db, labels, start, end, preset, c_params, observation_period_cap)
     priv = _private_run_dir(out, private_dir)
     if labels_out is not None:
         save_site_labels(labels, labels_out)
@@ -1305,7 +1308,6 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
     assess([], allow)  # unknown names are refused before any site is built
     known_gaps = load_known_source_gaps(known_source_gaps)
     gaps = _GapLog(out, prefix, data_gap_threshold, allow, known_gaps, {labels[s_]: s_ for s_ in sites}, check_only)
-    observation_period_cap = _check_observation_period_cap(observation_period_cap, end, c_params)
     scrub = _path_scrub(db, sites, labels)
 
     from omop_etl.concept_sets import concept_set_version_fingerprint, legacy_feature_codes

@@ -2,12 +2,13 @@
 
 - **Run preflight: one gate before a study run (R and Python; experimental).** `run_preflight()` checks every site database, read-only, against a
   terms file: package and vocabulary versions, required tables, study window, unmapped rows per domain, discharge status, HbA1c units, that each
-  criterion of the diabetes rule finds someone at every site, and any change in how many people meet it. `clear_run()` is the only gate: a check that
+  criterion of the diabetes rule finds someone at every site, and any change in how many people meet it. The terms file states the observation period cap
+  of the run, so period ends that pile up on the build date pass when the run cuts them off. `clear_run()` is the only gate: a check that
   fails or did not run stops the run unless a signed override names that check, that site and that report. A signed site file can explain exact local codes
   or set a site's own limit until a review date, and `measure_preflight_baseline()` gives each site its own warning range. Command line:
   `omop-duckdb preflight templates | baseline | run | clear`. See "Check the databases before a run" in the sister-site guide.
 - **A final run needs a cleared preflight.** `run_study(cleared=)` and `reproduce_study.py --preflight-report` take the cleared preflight and stop
-  when the databases, window, preset, medication rule or package version differ from what was checked. Ordinary runs work without one, and their record says
+  when the databases, window, preset, medication rule, observation period cap or package version differ from what was checked. Ordinary runs work without one, and their record says
   so; `run_record_checks(final=True)` fails without one. Records written by 0.52.0 and earlier releases are judged as before.
 - **Registry: the default limit for score drift is 0.25 instead of 0.20** (`score_psi_max`), the value monthly monitoring already uses. Drift is
   reported and does not block a promotion unless asked, so no past decision changes.

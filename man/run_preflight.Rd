@@ -56,7 +56,7 @@ own warning limits. \code{write_preflight_templates()} writes blank terms, site 
 }
 \details{
 The \strong{terms file} (JSON) states the window, preset, package version, vocabulary release, sites by anonymous label, the diabetes
-medication rule and the limits. A missing term stops everything before a database is opened. The checks: package version,
+medication rule, the observation period cap of the run (or \code{"none"}) and the limits. A missing term stops everything before a database is opened. The checks: package version,
 required tables, vocabulary and its release, database build, study window, observation period ends, the share of unmapped rows per
 domain, discharge status, HbA1c values not used because of their unit, that each criterion of the diabetes rule finds someone at every
 site, and any change in how many people meet it since the previous report.

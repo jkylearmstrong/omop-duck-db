@@ -8,6 +8,7 @@
   "diabetes_drug_rule": "names",
   "diabetes_drug_records": "all",
   "diabetes_rxnorm_cuis": [],
+  "observation_period_cap": "",
   "previous_report": "none",
   "limits": {
     "unmapped_conditions": {"warn": 0.02, "fail": 0.10},
