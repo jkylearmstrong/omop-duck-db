@@ -201,10 +201,11 @@ def test_study_hba1c_ids_mean_hba1c():
 @pytest.mark.parametrize("vocabulary", [True, False])
 def test_study_diabetes_diagnosis_is_diabetes(vocabulary):
     """The study cohort counted 435222, a behavior problem of childhood, as diabetes, and only some complications."""
-    tree = [(201820, 999001), (442793, 443731), (442793, 999002), (201820, 4024659), (4024659, 999003)] if vocabulary else []
+    tree = [(201820, 999001), (442793, 443731), (442793, 999002), (201820, 4024659), (4024659, 999003),
+            (201820, 999004), (4058243, 999004), (201820, 999005), (444094, 999005)] if vocabulary else []
     want = {201820, 201826, 443731, 4016045} | ({999001, 999002} if vocabulary else set())
     got = set()
-    for cid in (201820, 201826, 443731, 4016045, 999001, 999002, 999003, 4024659, 435222, 316866):
+    for cid in (201820, 201826, 443731, 4016045, 999001, 999002, 999003, 999004, 999005, 4024659, 4058243, 435222, 316866):
         con = _cdm(conditions=[(cid, None)], ancestors=tree)
         con.execute("CREATE TABLE d AS SELECT unnest([%s]) AS cid" % cid)
         ref = cc._resolve_concept_ancestor(con)[0]

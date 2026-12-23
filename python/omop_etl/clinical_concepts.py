@@ -25,8 +25,12 @@ CONDITION_ANCESTORS: dict[str, dict[int, str]] = {
     "malignancy": {443392: "Malignant neoplastic disease"},
     "ckd": {46271022: "Chronic kidney disease"},
 }
-#: Below an ancestor, but not the condition: pregnancy-only diabetes is not in ICD-10 E08-E13 / ICD-9 249-250.
-CONDITION_EXCLUDED: dict[str, dict[int, str]] = {"diabetes": {4024659: "Gestational diabetes mellitus"}}
+#: Below an ancestor, but not counted: diabetes coded in pregnancy (ICD-10 O24, ICD-9 648) is outside the study's ICD rule (249,
+#: 250, E08-E13). It is excluded by hierarchy; a patient who also has another diabetes diagnosis still counts.
+CONDITION_EXCLUDED: dict[str, dict[int, str]] = {
+    "diabetes": {4024659: "Gestational diabetes mellitus", 444094: "Finding related to pregnancy",
+                 4058243: "Diabetes mellitus during pregnancy, childbirth and the puerperium"},
+}
 #: Common members, always counted; with the ancestors they are the whole list when no ``concept_ancestor`` is reachable.
 _WITHOUT_ANCESTOR: dict[str, dict[int, str]] = {
     "hypertension": {320128: "Essential hypertension"},

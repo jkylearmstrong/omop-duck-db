@@ -9,3 +9,5 @@ concept_id,concept_name,vocabulary_id,concept_code
 443734,Ketoacidosis due to type 2 diabetes mellitus,SNOMED,421750000
 443735,Coma due to diabetes mellitus,SNOMED,420662003
 4016045,Diabetic - good control,SNOMED,170763003
+4058243,"Diabetes mellitus during pregnancy, childbirth and the puerperium",,
+444094,Finding related to pregnancy,,

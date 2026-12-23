@@ -15,8 +15,12 @@
   vascular_disease = c("Myocardial infarction" = 4329847L, "Peripheral vascular disease" = 321052L),
   malignancy = c("Malignant neoplastic disease" = 443392L)
 )
-# Below an ancestor, but not the condition: pregnancy-only diabetes is not in ICD-10 E08-E13 / ICD-9 249-250.
-.CONDITION_EXCLUDED <- list(diabetes = c("Gestational diabetes mellitus" = 4024659L))
+# Below an ancestor, but not counted: diabetes coded in pregnancy (ICD-10 O24, ICD-9 648) is outside the study's ICD rule (249,
+# 250, E08-E13). It is excluded by hierarchy; a patient who also has another diabetes diagnosis still counts.
+.CONDITION_EXCLUDED <- list(
+  diabetes = c("Gestational diabetes mellitus" = 4024659L, "Finding related to pregnancy" = 444094L,
+               "Diabetes mellitus during pregnancy, childbirth and the puerperium" = 4058243L)
+)
 # Common members, always counted; with the ancestors they are the whole list when no concept_ancestor is reachable.
 .WITHOUT_ANCESTOR <- list(
   hypertension = c("Essential hypertension" = 320128L),

@@ -62,8 +62,9 @@ removes a limitation.
   six organ systems, without vasopressors or urine output. CHA2DS2-VASc counts no systemic embolism other than stroke or TIA.
   Values are taken to be in conventional units. Without `concept_ancestor`, only the listed ancestor concepts and source codes count.
 - **Diabetes diagnosis in the study phenotype** follows the vocabulary hierarchy, so its members depend on the vocabulary release.
-  Pre-existing diabetes in pregnancy and neonatal diabetes are below "Diabetes mellitus" and count, although their ICD codes
-  (O24.0-O24.3, P70.2) are not in the source-code list; gestational diabetes does not count. Without `concept_ancestor`, only
+  Diabetes coded only in pregnancy does not count, gestational or not, so a patient with pre-existing diabetes whose record holds
+  only O24.0-O24.3 or 648.0 is missed. Neonatal diabetes (P70.2) is below "Diabetes mellitus" and counts, although its code is not
+  in the source-code list; the study takes adults only. Without `concept_ancestor`, only
   the listed ids and source codes count.
 - **`get_phenotype_concept_set()` bundles** hold condition ids typed in by hand. At least one is wrong (316866, hypertension, under
   type 2 diabetes). No other function uses them; do not use their concept ids until they have been checked.

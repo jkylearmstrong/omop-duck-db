@@ -3,10 +3,11 @@
 - **The diabetes diagnosis of the study cohort follows the vocabulary (the cohort can change).** `define_study_cohort(require_diabetes)`
   and `build_ederri_diabetes_cohort()`, R and Python, listed eleven condition ids typed in by hand in 0.8.0. One of them, 435222, is
   "Behavior problem of childhood and adolescence". The rule is now everything below "Diabetes mellitus" (201820) or "Complication
-  due to diabetes mellitus" (442793, which the vocabulary keeps outside 201820), without gestational diabetes, as the Circe
-  definition already excluded it. ICD source codes (249, 250, E08-E13), drugs and HbA1c count as before.
+  due to diabetes mellitus" (442793, which the vocabulary keeps outside 201820), without diabetes coded in pregnancy (ICD-10 O24,
+  ICD-9 648), which the study's ICD rule never listed. ICD source codes (249, 250, E08-E13), drugs and HbA1c count as before.
   - The Circe definitions (`inst/cohorts/*.circe.json`) and `find_metformin_only_prediabetes_pcos()` missed the complications
-    (what E11.2x to E11.6x map to) unless a source code or another diagnosis was there; they now include 442793.
+    (what E11.2x to E11.6x map to) unless a source code or another diagnosis was there; they now include 442793. The
+    diabetes phenotype definition now leaves out pre-existing diabetes in pregnancy as well as gestational diabetes.
   - CHA2DS2-VASc and the Python feature helpers use the same definition.
   - Without a `concept_ancestor`, the two ancestors and eleven common ids, each checked by name, are used.
 

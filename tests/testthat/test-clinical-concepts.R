@@ -19,7 +19,8 @@
             "443730" = "Disorder of nervous system due to diabetes mellitus", "443731" = "Renal disorder due to type 2 diabetes mellitus",
             "443732" = "Disorder due to type 2 diabetes mellitus", "443733" = "Disorder of eye due to type 2 diabetes mellitus",
             "443734" = "Ketoacidosis due to type 2 diabetes mellitus", "443735" = "Coma due to diabetes mellitus",
-            "4016045" = "Diabetic - good control", "4024659" = "Gestational diabetes mellitus")
+            "4016045" = "Diabetic - good control", "4024659" = "Gestational diabetes mellitus",
+            "4058243" = "Diabetes mellitus during pregnancy, childbirth and the puerperium", "444094" = "Finding related to pregnancy")
   all <- rbind(all, data.frame(id = names(seen), name = unname(seen)))
   all <- all[!duplicated(all$id), ]
   stats::setNames(all$name, all$id)
@@ -104,9 +105,9 @@ test_that("SOFA and CHA2DS2-VASc read the right labs and conditions", {
 
 test_that("the study's diabetes diagnosis is diabetes, complications included", {
   skip_if_not_installed("duckdb")
-  tree <- data.frame(ancestor_concept_id = c(201820L, 442793L, 442793L, 201820L, 4024659L),
-                     descendant_concept_id = c(999001L, 443731L, 999002L, 4024659L, 999003L))
-  ids <- c(201820L, 201826L, 443731L, 4016045L, 999001L, 999002L, 999003L, 4024659L, 435222L, 316866L)
+  tree <- data.frame(ancestor_concept_id = c(201820L, 442793L, 442793L, 201820L, 4024659L, 201820L, 4058243L, 201820L, 444094L),
+                     descendant_concept_id = c(999001L, 443731L, 999002L, 4024659L, 999003L, 999004L, 999004L, 999005L, 999005L))
+  ids <- c(201820L, 201826L, 443731L, 4016045L, 999001L, 999002L, 999003L, 999004L, 999005L, 4024659L, 4058243L, 435222L, 316866L)
   con <- .cc_cdm(ancestors = tree)
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
   DBI::dbWriteTable(con, "ids", data.frame(cid = ids))
