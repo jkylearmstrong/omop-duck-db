@@ -5,6 +5,15 @@
   table in `issues`; with `fail_fast = TRUE` (the default) that is an error. A database that legitimately lacks a table names
   the ones it needs in the new `required_tables`. The study run does not call this function, so no result changes.
 
+- **Phenotype bundles rebuilt (`get_phenotype_concept_set()`, R and Python).** Most of the 25 bundles held condition ids typed in by
+  hand that meant something else: hypertension under type 2 diabetes, depression under COPD, a drug under hypertension, two ids that
+  are not in the vocabulary. Each bundle now names a few ancestor concepts, checked by official name, and is meant to be used with
+  everything below them: `resolve_concept_set(con, bundle$standard_concept_ids)` gives the full list. The result also gains
+  `concept_names` and `concept_set` (the same set for ATLAS / Circe). Nothing else in the package used these ids. **If
+  you used `standard_concept_ids` from an earlier version, check your results.**
+  - The COVID-19 bundle no longer lists U07.2 (virus not identified) or ICD-9 079.82 (SARS, not COVID-19); hypertension covers what
+    its ICD codes always listed, and atopic dermatitis no longer claims other eczema.
+
 - **The diabetes diagnosis of the study cohort follows the vocabulary (the cohort can change).** `define_study_cohort(require_diabetes)`
   and `build_ederri_diabetes_cohort()`, R and Python, listed eleven condition ids typed in by hand in 0.8.0. One of them, 435222, is
   "Behavior problem of childhood and adolescence". The rule is now everything below "Diabetes mellitus" (201820) or "Complication

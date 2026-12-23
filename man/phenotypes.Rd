@@ -3,8 +3,9 @@
 \docType{class}
 \name{phenotypes}
 \alias{phenotypes}
-\title{Pre-compiled OHDSI Phenotype Library Concept Bundles}
+\title{Starter concept sets for common conditions}
 \description{
-Provides zero-dependency access to curated standard concept sets, ICD-9/10 source codes,
-and domain classifications for major clinical phenotypes.
+Each of the 25 bundles names a few SNOMED ancestors; the concept set is those concepts plus everything below them in
+\code{concept_ancestor}. The bundles are written for this package: they are not copies of definitions in the OHDSI Phenotype
+Library and have had no clinical review.
 }
