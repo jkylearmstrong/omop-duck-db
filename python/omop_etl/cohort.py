@@ -20,6 +20,7 @@ from typing import Any, Sequence
 import duckdb
 import numpy as np
 import pandas as pd
+from omop_etl.concept_sets import _hba1c_phenotype_set, concept_set_ids
 from omop_etl.sqlsafe import check_ident
 from omop_etl._duckdb_compat import fetchone
 
@@ -962,7 +963,8 @@ _DIABETES_DRUG_NAMES_RE = "(insulin|metformin|glipizide|glyburide|glimepiride|si
 #: Pregnancy, birth and the weeks after, as ICD-10-CM (O, Z33, Z34, Z36, Z37, Z39, Z3A) and ICD-9-CM (630-679, V22-V24, V27) source codes.
 _PREGNANCY_SOURCE_RE = r"^(O[0-9]|Z3[34679]|Z3A|6[3-7][0-9]([.]?[0-9]{1,2})?$|V2[234]([.]?[0-9]{1,2})?$|V27([.]?[0-9])?$)"
 _PREGNANCY_DAYS = 280
-_HBA1C_CONCEPT_IDS = (3004410, 3005673, 40762352, 3007263, 3034639, 40758583, 40765129, 42869630, 3003309)
+#: The nine HbA1c concepts, from the bundled concept set (``cohorts/hba1c_diabetes_phenotype.concept_set.json``).
+_HBA1C_CONCEPT_IDS = tuple(concept_set_ids(_hba1c_phenotype_set()["expression"]))
 _HBA1C_SOURCE_RE = "(4548-4|41995-2|55454-3|71875-9|4549-2|17856-6|59261-8|62388-4|17855-8|A1C|HBA1C|HbA1c)"
 
 

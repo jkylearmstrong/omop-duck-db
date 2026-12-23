@@ -790,7 +790,11 @@ get_cohort_summary <- function(con, cohort_id = NULL) {
 
 # The three criteria of the diabetes phenotype, one definition each: the cohort and the run preflight count the same rows.
 .DIABETES_DRUG_NAMES_RE <- "(insulin|metformin|glipizide|glyburide|glimepiride|sitagliptin|empagliflozin|dapagliflozin|liraglutide|semaglutide)"
-.HBA1C_CONCEPT_IDS <- c(3004410, 3005673, 40762352, 3007263, 3034639, 40758583, 40765129, 42869630, 3003309)
+# The nine HbA1c concepts, from the bundled concept set.
+.hba1c_concept_ids <- function() {
+  f <- system.file("cohorts", "hba1c_diabetes_phenotype.concept_set.json", package = "omopduckdb", mustWork = TRUE)
+  concept_set_ids(load_concept_set(f)$expression)
+}
 .HBA1C_SOURCE_RE <- "(4548-4|41995-2|55454-3|71875-9|4549-2|17856-6|59261-8|62388-4|17855-8|A1C|HBA1C|HbA1c)"
 
 .diabetes_diagnosis_sql <- function(ancestor_ref, a = "co") {
@@ -823,7 +827,7 @@ get_cohort_summary <- function(con, cohort_id = NULL) {
 
 .hba1c_row_sql <- function(a = "m") {
   sprintf("%s.measurement_concept_id IN (%s) OR regexp_matches(COALESCE(%s.measurement_source_value, ''), '%s')",
-          a, .int_list(.HBA1C_CONCEPT_IDS), a, .HBA1C_SOURCE_RE)
+          a, .int_list(.hba1c_concept_ids()), a, .HBA1C_SOURCE_RE)
 }
 
 # HbA1c value on the NGSP % scale, or NULL when the unit cannot be trusted (review 2026-12-13, F4). Same rules as

@@ -101,7 +101,6 @@ def test_no_id_serves_two_labs():
 #: Files that may keep a typed list, with the reason.
 _TYPED_LISTS = {
     "measurement_filter": "height, weight and BMI, one or two standard concepts each",
-    "cohort": "the HbA1c ids of the diabetes phenotype (test_study_hba1c_ids_mean_hba1c)",
 }
 
 
@@ -192,10 +191,12 @@ def test_hypertension_is_not_diabetes():
 
 
 def test_study_hba1c_ids_mean_hba1c():
-    for f in ("python/omop_etl/cohort.py", "R/cohort.R"):
-        ids = re.search(r"_?\.?HBA1C_CONCEPT_IDS (?:=|<-) c?\(([\d, ]+)\)", (ROOT / f).read_text(encoding="utf-8")).group(1)
-        for i in map(int, ids.split(",")):
-            assert re.search("hemoglobin a1c", NAMES[i], re.I), f"{f}: concept {i} is {NAMES.get(i)!r}"
+    from omop_etl.cohort import _HBA1C_CONCEPT_IDS
+
+    # the ids in use before they moved to a concept set: a change here changes the study cohort
+    assert sorted(_HBA1C_CONCEPT_IDS) == [3003309, 3004410, 3005673, 3007263, 3034639, 40758583, 40762352, 40765129, 42869630]
+    for i in _HBA1C_CONCEPT_IDS:
+        assert re.search("hemoglobin a1c", NAMES[i], re.I), f"concept {i} is {NAMES.get(i)!r}"
 
 
 @pytest.mark.parametrize("vocabulary", [True, False])

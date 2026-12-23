@@ -24,6 +24,10 @@
   patient with an HbA1c of 6.5 % or more. `find_metformin_only_prediabetes_pcos()` takes the second one as `keep_hba1c`, and
   `reproduce_study.py` has `--not-pregnant-prescriptions` and `--metformin-only-keep-hba1c`. No released result changes.
 
+- The nine HbA1c ids of the diabetes phenotype come from a bundled concept set (`cohorts/hba1c_diabetes_phenotype.concept_set.json`) instead of a list
+  typed in R, Python and the Circe definitions. The ids are the same, so no cohort changes.
+- `scripts/validation/cohort_rule_comparison.py`: how many stays and patients each version of a cohort rule moves, read-only, totals only.
+
 - **Breaking for `diabetes_drug_rule = "rxnorm_cuis"` (opt-in; the default rule and every released result are unchanged): the list is
   matched code by code (R and Python).** Each code used to bring in everything below it in the vocabulary, so a few broad codes on a
   list pulled in thousands of other drugs, statins among them on the extraction's list. The SAS extraction matched the codes

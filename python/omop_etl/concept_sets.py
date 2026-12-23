@@ -61,6 +61,14 @@ def concept_set_dir() -> Path:
     return packaged if packaged.is_dir() else _REPO_ROOT / "inst" / "extdata" / "concept_sets"
 
 
+def _hba1c_phenotype_set() -> dict[str, Any]:
+    """The nine HbA1c codes of the diabetes phenotype. Kept beside the cohort definitions, not in :func:`concept_set_dir`: it is no
+    feature column, and a change of that folder makes every saved feature file stale."""
+    packaged = _PACKAGE_DIR / "resources" / "cohorts"
+    folder = packaged if packaged.is_dir() else _REPO_ROOT / "inst" / "cohorts"
+    return load_concept_set(folder / "hba1c_diabetes_phenotype.concept_set.json")
+
+
 def concept_set_manifest() -> dict[str, Any]:
     """The bundled ``manifest.json``: ``version``, ``domains`` (``{domain: [name, ...]}`` in feature-column order) and
     ``other`` (sets that are not a feature column of their domain, such as ``labs/egfr``)."""
