@@ -15,6 +15,7 @@ pf_world <- function(env = parent.frame()) {
   t$study_window <- list(start = "2018-01-01", end = "2020-04-01")
   t$package_version <- as.character(utils::packageVersion("omopduckdb"))
   t$vocabulary_version <- "v5.0 TEST"
+  t$observation_period_cap <- "none"
   t$sites <- list("Site A", "Site B")
   w$terms <- t
   w
@@ -167,4 +168,15 @@ test_that("a baseline gives each site its own band", {
   expect_true(drugs[[1]] < 0.125 && 0.125 < drugs[[2]])
   expect_length(.pf_bands(b, names(w$dbs)), 0L)                                  # quarters this small give no band
   expect_error(run_preflight(pf_put(w, "terms", w$terms), w$dbs, baseline = pf_put(w, "x", list(a = 1))), "baseline file")
+})
+
+test_that("a pile of period ends passes only when the run caps it", {
+  w <- pf_world()
+  pf_sql(w, "Site A", "UPDATE observation_period SET observation_period_end_date = DATE '2021-05-01' WHERE person_id <= 300")
+  pf_sql(w, "Site A", "UPDATE observation_period SET observation_period_end_date = DATE '2021-04-30' - CAST(person_id % 60 AS INTEGER) WHERE person_id > 300")
+  ends <- function(cap) pf_get(pf_run(w, list(observation_period_cap = cap)), "observation_period_ends", "Site A")$verdict
+  expect_equal(c(ends("none"), ends("2021-05-02"), ends("2021-05-01"), ends("2020-12-31")), c("fail", "fail", "pass", "pass"))
+  r <- pf_run(w, list(observation_period_cap = "2020-12-31"))
+  expect_identical(read_preflight_report(write_preflight_report(r, file.path(w$root, "cap.json")))$observation_period_cap, "2020-12-31")
+  for (bad in c("", "2020-03-31", "31.12.2020")) expect_error(ends(bad), "observation_period_cap")
 })

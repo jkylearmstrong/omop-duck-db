@@ -365,8 +365,8 @@ omop-duckdb preflight clear --report private/report.json
 
 In R the same steps are `write_preflight_templates()`, `run_preflight()`, `write_preflight_report()` and `clear_run()`.
 
-1. **Fill in the terms file.** It states the window, preset, package version, vocabulary release, site labels, the diabetes medication rule and the
-   limits. A missing term stops the preflight before a database is opened. The limits in the blank file are starting values: check that they suit your data.
+1. **Fill in the terms file.** It states the window, preset, package version, vocabulary release, site labels, the diabetes medication rule, the
+   observation period cap (`observation_period_cap`: the date the run will use, or `none`) and the limits. A missing term stops the preflight before a database is opened. The limits in the blank file are starting values: check that they suit your data.
 2. **Run it.** Each check is `pass`, `warn`, `fail` or `not run`. The report holds counts per site, so keep it private. The summary holds only the worst
    verdict of each check and can be shared.
 3. **Clear it.** A check that fails or did not run stops the run. To go on, sign an override for that one check at that one site, with a reason, a

@@ -38,5 +38,18 @@ patients who entered, R01's models reach 0.739 to 0.758.
   young, and half of those have a pregnancy or birth code in the year before admission or during the stay (16.0% of all who entered).
   67.8% of those who entered have insulin as their only listed drug and 14.4% have metformin only (check M07, read-only, totals).
 - Two options came out of this, both off by default and not part of R01: `diabetes_drug_records = "prescribed_not_pregnant"` and
-  `metformin_only_keep_hba1c = TRUE`. Their effect on the counts is not measured yet.
+  `metformin_only_keep_hba1c = TRUE`. The table below has their counts.
 - The choice between this rule and C372's belongs to the maintainer and the clinical co-author.
+
+## The two options, counted (check M08, 2026-12-23)
+
+Read-only, commit `d01cb97`, 54.5 minutes. Every eligible stay in the window, before one stay per patient is drawn. No model was trained.
+
+| Version | Stays | Patients | New patients | Patients leaving |
+| --- | --- | --- | --- | --- |
+| R01's rule | 583,232 | 249,724 | 0 | 0 |
+| and a prescription around a pregnancy does not count on its own | 575,113 | 244,062 | 0 | 5,662 |
+| and a high HbA1c keeps metformin-only patients | 583,299 | 249,774 | 50 | 0 |
+| both | 575,179 | 244,111 | 49 | 5,662 |
+
+How many of the 5,662 were already in C372 was not counted.

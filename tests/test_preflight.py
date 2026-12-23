@@ -25,7 +25,8 @@ class World:
                 con.execute((FIX / "preflight_site.sql").read_text(encoding="utf-8"))
         template = write_preflight_templates(root / "blank")[0]
         self.terms = json.loads(template.read_text(encoding="utf-8"))
-        self.terms.update(study_window={"start": "2018-01-01", "end": "2020-04-01"}, package_version=__version__, vocabulary_version="v5.0 TEST", sites=["Site A", "Site B"])
+        self.terms.update(study_window={"start": "2018-01-01", "end": "2020-04-01"}, package_version=__version__, vocabulary_version="v5.0 TEST", observation_period_cap="none",
+                          sites=["Site A", "Site B"])
 
     def put(self, name, data):
         p = self.root / f"{name}.json"
@@ -244,9 +245,34 @@ def test_cleared_run_is_for_the_run_that_was_checked(world):
     run = dict(databases=dict(rep.databases), window=("2018-01-01", "2020-04-01"), preset="package")
     ok.verify(**run)
     for change in ({"databases": {**rep.databases, "Site A": "sha256:0"}}, {"databases": {"Site A": rep.databases["Site A"]}}, {"window": ("2017-01-01", "2020-04-01")},
-                   {"preset": "delivered_2026_11_11"}, {"diabetes_drug_rule": "atc_a10"}, {"diabetes_drug_records": "prescribed"}):
+                   {"preset": "delivered_2026_11_11"}, {"diabetes_drug_rule": "atc_a10"}, {"diabetes_drug_records": "prescribed"},
+                   {"observation_period_cap": "2020-12-31"}):
         with pytest.raises(PreflightError, match="another run"):
             ok.verify(**{**run, **change})
+
+
+def test_a_pile_of_period_ends_passes_only_when_the_run_caps_it(world):
+    """300 of 400 periods end on 2021-05-01, as when a missing date is filled with the build date."""
+    world.clean()
+    world.sql("Site A", "UPDATE observation_period SET observation_period_end_date = DATE '2021-05-01' WHERE person_id <= 300")
+    world.sql("Site A", "UPDATE observation_period SET observation_period_end_date = DATE '2021-04-30' - CAST(person_id % 60 AS INTEGER) WHERE person_id > 300")
+
+    def ends(cap):
+        rep = world.run({"observation_period_cap": cap})
+        return rep, rep.get("observation_period_ends", "Site A").verdict
+
+    assert ends("none")[1] == "fail" and ends("2021-05-02")[1] == "fail"            # a cap after the pile leaves the pile in
+    assert ends("2021-05-01")[1] == "pass"
+    rep, verdict = ends("2020-12-31")
+    assert verdict == "pass" and rep.observation_period_cap == "2020-12-31" and read_preflight_report(rep.write(world.root / "r.json")) == rep
+    run = dict(databases=dict(rep.databases), window=("2018-01-01", "2020-04-01"), preset="package")
+    clear_run(rep).verify(**run, observation_period_cap="2020-12-31")
+    for cap in (None, "2021-01-31"):
+        with pytest.raises(PreflightError, match="observation period cap"):
+            clear_run(rep).verify(**run, observation_period_cap=cap)
+    for bad in ("", "2020-03-31", "31.12.2020"):
+        with pytest.raises(ValueError, match="observation_period_cap"):
+            ends(bad)
 
 
 def test_run_study_takes_only_a_cleared_run_for_the_same_databases(world):
