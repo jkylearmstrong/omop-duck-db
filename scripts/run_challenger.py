@@ -47,7 +47,8 @@ from omop_etl import __version__  # noqa: E402
 
 
 def _subgroups(df: pd.DataFrame, rows: np.ndarray, explicit: list[str]) -> dict[str, pd.Series]:
-    """Subgroup labels per held-out row: the named columns, else sex, race and an age band when the frame has them."""
+    """Subgroup labels per held-out row: the named columns, else sex, race and an age band when the frame has them. The study frame calls them
+    ``female`` (0 / 1, with ``sex_unknown`` where that is recorded), ``race_concept_id`` and ``age_at_index``."""
     out: dict[str, pd.Series] = {}
     sub = df.iloc[rows].reset_index(drop=True)
     names = list(explicit)
@@ -57,8 +58,16 @@ def _subgroups(df: pd.DataFrame, rows: np.ndarray, explicit: list[str]) -> dict[
     for c in names:
         if c in sub.columns:
             out[c] = sub[c].astype(str)
-    if not explicit and "age" in sub.columns:
-        out["age_band"] = pd.cut(pd.to_numeric(sub["age"], errors="coerce"), [-np.inf, 45, 65, 80, np.inf], labels=["<45", "45-64", "65-79", "80+"]).astype(str)
+    if not explicit and "female" in sub.columns and not any("sex" in c or "gender" in c for c in out if c != "sex_unknown"):
+        f = pd.to_numeric(sub["female"], errors="coerce")
+        lab = f.map({0: "male", 1: "female"}).fillna("unknown")
+        out.pop("sex_unknown", None)
+        if "sex_unknown" in sub.columns:
+            lab = lab.mask(pd.to_numeric(sub["sex_unknown"], errors="coerce") == 1, "unknown")
+        out["sex"] = lab
+    age = next((c for c in ("age_at_index", "age") if c in sub.columns), None)
+    if not explicit and age:
+        out["age_band"] = pd.cut(pd.to_numeric(sub[age], errors="coerce"), [-np.inf, 45, 65, 80, np.inf], right=False, labels=["<45", "45-64", "65-79", "80+"]).astype(str)
     return out
 
 
