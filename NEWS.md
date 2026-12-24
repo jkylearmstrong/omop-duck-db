@@ -1,5 +1,13 @@
 # omopduckdb (development version)
 
+- **`run_study()` reads the vocabulary of databases built with `etl_pcornet(central_vocab = ...)`.** Such a database keeps its own vocabulary tables
+  empty. The study run took only `concept_ancestor` from `central_vocabulary.duckdb`, so every concept set listed by code resolved to nothing: all vital
+  signs and a few labs were missing, and the data gap check stopped the run. Vocabulary tables that are empty or absent in the site database are now read
+  from the central file. A database that fills them, or has views over the central file, is read as before, so no released result changes.
+- **Sister-site guide corrected after a dry run with fabricated data**: a container command with all folders mounted, what 0.52.0 does not have, a filled-in terms
+  file, the diabetes medication rule for databases built with the package, the data gap check and the four vital signs that PCORnet `VITAL` does not hold.
+  `scripts/download_athena_vocab.py` no longer says that CPT4 codes map to concept 0.
+
 - **Run preflight: one gate before a study run (R and Python; experimental).** `run_preflight()` checks every site database, read-only, against a
   terms file: package and vocabulary versions, required tables, study window, unmapped rows per domain, discharge status, HbA1c units, that each
   criterion of the diabetes rule finds someone at every site, and any change in how many people meet it. The terms file states the observation period cap

@@ -362,7 +362,7 @@ def _site_frame(db_dir: Path, site: str, *, start: str, end: str, params: Mappin
             con.execute("CREATE OR REPLACE TEMP VIEW visit_occurrence AS SELECT * REPLACE (CASE WHEN upper(trim(discharged_to_source_value)) IN "
                         f"({vals}) THEN 8717 ELSE discharged_to_concept_id END AS discharged_to_concept_id) FROM site_db.main.visit_occurrence")
         if has_vocab:
-            con.execute("CREATE OR REPLACE TEMP VIEW concept_ancestor AS SELECT * FROM central_vocab.main.concept_ancestor")
+            _read_central_vocabulary(con)
         meta: dict[str, Any] = {"address_table": None, "provenance": provenance}
         if observation_period_cap is not None:
             from omop_etl.cohort import check_observation_period_ends
@@ -531,6 +531,29 @@ def _attach_vocabulary(con: Any, db_dir: Path) -> bool:
         return False
     con.execute(f"ATTACH '{vocab.as_posix()}' AS central_vocab (READ_ONLY);")
     return True
+
+
+def _read_central_vocabulary(con: Any) -> None:
+    """Temp views over ``central_vocab`` for the vocabulary tables a site database does not fill itself.
+
+    ``etl_pcornet(central_vocab=...)`` leaves them empty in the site file. With an empty ``concept`` every concept set listed by
+    code (all vitals, some labs) resolved to nothing. A table the site does fill is read as it is, except ``concept_ancestor``,
+    which has always come from the central file."""
+    import duckdb
+
+    from omop_etl.build_omop_cdm import VOCABULARY_TABLES
+
+    central = {r[0] for r in con.execute("SELECT table_name FROM duckdb_tables() WHERE database_name = 'central_vocab'").fetchall()}
+    for t in VOCABULARY_TABLES:
+        if t != "concept_ancestor":
+            if t not in central:
+                continue
+            try:
+                if con.execute(f"SELECT 1 FROM site_db.main.{t} LIMIT 1").fetchall():
+                    continue
+            except duckdb.CatalogException:  # the site has no such table
+                pass
+        con.execute(f"CREATE OR REPLACE TEMP VIEW {t} AS SELECT * FROM central_vocab.main.{t}")
 
 
 def _site_provenance(db_dir: Path, site: str) -> dict[str, Any]:

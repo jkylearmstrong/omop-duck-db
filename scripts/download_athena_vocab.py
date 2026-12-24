@@ -6,9 +6,9 @@ This helper downloads (if given ``--url``) or reads (``--zip``) the bundle, veri
 SHA-256, safely unpacks it into ``--out``, and checks that the core vocabulary CSVs are present.
 
 Note on CPT4:
-    Athena omits CPT4 concept names under the AMA licence. If your site uses CPT4 procedure codes,
-    run Athena's bundled ``cpt4.jar`` inside the unpacked directory (requires a UMLS API key /
-    licence) before calling ``load_vocabulary()``; otherwise CPT4 codes map to ``concept_id = 0``.
+    Athena omits CPT4 concept names under the AMA licence. ``load_vocabulary()`` keeps the unnamed CPT4 rows and names
+    them ``CPT4 <code>`` (since 0.51.0), so CPT4 procedures map by code. Run Athena's bundled ``cpt4.jar`` in the unpacked
+    directory first (requires a UMLS API key / licence) only if you want the full descriptions.
 """
 
 from __future__ import annotations
@@ -98,9 +98,9 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"Verified Athena vocabulary unpacked to: {out}")
     if (out / "cpt4.jar").is_file():
-        print("Note: cpt4.jar detected. If your site uses CPT4, run cpt4.jar with your UMLS credentials before load_vocabulary().")
+        print("Note: cpt4.jar detected. CPT4 codes map without it; run it with your UMLS credentials before load_vocabulary() only for the full CPT4 names.")
     else:
-        print("Note: Athena omits CPT4 names under AMA licensing; without cpt4.jar (UMLS licence), CPT4 codes map to concept_id = 0.")
+        print("Note: Athena omits CPT4 names under AMA licensing; load_vocabulary() names them 'CPT4 <code>', so CPT4 codes still map.")
     print(f"Next: load_vocabulary({str(out)!r}, 'omop_cdm.duckdb')")
     return 0
 
