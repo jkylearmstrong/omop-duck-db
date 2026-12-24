@@ -67,7 +67,7 @@ def _subgroups(df: pd.DataFrame, rows: np.ndarray, explicit: list[str]) -> dict[
         out["sex"] = lab
     age = next((c for c in ("age_at_index", "age") if c in sub.columns), None)
     if not explicit and age:
-        out["age_band"] = pd.cut(pd.to_numeric(sub[age], errors="coerce"), [-np.inf, 45, 65, 80, np.inf], labels=["<45", "45-64", "65-79", "80+"]).astype(str)
+        out["age_band"] = pd.cut(pd.to_numeric(sub[age], errors="coerce"), [-np.inf, 45, 65, 80, np.inf], right=False, labels=["<45", "45-64", "65-79", "80+"]).astype(str)
     return out
 
 

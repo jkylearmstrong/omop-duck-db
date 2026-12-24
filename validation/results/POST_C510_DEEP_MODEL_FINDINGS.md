@@ -191,6 +191,12 @@ At left-out sites, after each site's overall level is corrected, observed / expe
 
 | Group | Share of stays | O/E as scored | O/E, level corrected (95% interval) |
 | --- | --- | --- | --- |
+| Women | 50% | 1.07 | 0.98 (0.96 to 1.01) |
+| Men | 50% | 1.10 | 1.01 (0.99 to 1.04) |
+| Age up to 45 | 11% | 1.14 | 1.05 (0.96 to 1.15) |
+| Age 46 to 65 | 34% | 1.07 | 1.00 (0.96 to 1.03) |
+| Age 66 to 80 | 39% | 1.08 | 1.00 (0.97 to 1.03) |
+| Age over 80 | 15% | 1.08 | 0.98 (0.92 to 1.04) |
 | Race 8527 | 73% | 1.11 | 1.01 (1.00 to 1.03) |
 | Race 8516 | 19% | 0.99 | 0.96 (0.90 to 1.01) |
 | Race 0 (not recorded) | 6% | 1.08 | 1.04 (0.93 to 1.15) |
@@ -206,8 +212,19 @@ At left-out sites, after each site's overall level is corrected, observed / expe
   fault at left-out sites (0.76, 0.53 to 0.98), so this is not a reason to prefer either model. It should be checked before any site acts on risk values in this group.
 - **Payer groups differ mainly because their sites differ**: correcting the site's level removes most of the gap.
 - **Payer and admission source are missing for about two thirds of the stays**, so these checks are weak. Eight small or single-site groups are hidden.
-- **Sex and age were not checked.** The script looked for columns named `sex` and `age`; the study frame has `female` and `age_at_index`. The promotion gates of earlier
-  runs used the same lookup, so by default their subgroup check covered race only. Fixed in PR 243; the check has to be run again.
+- **Sex and age: the condition is met in every group** (run D15b, 2026-12-24, commit 5bb3e4a, same scores; all other results equal D15's).
+- **The youngest patients are underestimated by the champion.** On later stays its O/E up to age 45 is 1.17 (1.06 to 1.28). XGBoost with the extra features has 1.11
+  (1.01 to 1.22) and the equal mean 1.05 (0.95 to 1.15).
+- **Ranking is weakest over age 80.** XGBoost's AUROC there is 0.644 at left-out sites and 0.654 on later stays, against 0.634 for the champion's configuration and
+  0.645 for the champion.
+
+**Why sex and age came later.** D15 looked for columns named `sex` and `age`; the study frame has `female` and `age_at_index`. The promotion gates of earlier runs used the
+same lookup, so by default their subgroup check covered race only. PR 243 fixes this. D15b repeated the missing part on later stays, with conditions named before it ran: O/E
+as scored between 0.80 and 1.25, and an AUROC at most 0.02 below the champion's. XGBoost and the equal mean meet both in every sex and age group (O/E 0.96 to 1.11, AUROC above
+the champion's in each). Other models that passed a gate earlier, such as TabM alone, were not checked again.
+
+D15b printed the age bands as `<45`, `45-64`, `65-79` and `80+`, but put ages 45, 65 and 80 in the band below. The table names the bands as they were computed. The code now
+follows the labels; the results were not computed again.
 
 ### What does each model cost?
 
@@ -228,7 +245,7 @@ Decided by the maintainer on 2026-12-24.
 
 - **No more** testing of new architectures on this hold-out. It has judged more than 200 models, so another small gain would say little.
 - **Kept:** champion v1 as champion, XGBoost with the extra features as the registered challenger, and the code as experimental.
-- **Still to finish:** only the sex and age check above.
+- **Finished:** the sex and age check above was the last open item.
 - **Reopened** only for evidence this hold-out cannot give: a sister site scoring both models on its own later stays, or a silent run on new admissions with
   outcomes awaited. The same rule should be fixed in advance there: PPV at that site's real follow-up capacity.
 

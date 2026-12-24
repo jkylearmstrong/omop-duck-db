@@ -225,3 +225,10 @@ def test_default_subgroups_find_sex_and_age_in_the_study_frame():
     assert set(_subgroups(d.drop(columns="sex_unknown"), np.arange(4), [])["sex"]) == {"male", "female"}
     assert set(_subgroups(pd.DataFrame({"sex": ["F", "M"], "age": [40, 70]}), np.arange(2), [])) == {"sex", "age_band"}
     assert set(_subgroups(d, np.arange(4), ["female"])) == {"female"}
+
+
+def test_default_age_bands_start_at_the_age_they_name():
+    from run_challenger import _subgroups
+
+    g = _subgroups(pd.DataFrame({"age_at_index": [44, 45, 64, 65, 79, 80]}), np.arange(6), [])
+    assert list(g["age_band"]) == ["<45", "45-64", "45-64", "65-79", "65-79", "80+"]
