@@ -13,6 +13,9 @@ values as it did in training (XGBoost natively, each network with its own traini
 3. **All-stays bundle** (``full/``, the one that would be registered): every component refitted on every stay; capacity risk tiers fitted
    on its scores of every stay. Skipped with ``--skip-full``.
 
+``seed_scores.parquet`` (private) keeps the held-out probabilities of every single seed, and ``v3_evidence.json`` the seconds of every fit, for
+``compare_decision_utility.py``. ``--exclude-features`` drops extra columns by name, for example the billing-time DRG/MDC ones.
+
 Network settings: ``run_challenger.py``'s defaults, then ``--epochs`` / ``--batch-size``, then the ``best`` entry of ``--tabm-tune`` /
 ``--seq-tune`` (``<arch>_tune.json`` of ``run_challenger.py --tune``, chosen on the pre-cutoff tuning slice), then ``--tabm-params`` /
 ``--seq-params`` (JSON).
@@ -71,6 +74,7 @@ def main(argv=None) -> int:
     p.add_argument("--benchmark", help="Study_benchmark_manifest.json: refuse a frame whose feature hash (without the extra columns) differs")
     p.add_argument("--cutoff", default="2021-08-01")
     p.add_argument("--extra-features", nargs="+", help="extra-feature folders or parquets (encounter fields, procedure groups)")
+    p.add_argument("--exclude-features", metavar="REGEX", help="drop the --extra-features columns whose name matches, e.g. '^(mdc|drg)_'")
     p.add_argument("--tokens", required=True, help="folder written by extract_intra_stay.py (tokens + vocabulary)")
     p.add_argument("--tabm-tune"); p.add_argument("--seq-tune"); p.add_argument("--tabm-params"); p.add_argument("--seq-params")
     p.add_argument("--seeds", type=int, nargs="+", default=[42, 43, 44, 45, 46], help="network seeds (TabM and seq)")
@@ -88,7 +92,7 @@ def main(argv=None) -> int:
 
     from omop_etl import registry as R
     from omop_etl.blend_bundle import compose_components_bundle, export_seq_scorer, export_tabm_scorer, export_xgboost_components
-    from omop_etl.challenger import fit_temporal_challenger, heldout_report, load_study_frame, prevalence_shift, temporal_split_rows
+    from omop_etl.challenger import drop_extra_columns, fit_temporal_challenger, heldout_report, load_study_frame, prevalence_shift, temporal_split_rows
     from omop_etl.champion import DEFAULT_CAPACITY_TIERS, _dtype
     from omop_etl.deep_models import device_report, make_mlp_fit_predict
     from omop_etl.gbm_models import make_gbm_fit_predict
@@ -102,6 +106,9 @@ def main(argv=None) -> int:
     out = Path(a.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     df = load_study_frame(a.private_dir, a.run_json, extra_features=a.extra_features)
+    if a.exclude_features:
+        df, dropped = drop_extra_columns(df, a.exclude_features)
+        print(f"excluded {len(dropped)} extra column(s) matching {a.exclude_features!r}: {', '.join(dropped)}")
     extra_cols = list(df.attrs.get("extra_columns", []))
     X, y = prepare_model_matrix(df)
     yv = y.to_numpy().astype(int)
@@ -124,20 +131,22 @@ def main(argv=None) -> int:
         return {"features": [{"name": str(c), "dtype": _dtype(X[c]), "impute": float(0.0 if pd.isna(med[c]) else med[c]),
                               "missing_share": round(float(miss[c]), 6), **({"source": "extra"} if c in ex else {})} for c in X.columns]}
 
-    def tree_fp(caps, raws):
+    def each_seed(fns, raws, seconds):
+        """Fits one model per seed and returns their mean; ``raws`` and ``seconds`` collect each seed's scores and fitting time."""
         def fit_predict(xtr, ytr, xte):
-            ps = [make_gbm_fit_predict("xgboost", random_state=s, num_threads=a.num_threads, capture=caps)(xtr, ytr, xte) for s in a.tree_seeds]
-            raws.extend(ps)
-            return np.mean(ps, axis=0)
+            for f in fns:
+                raws.append(f(xtr, ytr, xte))
+                seconds.append((f.timing or {}).get("fit_seconds"))
+            return np.mean(raws, axis=0)
         return fit_predict
 
-    def net_fp(arch, prm, caps):
+    def tree_fp(caps, raws, seconds):
+        return each_seed([make_gbm_fit_predict("xgboost", random_state=s, num_threads=a.num_threads, capture=caps) for s in a.tree_seeds], raws, seconds)
+
+    def net_fp(arch, prm, caps, raws, seconds):
         arrays = dict(tokens=tokens) if arch == "seq" else {}
-
-        def fit_predict(xtr, ytr, xte):
-            return np.mean([make_mlp_fit_predict(arch=arch, device=a.device, random_state=s, num_threads=a.num_threads, capture=caps, **arrays, **prm)(xtr, ytr, xte)
-                            for s in a.seeds], axis=0)
-        return fit_predict
+        return each_seed([make_mlp_fit_predict(arch=arch, device=a.device, random_state=s, num_threads=a.num_threads, capture=caps, **arrays, **prm)
+                          for s in a.seeds], raws, seconds)
 
     def components(parts, caps_x, caps_t, caps_s, cal):
         """Component dicts for compose_components_bundle (files written to the scratch folder ``parts``, outside the bundle); ``cal`` is
@@ -160,13 +169,14 @@ def main(argv=None) -> int:
 
     # 1. pre-cutoff bundle
     t1 = time.time()
-    caps_x, raws_x, caps_t, caps_s = [], [], [], []
+    caps_x, raws_x, caps_t, raws_t, caps_s, raws_s = [], [], [], [], [], []
+    seconds = {"xgboost": [], "tabm": [], "seq": []}
     kw = dict(cutoff=a.cutoff, extra_columns=extra_cols)
-    rx = fit_temporal_challenger(df, tree_fp(caps_x, raws_x), champion_bundle=a.champion_bundle, benchmark_manifest=a.benchmark, name="trees", **kw)
+    rx = fit_temporal_challenger(df, tree_fp(caps_x, raws_x, seconds["xgboost"]), champion_bundle=a.champion_bundle, benchmark_manifest=a.benchmark, name="trees", **kw)
     print(f"XGBoost seeds fitted ({round(time.time() - t1, 1)} s)", flush=True)
-    rt = fit_temporal_challenger(df, net_fp("tabm", p_tabm, caps_t), name="tabm", **kw)
+    rt = fit_temporal_challenger(df, net_fp("tabm", p_tabm, caps_t, raws_t, seconds["tabm"]), name="tabm", **kw)
     print(f"TabM fitted ({round(time.time() - t1, 1)} s)", flush=True)
-    rs = fit_temporal_challenger(df, net_fp("seq", p_seq, caps_s), name="seq", row_ids=True, **kw)
+    rs = fit_temporal_challenger(df, net_fp("seq", p_seq, caps_s, raws_s, seconds["seq"]), name="seq", row_ids=True, **kw)
     print(f"seq fitted ({round(time.time() - t1, 1)} s)", flush=True)
     ytr = yv[tr]
     rate, rate_bal = float(ytr.mean()), float(ytr[balanced_training_indices(ytr, random_state=42)].mean())
@@ -201,6 +211,9 @@ def main(argv=None) -> int:
            "seq": heldout_report(yte, p_s), "champion": heldout_report(yte, p_ch)}
     keys = [c for c in ("site_anon", "visit_occurrence_id") if c in sc]
     sc[keys].assign(y=yte, p_champion=p_ch, p_trees=p_trees, p_tabm=p_t, p_seq=p_s, p_v3_bundle=p_bundle).to_parquet(out / "heldout_scores.parquet")  # private
+    per_seed = {f"p_{m}_{s}": prevalence_shift(r, rate, rate_bal) for m, ss, rs_ in (("xgboost", a.tree_seeds, raws_x), ("tabm", a.seeds, raws_t),
+                                                                                    ("seq", a.seeds, raws_s)) for s, r in zip(ss, rs_)}
+    sc[keys].assign(y=yte, p_champion=p_ch, **per_seed).to_parquet(out / "seed_scores.parquet")  # private
     print(pd.DataFrame(rep).T.to_string())
     print(gate["checks"].to_string(index=False))
     print(f"promotion gate: {'PASSED' if gate['passed'] else 'NOT PASSED'}", flush=True)
@@ -214,9 +227,9 @@ def main(argv=None) -> int:
         Ar = np.hstack([A, np.arange(len(yv), dtype="float64")[:, None]])
         n_check = int(min(a.check_rows, len(yv)))
         fx, rawf, ft, fs = [], [], [], []
-        tree_fp(fx, rawf)(A[keep], yv[keep], A[:n_check])
-        raw_t = net_fp("tabm", p_tabm, ft)(A[keep], yv[keep], A[:n_check])
-        raw_s = net_fp("seq", p_seq, fs)(Ar[keep], yv[keep], Ar[:n_check])
+        tree_fp(fx, rawf, [])(A[keep], yv[keep], A[:n_check])
+        raw_t = net_fp("tabm", p_tabm, ft, [], [])(A[keep], yv[keep], A[:n_check])
+        raw_s = net_fp("seq", p_seq, fs, [], [])(Ar[keep], yv[keep], Ar[:n_check])
         rate_f, rate_bal_f = float(yv.mean()), float(yv[keep].mean())
         cal_f = {"method": "platt", "slope": 1.0, "intercept": _logit(rate_f, "full-data rate") - _logit(rate_bal_f, "balanced full-data rate")}
         mem = (np.mean([prevalence_shift(r, rate_f, rate_bal_f) for r in rawf], axis=0) + prevalence_shift(raw_t, rate_f, rate_bal_f)
@@ -247,7 +260,7 @@ def main(argv=None) -> int:
               f"{full_info['seconds']} s", flush=True)
 
     evidence = {"package_version": __version__, "cutoff": a.cutoff, "extra_features": len(extra_cols), "tabm_params": p_tabm, "seq_params": p_seq,
-                "tabm_tune": src_tabm, "seq_tune": src_seq, "seeds": a.seeds, "tree_seeds": a.tree_seeds, "heldout": rep, "passed": gate["passed"],
+                "tabm_tune": src_tabm, "seq_tune": src_seq, "seeds": a.seeds, "tree_seeds": a.tree_seeds, "fit_seconds": seconds, "device": dev["checked_device"], "heldout": rep, "passed": gate["passed"],
                 "gate": gate["checks"].to_dict(orient="records"), "criteria": gate["criteria"], "n_heldout": int(len(te)),
                 "pre_check": {"max_abs_diff_cpu_bundle": diff, "max_abs_diff_vs_run_challenger_arithmetic": diff_e27, "tolerance": a.cross_device_tol},
                 "full": full_info, "seconds": round(time.time() - t0, 1)}
