@@ -1,4 +1,9 @@
-# omopduckdb (development version)
+# omopduckdb 0.53.0
+
+Collects the changes since 0.52.0 (PRs 211 to 234). For a new site, the release adds the preflight, a fix without which `run_study()` stopped on databases built
+with the package, and a sister-site guide that was tried from start to end on made-up data. The diagnosis criterion of the diabetes rule changed (next section), so
+`FEATURE_RULES_VERSION` is 0.53.0 and `--reuse-features` rebuilds features saved by an earlier version. What the database build stores did not change: a database
+built with 0.51.0 or 0.52.0 needs no migration or rebuild. Entries marked "Breaking" or "results change" are worth reading before an upgrade.
 
 ## Diabetes rule in this release
 
