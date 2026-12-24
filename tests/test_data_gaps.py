@@ -172,6 +172,29 @@ def test_run_with_all_missing_sdoh_at_one_site_fails_unless_allowed(tmp_path, mo
     assert run_study(db, tmp_path / "o2", reuse_features=True, private_dir=r["private_dir"], allow_data_gaps=["sdoh"], **kw)["data"] is not None
 
 
+def test_an_accepted_run_without_any_vital_sign_finishes_and_leaves_the_bmi_table_out(tmp_path, monkeypatch):
+    import omop_etl.benchmark_features as bf
+    from omop_etl.study_run import run_study
+
+    db, sites = _gapped_study(tmp_path, monkeypatch)
+    fake = bf.extract_benchmark_features
+
+    def no_vitals(con, table, **kw):
+        out = fake(con, table, **kw)
+        attrs = dict(out.attrs)
+        out = out.drop(columns=[c for c in out if c.startswith("vital_")]).assign(lab_ldl=np.nan)
+        out.attrs = attrs
+        return out
+
+    monkeypatch.setattr(bf, "extract_benchmark_features", no_vitals)
+    kw = dict(sites=sites, n_bootstraps=3, loso=False, figures=False, profile=None, document=False)
+    with pytest.raises(DataGapError, match="feature group 'vitals' is missing for 100.0% of stays"):
+        run_study(db, tmp_path / "o", **kw)
+    with pytest.warns(DataGapWarning, match="BMI by age not written"):
+        run_study(db, tmp_path / "o2", allow_data_gaps=["vitals", "lab_ldl"], **kw)
+    assert (tmp_path / "o2" / "Study_Table1.csv").exists() and not (tmp_path / "o2" / "Study_BMI_by_Age.csv").exists()
+
+
 def test_script_stops_with_the_candidates_when_no_address_table_is_found(tmp_path, monkeypatch, capsys):
     import reproduce_study
 
