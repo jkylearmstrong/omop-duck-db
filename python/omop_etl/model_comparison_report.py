@@ -800,6 +800,11 @@ def _executive_narrative(f: Mapping[str, Any], cfg: Mapping[str, Any], name_map:
     return paras
 
 
+def _note_text(item: Mapping[str, Any]) -> str:
+    """The text of one A2 entry, from ``operational_notes`` (``note``) or ``known_issues`` (``what``)."""
+    return str(item.get("note") or item.get("what") or "").strip()
+
+
 def _operational_notes_table(cfg: Mapping[str, Any], name_map: Mapping[str, str]) -> pd.DataFrame:
     """A2: Plain-English operational and methodological notes (replaces raw True/False bug-tracker columns)."""
     raw_notes = list(cfg.get("operational_notes") or [])
@@ -807,13 +812,13 @@ def _operational_notes_table(cfg: Mapping[str, Any], name_map: Mapping[str, str]
     for item in raw_notes:
         scope_raw = str(item.get("scope") or item.get("model") or "General").strip()
         scope = name_map.get(scope_raw, format_model_name(scope_raw) if "/" in scope_raw else scope_raw)
-        note = str(item.get("note") or item.get("what") or "").strip()
+        note = _note_text(item)
         if note:
             rows.append({"Model / Scope": scope, "Operational note": note})
     for item in cfg.get("known_issues") or []:
         scope_raw = str(item.get("model") or item.get("scope") or "General").strip()
         scope = name_map.get(scope_raw, format_model_name(scope_raw) if "/" in scope_raw else scope_raw)
-        note = str(item.get("what") or item.get("note") or "").strip()
+        note = _note_text(item)
         if note:
             rows.append({"Model / Scope": scope, "Operational note": note})
     return pd.DataFrame(rows, columns=["Model / Scope", "Operational note"])
@@ -1136,6 +1141,11 @@ def _fam_style(fam: str) -> tuple[str, str]:
     return _COLORS[i % len(_COLORS)], _MARKERS[i % len(_MARKERS)]
 
 
+def _legend_outside(ax) -> None:
+    """Legend to the right of the axes, so that a long list of models does not cover the curves (``_save_fig`` saves the full width)."""
+    ax.legend(fontsize=7, frameon=False, loc="upper left", bbox_to_anchor=(1.02, 1.0), borderaxespad=0)
+
+
 def _save_fig(fig, path: Path) -> Path:
     """Save a figure with every text it draws (titles, axis labels, ticks, legend) also written into the PNG's text chunk,
     so the privacy check reads what the pixels show (item 28: PNGs were not text-scanned)."""
@@ -1214,7 +1224,7 @@ def _figures(led: pd.DataFrame, recs: Mapping[str, Mapping[str, Any]], focus: Se
         ax.set_xlabel("Mean predicted risk (decile)", fontsize=8, color=_INK2)
         ax.set_ylabel("Observed readmission rate", fontsize=8, color=_INK2)
         _style(ax)
-        ax.legend(fontsize=7, frameon=False)
+        _legend_outside(ax)
         out.append(("F2. Calibration by decile of predicted risk", _save_fig(fig, fig_dir / f"F2_calibration{sfx}.png")))
 
     # F3 sensitivity vs share flagged
@@ -1234,7 +1244,7 @@ def _figures(led: pd.DataFrame, recs: Mapping[str, Mapping[str, Any]], focus: Se
         ax.set_xlabel("Share of stays flagged (%)", fontsize=8, color=_INK2)
         ax.set_ylabel("Sensitivity", fontsize=8, color=_INK2)
         _style(ax)
-        ax.legend(fontsize=7, frameon=False)
+        _legend_outside(ax)
         out.append(("F3. Sensitivity against the share flagged (10% capacity marked)", _save_fig(fig, fig_dir / f"F3_capacity{sfx}.png")))
 
     # F4 AUROC vs O/E
@@ -1315,7 +1325,7 @@ def _figures(led: pd.DataFrame, recs: Mapping[str, Mapping[str, Any]], focus: Se
         ax.set_xlabel("Decision threshold (dotted: risk-tier cut-points)", fontsize=8, color=_INK2)
         ax.set_ylabel("Net benefit", fontsize=8, color=_INK2)
         _style(ax)
-        ax.legend(fontsize=7, frameon=False)
+        _legend_outside(ax)
         out.append(("F7. Decision curve (net benefit against the threshold)", _save_fig(fig, fig_dir / f"F7_decision_curve{sfx}.png")))
     return out
 
@@ -1405,7 +1415,7 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
     ``primary_comparisons`` (1-3 ledger model ids, C2), ``headline_models`` (extra ledger model ids to include in D1),
     ``display_names`` ({ledger model id: readable label}), ``registry_ids`` ({ledger model id: registry id}), ``pairs`` (D4:
     ``[{name, kind, a, b}]``), ``findings`` (T3 text; every number must be in the facts file, else :class:`ValueError` with
-    ``strict_findings``), ``allowed_numbers`` (extra whole-phrase terms ignored by :func:`check_findings`, extending
+    ``strict_findings``; the same check covers the other texts below, including the A2 notes and ``next_steps``), ``allowed_numbers`` (extra whole-phrase terms ignored by :func:`check_findings`, extending
     :data:`DEFAULT_ALLOWED_NUMBERS`), ``banner`` (extra scope-note text appended after :data:`BANNER`, never replacing it), ``executive_narrative``
     (custom narrative paragraphs), ``narrative_chapter`` (``{title, sections: [{heading, paragraphs}]}`` placed before A0),
     ``formalizations`` (``{title, intro, items: [{name, formula, parameters, interpretation}]}`` placed before A0),
@@ -1498,6 +1508,11 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
                 section_texts.append((f"section_leads.{lead_k}", str(lead_v)))
     if rec_block:
         section_texts.extend(("recommendation", str(p)) for p in rec_block.get("paragraphs", []))
+    for notes_key in ("operational_notes", "known_issues"):
+        section_texts.extend((notes_key, _note_text(item)) for item in cfg.get(notes_key) or [])
+    steps_cfg = cfg.get("next_steps") or []
+    next_steps = [steps_cfg] if isinstance(steps_cfg, str) else [str(x) for x in steps_cfg]
+    section_texts.extend(("next_steps", x) for x in next_steps)
 
     bad: list[str] = []
     for sec_name, sec_text in section_texts:
@@ -1607,7 +1622,7 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
         if reg is not None and len(reg):
             for r in reg.to_dict(orient="records"):
                 status.append(f"{r['registry_id']}: {r['status']}; inputs at scoring: {r['inputs_at_scoring']}.")
-        status += [str(x) for x in cfg.get("next_steps", [])]
+        status += next_steps
 
         guide_keys = ("A0a_feature_guide", "A0b_model_guide")
         main_table_keys = [k for k in clean if k not in guide_keys and not (k == "A2_operational_notes" and len(clean[k]) == 0)]

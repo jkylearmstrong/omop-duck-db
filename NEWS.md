@@ -30,6 +30,10 @@ The study run leaves out patients whose only sign is metformin with prediabetes 
   `scripts/validation/check_headline_numbers.py` compares a real run with C372's stored totals; CI cannot, since the data are not in the repository.
 - **When a release is tagged** is written down (`CONTRIBUTING.md`, "Releases"): only when something a user gets has changed, and every release states its diabetes rule.
 
+- **Deep-model report: the number check also reads the notes and next steps, and three legends no longer cover the curves.**
+  `render_model_comparison_report()` now checks the numbers in `operational_notes`, `known_issues` and `next_steps` as it does the other texts, so a
+  configuration that quotes numbers there may need them in `allowed_numbers` after checking their source. The legends of F2, F3 and F7 are drawn to
+  the right of the plot.
 - **`ModelBundle.predict_proba()` refuses missing values** instead of scoring them, unless the bundle was fitted to handle them. The champion's trees were
   fitted on filled values and gave plausible but wrong risks for unfilled ones: a script outside this repository that skipped `score_cohort()` read the
   champion about 0.03 AUROC too low, and new models looked that much better than they were. `score_cohort()` and `run_challenger.py` always filled
