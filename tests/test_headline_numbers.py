@@ -130,24 +130,32 @@ def test_command_line_exit_codes(tmp_path, capsys):
 RULE = {"diabetes_drug_rule": "names", "diabetes_drug_records": "all", "metformin_only_keep_hba1c": False}
 
 
-def test_news_states_the_diabetes_rule_defaults_of_python_and_r():
+def test_the_diabetes_rule_defaults_are_the_same_in_python_and_r():
     from omop_etl import cohort
     from omop_etl.study_run import PROTOCOL_COHORT_PARAMS
 
+    r_source = (ROOT / "R" / "cohort.R").read_text(encoding="utf-8")
+    for fn in ("define_study_cohort", "build_ederri_diabetes_cohort"):
+        py = inspect.signature(getattr(cohort, fn)).parameters
+        r_args = re.search(rf"(?ms)^{fn} <- function\((.*?)\) \{{", r_source)[1]
+        for name, value in RULE.items():
+            assert py[name].default == value, (fn, name)
+            assert re.search(rf"\b{name} = {_shown(value)}(,|\s|$)", r_args), (fn, name)
+    assert PROTOCOL_COHORT_PARAMS["require_diabetes"] is True and PROTOCOL_COHORT_PARAMS["exclude_metformin_only_prediabetes_pcos"] is True
+    assert not set(RULE) & set(PROTOCOL_COHORT_PARAMS)         # the study takes the defaults
+
+
+def _shown(value: object) -> str:
+    return f'"{value}"' if isinstance(value, str) else str(value).upper()
+
+
+@pytest.mark.skipif(not (ROOT / "NEWS.md").exists(), reason="NEWS.md is not in the Docker build context (.dockerignore)")
+def test_news_states_the_diabetes_rule():
     sections = re.split(r"(?m)^# omopduckdb ", (ROOT / "NEWS.md").read_text(encoding="utf-8"))[1:]
     with_rule = [x for x in sections if "\n## Diabetes rule in this release\n" in x]
     # a release must state the rule itself; between releases the last statement holds until a default changes
     assert with_rule and (sections[0].startswith("(development version)") or with_rule[0] is sections[0]), \
         "the newest release in NEWS.md must state the diabetes rule (CONTRIBUTING.md, Releases)"
     stated = with_rule[0].split("\n## Diabetes rule in this release\n", 1)[1].split("\n## ", 1)[0]
-    r_source = (ROOT / "R" / "cohort.R").read_text(encoding="utf-8")
-    for fn in ("define_study_cohort", "build_ederri_diabetes_cohort"):
-        py = inspect.signature(getattr(cohort, fn)).parameters
-        r_args = re.search(rf"(?ms)^{fn} <- function\((.*?)\) \{{", r_source)[1]
-        for name, value in RULE.items():
-            shown = f'"{value}"' if isinstance(value, str) else str(value).upper()
-            assert py[name].default == value, (fn, name)
-            assert re.search(rf"\b{name} = {shown}(,|\s|$)", r_args), (fn, name)
-            assert f"`{name} = {shown}`" in stated, f"NEWS.md does not state {name} = {shown}"
-    assert PROTOCOL_COHORT_PARAMS["require_diabetes"] is True and PROTOCOL_COHORT_PARAMS["exclude_metformin_only_prediabetes_pcos"] is True
-    assert not set(RULE) & set(PROTOCOL_COHORT_PARAMS)         # the study takes the defaults
+    for name, value in RULE.items():
+        assert f"`{name} = {_shown(value)}`" in stated, f"NEWS.md does not state {name} = {_shown(value)}"
