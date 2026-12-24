@@ -1,9 +1,17 @@
 # omopduckdb 0.53.0
 
 Collects the changes since 0.52.0. For a new site, the release adds the preflight, a fix without which `run_study()` stopped on databases built
-with the package, and a sister-site guide that was tried from start to end on made-up data. The diagnosis criterion of the diabetes rule changed (next section), so
+with the package, and a sister-site guide that was tried from start to end on made-up data. The diagnosis criterion of the diabetes rule changed ("Diabetes rule in this release"), so
 `FEATURE_RULES_VERSION` is 0.53.0 and `--reuse-features` rebuilds features saved by an earlier version. What the database build stores did not change: a database
 built with 0.51.0 or 0.52.0 needs no migration or rebuild. Entries marked "Breaking" or "results change" are worth reading before an upgrade.
+
+## The deep-model track is frozen
+
+- **Decision (2026-12-24).** No new architectures are tested on the current hold-out. The deep-model code stays in the package as experimental, outside the stable API.
+- **Nothing deep is promoted.** Champion v1, an XGBoost model on the study's 96 features, stays champion. XGBoost with the extra encounter features stays a challenger.
+- **Nothing deep is in the manuscript.** It covers the shallow models only, and the paper of record is unchanged.
+- **What would reopen it:** a sister site scoring the models on its own later stays, or a silent run on new admissions. Results so far, all exploratory, are in
+  `validation/results/POST_C510_DEEP_MODEL_FINDINGS.md`.
 
 ## Diabetes rule in this release
 
