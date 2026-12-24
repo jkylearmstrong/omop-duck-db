@@ -186,7 +186,7 @@ def test_issue69_seven_sister_sites_end_to_end_from_raw_pcornet(tmp_path, monkey
         "--end", "2019-06-05",
         "--profile", "none",
         "--bootstraps", "5",
-        "--allow-data-gaps", "feature_skipped", "column_missing", "vitals",
+        "--allow-data-gaps", "feature_skipped", "column_missing",
         "--names-file", str(names_file),
     ])
     assert rc_study == 0

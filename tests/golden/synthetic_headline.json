@@ -10,11 +10,11 @@
   "Logistic Regression": 0.735
  },
  "odds_ratios": {
-  "Prior Inpatient / Obs / ED Count": [1.46, 1.12, 1.91],
-  "Discharge Status: Against Medical Advice": [3.91, 2.4, 6.36],
-  "Albumin": [0.58, 0.47, 0.71],
-  "Metastatic Cancer": [2.92, 2.05, 4.17],
-  "Congestive Heart Failure": [2.0, 1.55, 2.59]
+  "Prior Inpatient / Obs / ED Count": [1.45, 1.11, 1.91],
+  "Discharge Status: Against Medical Advice": [4.16, 2.54, 6.8],
+  "Albumin": [0.57, 0.46, 0.71],
+  "Metastatic Cancer": [3.04, 2.12, 4.36],
+  "Congestive Heart Failure": [2.08, 1.6, 2.7]
  },
  "tolerances": {
   "readmission_points": 0.0,

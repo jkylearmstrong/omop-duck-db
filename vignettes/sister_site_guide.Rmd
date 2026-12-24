@@ -35,13 +35,38 @@ tag or the commit the hub names, and install from source at that commit. The hub
 
 **Recommended runtime:** pull the release container (`docker pull ghcr.io/jkylearmstrong/omop-duck-db:0.52.0`), which pins Python 3.13.17, R 4.6.1, DuckDB 2.0.1, Quarto, and CPU PyTorch together. For source installs, base `omopduckdb` needs **R >= 4.1**, while only optional `PatientLevelPrediction` / `DeepPatientLevelPrediction` (`Suggests`) need **R >= 4.5**.
 
+**What 0.52.0 does not have.** The preflight (section 5c), the options `--preflight-report`, `--preflight-overrides` and `--diabetes-rxnorm-cuis`, and a fix that
+section 6 needs for databases built as in section 3 came after 0.52.0. They need a later release, or a source install at the commit the hub names. Sections 2b to 5
+work with 0.52.0.
+
+**Set up one working folder.** Every command below is run from one folder that holds `raw/`, `vocab/`, `db/`, `out/`, `private/` and, at the hub, `inbox/`.
+With the container, mount these folders where the package's `scripts/` folder already is, and each command runs as printed (Linux shell):
+
+<!-- container command -->
+```bash
+mkdir -p raw/site1 vocab db out private inbox
+docker run --rm -it --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$PWD/raw:/workspace/raw:ro" -v "$PWD/vocab:/workspace/vocab" -v "$PWD/db:/workspace/db" \
+  -v "$PWD/out:/workspace/out" -v "$PWD/private:/workspace/private" -v "$PWD/inbox:/workspace/inbox" \
+  ghcr.io/jkylearmstrong/omop-duck-db:0.52.0 bash
+```
+
+- Type the commands of this guide in the shell that opens, and `python` for the Python blocks. Only files in the mounted folders are kept when you leave it.
+- Make the folders before you start the container: Docker creates a missing one as `root`, and you cannot write to it.
+- `--user` makes the container write as you. Without it, it writes as user 1000, and a folder of another user gives `Permission denied`.
+- Without a container, use a clone of the repository as the working folder. `pip install omop-duck-db` alone does not bring the `scripts/` folder, scikit-learn or XGBoost.
+- If your network blocks GitHub's registry, Docker Hub has the same image: `jkylearmstrong/omop-duck-db:0.52.0`.
+
 Verify Python, DuckDB, pandas, PyArrow, scikit-learn, XGBoost, NumPy, R, and Quarto against the checked-in reference (`config/reference_env.json`):
 
 ```bash
-python scripts/check_env.py
-# Inside a release container:
+python scripts/check_env.py --policy pinned       # in the container, or in your own environment
+# or from a clone on the host, to check an image without starting a shell in it:
 python scripts/check_env.py --image ghcr.io/jkylearmstrong/omop-duck-db:0.52.0 --policy pinned
 ```
+
+Read the exit code or the `Status` column: with `--policy pinned` the script fails when a pinned tool or a library is missing or out of range. Without a policy it only
+lists the differences and always succeeds. `compatible_drift` is allowed.
 
 ## 2. Raw PCORnet tables read by `etl_pcornet()` vs. post-build backfills
 
@@ -143,8 +168,10 @@ earlier than 0.51.0 or empty, the rebuild-only changes above are not in the data
 Sign in to [Athena](https://athena.ohdsi.org/), download the vocabularies the hub names, and unpack and load them once:
 
 ```bash
-python scripts/download_athena_vocab.py --zip path/to/athena_download.zip --out vocab
+python scripts/download_athena_vocab.py --zip private/athena_download.zip --out vocab
 ```
+
+The script refuses a `vocab/` folder that is not empty, so keep the ZIP somewhere else (here `private/`).
 
 Athena downloads omit AMA-licensed CPT4 descriptions, leaving `concept_name` blank on CPT4 rows. Since `0.51.0`, `load_vocabulary()` (R and Python) keeps unnamed CPT4 rows (from `CONCEPT.csv` or a separate `CONCEPT_CPT4.csv`) and names them `CPT4 <code>`, so CPT4 procedures map by code out of the box. Run Athena's `cpt4.jar` before loading only if you have a UMLS licence and want full AMA CPT4 descriptions.
 
@@ -173,6 +200,13 @@ Athena download before going on, because the hub cannot check a version that was
 
 ## 3. Build each sister site's OMOP CDM database from raw PCORnet
 
+Put one file per PCORnet table in `raw/site1/`, named after the table: `demographic.csv`, `encounter.csv`, `lab_result_cm.csv` and so on (`.csv` or `.parquet`,
+upper or lower case). Check the folder first; it lists each table found, and the columns that will be left empty:
+
+```bash
+omop-duckdb check-source raw/site1
+```
+
 ```python
 import duckdb
 from omop_etl import build_schema, etl_pcornet
@@ -190,7 +224,19 @@ etl_pcornet(
 ```
 
 The ETL prints how many rows it dropped or dated by a fallback column, and warns about patients without a usable birth date (not loaded) and codes
-outside the PCORnet value sets. Read those lines before you go on.
+outside the PCORnet value sets. Read those lines before you go on. `null-padded missing columns` only says that your extract lacks an optional column.
+
+The database keeps its own vocabulary tables empty and reads them from `central_vocabulary.duckdb`. Keep that file in the same folder, and open the database with
+`omop_connect("db/omop_site1.duckdb")`, which attaches it.
+
+Two read-only audits show what the ETL and your extract look like. Their files hold your site's own counts, so they stay in `private/`:
+
+```bash
+python scripts/validation/site_etl_audit.py --source-dir raw/site1 --db db/omop_site1.duckdb --vocab db/central_vocabulary.duckdb \
+  --out private/etl_audit.json --site "Site A" --label first-build
+python scripts/validation/site_dqd.py --db db/omop_site1.duckdb --vocab db/central_vocabulary.duckdb \
+  --out private/dqd.json --site "Site A" --label first-build
+```
 
 ## 4. Single site: send the hub one estimate and one manifest
 
@@ -254,7 +300,8 @@ print(recorded["provenance"], recorded["git_commit"])  # git_commit is None outs
 ```
 
 Open `out/bundle.json` and read it before you send it. It should hold no institution name and no local path (a file added with `add_input()` is recorded
-with its path). Send only that file.
+with its path). Besides the estimate, its standard error and the versions, the manifest records the run's start time, the operating system and kernel version, and a
+fingerprint of the database. The vocabulary release is under `provenance`; the older `vocabulary` block stays empty here. Send only that file.
 
 ## 5. Hub: check the bundles and pool them
 
@@ -354,12 +401,12 @@ model travels to a site it has not seen, use `evaluate_loso_transport()` (R and 
 ## 5c. Check the databases before a run
 
 The preflight finds setup and data problems before the long work starts. It opens the databases read-only and works the same from R, Python and
-the command line. It is experimental: its functions may change in any release.
+the command line. It is experimental: its functions may change in any release. It is not in 0.52.0 (see section 1): there, `omop-duckdb preflight` is an unknown command.
 
 ```bash
 omop-duckdb preflight templates private/            # blank terms.json, site.json and overrides.json
-omop-duckdb preflight run --terms private/terms.json --site "Site A=a.duckdb" --site "Site B=b.duckdb" \
-    --vocabulary central_vocabulary.duckdb --out private/report.json --summary preflight.md
+omop-duckdb preflight run --terms private/terms.json --site "Site A=db/omop_site1.duckdb" --site "Site B=db/omop_site2.duckdb" \
+    --vocabulary db/central_vocabulary.duckdb --out private/report.json --summary out/preflight.md
 omop-duckdb preflight clear --report private/report.json
 ```
 
@@ -367,6 +414,24 @@ In R the same steps are `write_preflight_templates()`, `run_preflight()`, `write
 
 1. **Fill in the terms file.** It states the window, preset, package version, vocabulary release, site labels, the diabetes medication rule, the
    observation period cap (`observation_period_cap`: the date the run will use, or `none`) and the limits. A missing term stops the preflight before a database is opened. The limits in the blank file are starting values: check that they suit your data.
+   A single site lists only its own label. These are the entries to fill in; leave the others as they are:
+
+   <!-- terms example -->
+   ```json
+   {
+     "study_window": {"start": "2017-01-01", "end": "2022-09-30"},
+     "package_version": "x.y.z",
+     "vocabulary_version": "v5.0 29-AUG-26",
+     "sites": ["Site A", "Site B"],
+     "diabetes_drug_rule": "rxnorm_cuis",
+     "diabetes_drug_records": "prescribed",
+     "diabetes_rxnorm_cuis": ["6809"],
+     "observation_period_cap": "none"
+   }
+   ```
+
+   `package_version` is what `omop-duckdb --version` prints, and `vocabulary_version` is what section 2b printed. The one code above (metformin) is an example: the hub
+   gives the full list.
 2. **Run it.** Each check is `pass`, `warn`, `fail` or `not run`. The report holds counts per site, so keep it private. The summary holds only the worst
    verdict of each check and can be shared.
 3. **Clear it.** A check that fails or did not run stops the run. To go on, sign an override for that one check at that one site, with a reason, a
@@ -374,6 +439,11 @@ In R the same steps are `write_preflight_templates()`, `run_preflight()`, `write
    and an empty required table cannot be overridden.
 4. **Start the run** with `scripts/reproduce_study.py --preflight-report private/report.json` (and `--preflight-overrides`). A run without a preflight
    still works, but the final release checks do not accept it.
+
+**The `diabetes medication` check fails at a site built with this package.** The default rule (`"diabetes_drug_rule": "names"`) looks for drug names in
+`drug_source_value`. `etl_pcornet()` stores the RxNorm code there when the extract has one, so the rule finds nobody, and patients known only by a diabetes drug are left
+out of the study. Do not override this. Ask the hub for its list of RxNorm codes, and use the rule `"rxnorm_cuis"` with `"prescribed"` records in the terms file and
+`--diabetes-rxnorm-cuis codes.txt` (one code per line) in section 6. All sites of a study must use the same rule.
 
 **When a site differs for a good reason,** give it a site file (`--site-file "Site A=private/site_a.json"`):
 
@@ -391,7 +461,8 @@ criterion of the diabetes rule then needs a reason. Only the counts are compared
 
 ## 6. Run the anonymous multi-site study and verify zero name leaks
 
-This needs every site's database in one folder, so it is for the hub. Keep `site_names.txt` (one institution name or alias per line) and `labels.json` outside the shareable output directory:
+This needs every site's database in one folder, so it is for the hub. Keep `site_names.txt` (one institution name or alias per line) and `labels.json` outside the shareable output directory.
+Write `private/known_gaps.txt` first (see below the commands), or leave that option out:
 
 ```bash
 python scripts/reproduce_study.py \
@@ -403,12 +474,31 @@ python scripts/reproduce_study.py \
   --start 2017-01-01 --end 2022-09-30 \
   --profile ederri \
   --bootstraps 1000 \
+  --known-source-gaps private/known_gaps.txt \
   --names-file private/site_names.txt
+```
 
+When it has finished without an error, scan what you will share. After a stopped run the scan also reports 0 hits, because there is almost nothing to read:
+
+```bash
 python scripts/check_run_privacy.py \
   --dir out/run_shareable \
   --names-file private/site_names.txt
 ```
+
+**If the run stops with `DATA GAP CHECK FAILED`,** nothing was modelled: a feature is empty at a site. Add `--check-data` to see the gaps of every site in one pass, and
+fix what is a mapping or extract error. List what your sources really do not have in `known_gaps.txt`, one per line with a reason. A site whose vital signs come only from the
+PCORnet `VITAL` table always needs these four, because that table has no such fields:
+
+```text
+vital_heart_rate # not in PCORnet VITAL
+vital_respiratory_rate # not in PCORnet VITAL
+vital_body_temperature # not in PCORnet VITAL
+vital_oxygen_saturation # not in PCORnet VITAL
+```
+
+Try the command first with `--bootstraps 20`. The run prints nothing while it fits the models, and 1000 bootstraps can take much longer than the rest of the run together.
+The privacy scan reads text, tables and documents, not pictures: look at the figures yourself.
 
 ## 7. Re-issue under a fresh anonymous site-letter permutation (`relabel_study.py`)
 
@@ -422,7 +512,11 @@ python scripts/relabel_study.py \
   --new-labels random --label-seed 2 \
   --labels-out private/labels_v2.json \
   --names-file private/site_names.txt
+```
 
+Then scan the new folder:
+
+```bash
 python scripts/check_run_privacy.py \
   --dir out/run_relabelled \
   --names-file private/site_names.txt

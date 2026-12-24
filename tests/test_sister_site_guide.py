@@ -76,3 +76,41 @@ def test_the_guide_stops_a_site_without_a_vocabulary_release(tmp_path, monkeypat
     with pytest.raises(SystemExit, match="vocabulary_version"):
         _run_site(tmp_path / "s", 1, "Site A", monkeypatch, release=None)
     assert not (tmp_path / "s" / "out").exists()
+
+
+def test_the_terms_example_of_the_guide_is_accepted(tmp_path):
+    from omop_etl.preflight import _read_terms, write_preflight_templates
+
+    text = GUIDE.read_text(encoding="utf-8").split("<!-- terms example -->", 1)[1]
+    example = json.loads(re.search(r"```json\n(.*?)```", text, re.S)[1])
+    write_preflight_templates(tmp_path)
+    terms = json.loads((tmp_path / "terms.json").read_text(encoding="utf-8"))
+    assert set(example) <= set(terms)
+    (tmp_path / "terms.json").write_text(json.dumps({**terms, **example}), encoding="utf-8")
+    assert _read_terms(tmp_path / "terms.json")["sites"] == example["sites"]
+
+
+def test_the_study_run_reads_the_central_vocabulary_of_a_database_that_has_none(tmp_path):
+    """Section 3 leaves the site's vocabulary tables empty; a table the site fills itself is not replaced."""
+    from omop_etl import build_schema
+    from omop_etl.study_run import _attach_vocabulary, _read_central_vocabulary
+
+    _build_central_vocab(tmp_path / "central_vocabulary.duckdb")
+    with duckdb.connect(str(tmp_path / "central_vocabulary.duckdb")) as con:
+        con.execute("DROP TABLE drug_strength CASCADE")  # neither file has rows of it: left alone
+    with duckdb.connect(str(tmp_path / "omop_s.duckdb")) as con:
+        build_schema(con)
+        con.execute("DROP TABLE concept_relationship CASCADE")  # a site database without the table at all
+        con.execute("INSERT INTO vocabulary VALUES ('None', 'site copy', '', 'v0', 0)")
+    con = duckdb.connect()
+    try:
+        con.execute(f"ATTACH '{(tmp_path / 'omop_s.duckdb').as_posix()}' AS site_db (READ_ONLY); USE site_db;")
+        assert _attach_vocabulary(con, tmp_path)
+        _read_central_vocabulary(con)
+        assert con.execute("SELECT concept_code FROM concept WHERE concept_id = 3038553").fetchall() == [("39156-5",)]
+        assert con.execute("SELECT count(*) > 0 FROM concept_ancestor").fetchall() == [(True,)]
+        assert con.execute("SELECT count(*) > 0 FROM concept_relationship").fetchall() == [(True,)]
+        assert con.execute("SELECT count(*) FROM drug_strength").fetchall() == [(0,)]
+        assert con.execute("SELECT vocabulary_name FROM vocabulary").fetchall() == [("site copy",)]
+    finally:
+        con.close()

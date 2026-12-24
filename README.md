@@ -56,7 +56,7 @@ requesting data, you can test locally in two steps (full walkthrough in
 |----|----|
 | **How much work & hardware?** | **Step 0 (3 min, zero PHI):** run the synthetic smoke test below on any laptop. **Step 1 (unattended; our estimate is 30–60 min, depending on extract size):** point the release container (`--network none`, raw extract mounted read-only `:ro`) at an existing PCORnet extract (or attach an existing OMOP database) on a workstation or VM (suggested 16–32 GB RAM, an estimate rather than a tested minimum)—no database server, DBA, or GPU required. |
 | **What comes back to your site?** | **(1)** A single-file OMOP CDM v5.4 `omop_site.duckdb` reusable across R, Python, and OHDSI tools; **(2)** a local Data Quality Dashboard (`run_dqd` / `scripts/validation/site_dqd.py`) and ETL drop/date audit (`scripts/validation/site_etl_audit.py`); **(3)** local cohort summaries and an optional plain-text `bundle.json` (one estimate, its standard error and a run manifest) for cross-site comparison, which you check for small counts and read before sending. |
-| **What could go wrong & who helps?** | `scripts/check_env.py` verifies exact package/DuckDB versions up front; `etl_pcornet()` prints date-fallback, orphan-row, and unmapped-unit counts rather than failing silently; unnamed Athena CPT4 codes map automatically as `CPT4 <code>` without blocking on UMLS. Open an [issue](https://github.com/jkylearmstrong/omop-duck-db/issues) (aggregate/synthetic logs only) or see [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`SECURITY.md`](SECURITY.md). |
+| **What could go wrong & who helps?** | `scripts/check_env.py --policy pinned` stops on a missing or unsupported version up front; `etl_pcornet()` prints date-fallback, orphan-row, and unmapped-unit counts rather than failing silently; unnamed Athena CPT4 codes map automatically as `CPT4 <code>` without blocking on UMLS. Open an [issue](https://github.com/jkylearmstrong/omop-duck-db/issues) (aggregate/synthetic logs only) or see [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`SECURITY.md`](SECURITY.md). |
 
 ## Install
 
@@ -243,7 +243,8 @@ official tool for anything you publish.
   from them by subtraction. Only the duplicate/overlap helpers and the
   site-summary export were audited; treat other helpers’ output as
   pre-suppression. Details:
-  [`vignette("sister_site_guide")`](https://jkylearmstrong.github.io/omop-duck-db/articles/sister_site_guide.html), "Disclosure control".
+  [`vignette("sister_site_guide")`](https://jkylearmstrong.github.io/omop-duck-db/articles/sister_site_guide.html),
+  “Disclosure control”.
 - **Vocabulary.** Athena downloads give CPT4 codes without their names
   (AMA licence). `load_vocabulary()` (R and Python) keeps the CPT4
   concepts, from `CONCEPT.csv` or a separate `CONCEPT_CPT4.csv`, and
