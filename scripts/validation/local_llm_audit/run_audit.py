@@ -40,6 +40,17 @@ Put lines with the same defect and the same cause in one finding. In "reason", a
 "diabetes_drug": true if any line is a drug for diabetes."""
 
 
+class Unusable(Exception):
+    """An answer that cannot be read. Holds why, in numbers only: never any of its text."""
+
+    def __init__(self, choice, tokens):
+        t = choice["message"].get("content") or ""
+        blank = 100 * sum(c.isspace() for c in t) / max(len(t), 1)
+        self.tokens = tokens
+        super().__init__(f"answer {'cut off at the token limit' if choice.get('finish_reason') == 'length' else 'is not valid JSON'}, "
+                         f"{'mostly blank space' if blank > 50 else 'mostly text'}")
+
+
 def ask(url, model, messages, schema, max_tokens, timeout=300):
     body = {"model": model, "messages": messages, "temperature": 0, "seed": 1, "max_tokens": max_tokens,
             "chat_template_kwargs": {"enable_thinking": False},
@@ -48,7 +59,11 @@ def ask(url, model, messages, schema, max_tokens, timeout=300):
     with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout) as r:
         d = json.load(r)
     u = d.get("usage") or {}
-    return json.loads(d["choices"][0]["message"]["content"]), u.get("prompt_tokens", 0), u.get("completion_tokens", 0)
+    try:
+        ans = json.loads(d["choices"][0]["message"]["content"])
+    except (TypeError, ValueError):
+        raise Unusable(d["choices"][0], (u.get("prompt_tokens", 0), u.get("completion_tokens", 0))) from None
+    return ans, u.get("prompt_tokens", 0), u.get("completion_tokens", 0)
 
 
 def schema(rs):
@@ -112,9 +127,11 @@ def main(argv=None) -> int:
         for k in range(2):
             try:
                 return one(c)
+            except Unusable as exc:  # the same question gives the same answer, so no second try
+                return None, str(exc), exc.tokens
             except Exception as exc:  # counted and shown by kind, never with its text: it may hold patient records
                 err = type(exc).__name__ + (f" {exc.code}" if hasattr(exc, "code") else "")
-        return None, err, 0
+        return None, err, (0, 0)
 
     stopped, it = False, iter(todo)
     with ThreadPoolExecutor(a.workers) as pool, open(out, "a", encoding="utf-8") as fh:
@@ -126,6 +143,8 @@ def main(argv=None) -> int:
                 if ans is None:
                     stats["failed"] += 1
                     stats[f"failed: {p}"] += 1
+                    stats["prompt"] += g[0]
+                    stats["generated"] += g[1]
                 else:
                     stats["ok"] += 1
                     stats["prompt"] += p
