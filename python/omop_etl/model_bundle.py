@@ -210,7 +210,14 @@ class ModelBundle:
         return None
 
     def predict_proba(self, X: np.ndarray, X_seq: np.ndarray | None = None) -> np.ndarray:
-        """Blend + calibrate a matrix already ordered as ``feature_names`` (no NaN, unless the spec says ``"missing": "native"``)."""
+        """Blend + calibrate a matrix already ordered as ``feature_names``. NaN are refused unless the spec says ``"missing": "native"``:
+        trees fitted on filled values score NaN without complaint, and wrongly. :func:`score_cohort` fills them from the feature spec."""
+        if self.feature_spec.get("missing") != "native":
+            bad = np.isnan(np.asarray(X, dtype="float64")).any(axis=0)
+            if bad.any():
+                names = [n for n, b in zip(self.feature_names, bad) if b]
+                raise ValueError(f"{len(names)} feature(s) have missing values, e.g. {names[:3]}: predict_proba() needs them filled with the "
+                                 "feature spec's 'impute' values. Use score_cohort(), which does that.")
         w = np.array([c.weight for c in self.components], dtype="float64")
         p = sum(wi * c.predict_calibrated(X, self.feature_names, X_seq=X_seq) for wi, c in zip(w, self.components)) / w.sum()
         cal = self.calibration

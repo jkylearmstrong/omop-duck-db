@@ -29,7 +29,6 @@ the comparator does not score what it should.
 """
 import argparse
 import json
-import re
 import sys
 import time
 from pathlib import Path
@@ -172,8 +171,8 @@ def main(argv=None) -> int:
     a = p.parse_args(argv)
 
     from omop_etl import registry as R
-    from omop_etl.challenger import (blend_probabilities, fit_site_left_out, fit_temporal_challenger, heldout_report, load_study_frame,
-                                     site_left_out_report, temporal_split_rows)
+    from omop_etl.challenger import (ChallengerError, blend_probabilities, drop_extra_columns, fit_site_left_out, fit_temporal_challenger,
+                                     heldout_report, load_study_frame, site_left_out_report, temporal_split_rows)
     from omop_etl.deep_models import device_report, make_mlp_fit_predict
 
     if a.mean_of and (len(set(a.mean_of)) < 2 or not set(a.mean_of) <= set(a.archs)):
@@ -188,11 +187,11 @@ def main(argv=None) -> int:
     if extra_cols:
         print(f"extra features joined (deep-model / champion track, not the paper): {len(extra_cols)} columns from {len(a.extra_features)} table(s)")
     if a.exclude_features:
-        drop = [c for c in extra_cols if re.search(a.exclude_features, str(c))]
-        if not drop:
-            p.error("--exclude-features matches no column of --extra-features")
-        extra_cols = [c for c in extra_cols if c not in set(drop)]
-        df = df.drop(columns=drop)
+        try:
+            df, drop = drop_extra_columns(df, a.exclude_features)
+        except ChallengerError as exc:
+            p.error(f"--exclude-features: {exc}")
+        extra_cols = df.attrs["extra_columns"]
         print(f"excluded {len(drop)} extra column(s) matching {a.exclude_features!r}: {', '.join(drop)}")
     tr, te = temporal_split_rows(df, a.cutoff)
     if a.expect_champion_auroc is not None:

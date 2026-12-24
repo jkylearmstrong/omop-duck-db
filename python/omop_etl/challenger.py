@@ -23,13 +23,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
 
-__all__ = ["load_study_frame", "temporal_split_rows", "prevalence_shift", "heldout_report", "blend_probabilities", "fit_temporal_challenger",
+__all__ = ["load_study_frame", "drop_extra_columns", "temporal_split_rows", "prevalence_shift", "heldout_report", "blend_probabilities", "fit_temporal_challenger",
            "inner_cutoff", "export_split_frame", "join_external_scores", "fit_site_left_out",
            "site_left_out_report", "ChallengerError"]
 
@@ -65,6 +66,19 @@ def load_study_frame(private_dir: str | Path, decisions: Mapping[str, Any] | str
             cols += added
         out.attrs["extra_columns"] = cols
     return out
+
+
+def drop_extra_columns(df: pd.DataFrame, pattern: str) -> tuple[pd.DataFrame, list[str]]:
+    """``(df without the extra-feature columns whose name matches the regular expression ``pattern``, their names)``, for example
+    ``"^(mdc|drg)_"`` (DRG and MDC are assigned at billing, after discharge). Only columns that :func:`load_study_frame` added from
+    ``extra_features`` can go, never a study feature; a pattern that matches none raises :class:`ChallengerError`."""
+    extra = list(df.attrs.get("extra_columns", []))
+    drop = [c for c in extra if re.search(pattern, str(c))]
+    if not drop:
+        raise ChallengerError(f"{pattern!r} matches no extra-feature column.")
+    out = df.drop(columns=drop)
+    out.attrs["extra_columns"] = [c for c in extra if c not in set(drop)]
+    return out, drop
 
 
 def load_extra_table(path: str | Path) -> pd.DataFrame:
