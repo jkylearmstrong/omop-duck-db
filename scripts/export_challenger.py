@@ -36,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from omop_etl import __version__  # noqa: E402
 from omop_etl import registry as R  # noqa: E402
 from omop_etl.challenger import heldout_report, drop_extra_columns, load_study_frame, temporal_split_rows  # noqa: E402
-from omop_etl.champion import DEFAULT_CAPACITY_TIERS, EARLY_STOPPING_CONFIG, _dtype, export_study_bundle  # noqa: E402
+from omop_etl.champion import DEFAULT_CAPACITY_TIERS, EARLY_STOPPING_CONFIG, _dtype, _xgb_version, export_study_bundle  # noqa: E402
 from omop_etl.model_bundle import load_model_bundle  # noqa: E402
 from omop_etl.study_report import balanced_training_indices, prepare_model_matrix  # noqa: E402
 from run_challenger import _subgroups  # noqa: E402
@@ -89,7 +89,7 @@ def export_tree_seeds(X: pd.DataFrame, y: pd.Series, rows, out_dir: Path, seeds,
             compose_components_bundle(out_dir, comps, spec, risk_tiers=[{"name": t["name"], "min": t["min"]} for t in
                                                                       fit_capacity_thresholds(p_all, DEFAULT_CAPACITY_TIERS)], **kw)
     prov = {"package_version": __version__, "config": f"early-stopped XGBoost, mean of seeds {list(seeds)}", "best_iteration": [c["best_iteration"] for c in caps],
-            "n_train": int(len(yv)), "train_rate": round(rate, 6), "feature_spec_sha256": _feature_sha(X), "n_features": int(X.shape[1]),
+            "n_train": int(len(yv)), "train_rate": round(rate, 6), "xgboost_version": _xgb_version(), "feature_spec_sha256": _feature_sha(X), "n_features": int(X.shape[1]),
             "extra_features": [c for c in X.columns if c in ex], "missing": "native", "check": {"rows": len(probe), "max_abs_diff": diff}}
     (out_dir / "provenance.json").write_text(json.dumps(prov, indent=1), encoding="utf-8")
     return prov
@@ -99,6 +99,8 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--private-dir", required=True); p.add_argument("--run-json", required=True)
     p.add_argument("--champion-bundle", required=True, help="the champion's pre-cutoff comparator bundle")
+    p.add_argument("--expect-champion", metavar="FILE|SHA256", help="the champion's fingerprint (omop-duckdb registry fingerprint, written where it "
+                   "was fitted) or its manifest SHA-256: stop before any fit when --champion-bundle is another bundle or scores differently here")
     p.add_argument("--benchmark", help="Study_benchmark_manifest.json: refuse a frame whose feature hash differs")
     p.add_argument("--cutoff", default="2021-08-01")
     p.add_argument("--config", default=EARLY_STOPPING_CONFIG, help="XGBoost configuration name (default early_stopping)")
@@ -115,6 +117,7 @@ def main(argv=None) -> int:
     t0 = time.time()
     out = Path(a.out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    champ_id = R.champion_identity(a.champion_bundle, a.expect_champion)
     df = load_study_frame(a.private_dir, a.run_json, extra_features=a.extra_features)
     if a.exclude_features:
         df, dropped = drop_extra_columns(df, a.exclude_features)
@@ -145,7 +148,8 @@ def main(argv=None) -> int:
     gate = R.check_promotion(yte, p_ch, p_new, sites=sites, subgroups=sub or None, criteria=crit,
                              feature_frames=(X.iloc[tr][feats], X.iloc[te][feats]))  # drift: pre-cutoff vs held-out (reported)
     rep = {"challenger": heldout_report(yte, p_new), "champion": heldout_report(yte, p_ch)}
-    evidence = {"package_version": __version__, "challenger_config": pre["config"], "cutoff": a.cutoff, "heldout": rep, "passed": gate["passed"],
+    evidence = {"package_version": __version__, "challenger_config": pre["config"], "cutoff": a.cutoff, "heldout": rep,
+                "champion_bundle": champ_id, "passed": gate["passed"],
                 "gate": gate["checks"].to_dict(orient="records"), "criteria": gate["criteria"], "n_heldout": int(len(te)),
                 "provenance_challenger": {k: pre[k] for k in ("config", "best_iteration", "n_train", "train_rate", "feature_spec_sha256", "extra_features")},
                 "seconds": round(time.time() - t0, 1)}

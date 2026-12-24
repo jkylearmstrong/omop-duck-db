@@ -1472,6 +1472,11 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
             UserWarning,
             stacklevel=2,
         )
+    champ_bundles = sorted({str(r["champion_bundle"]["manifest_sha256"])[:12] for r in recs.values() if (r.get("champion_bundle") or {}).get("manifest_sha256")})
+    bundle_text = (f"Runs in this report were judged against different champion bundles ({', '.join(champ_bundles)}): their gains and gate results "
+                   "cannot be compared with each other.")
+    if len(champ_bundles) > 1:
+        warnings.warn(bundle_text, UserWarning, stacklevel=2)
     headline_extra = [m for m in headline_cfg if m in known_ids]
     focus = list(dict.fromkeys(primaries + registered + best_by_family + headline_extra))
     focus_rec = [m for m in focus if m in recs]
@@ -1616,6 +1621,8 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
                 f"Runs in this report use different champion_auroc values ({champ_aucs}): "
                 "verify that every model is judged against the same comparator."
             )
+        if len(champ_bundles) > 1:
+            caveats.append(bundle_text)
         if not isinstance(facts["n_heldout"], int):
             caveats.append("The records do not share one hold-out size: some were judged on different stays.")
         status = []

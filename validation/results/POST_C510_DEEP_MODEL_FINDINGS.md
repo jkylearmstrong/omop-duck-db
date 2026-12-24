@@ -90,6 +90,8 @@ The two groups used two separate fits of the same champion recipe. Nothing was r
 - **What it means.** A gain is measured against one fit of the champion, and refitting it moves the AUROC by about 0.003. AUROCs of the two groups can be
   compared, because the held-out stays are the same; their gains and gate results cannot. The intervals do not cover this variation, so
   gains of about 0.003 or less should not be read as improvements.
+- **From now on.** The champion is fitted once and its bundle is copied to the other machine. `run_challenger.py --expect-champion` stops a run whose
+  bundle is another one or gives other risks there (steps in `testing/deep-model-report-spec.md`, section 3).
 
 DRG and MDC codes are assigned at billing, so the 464-feature results do not describe a model that could run at discharge.
 

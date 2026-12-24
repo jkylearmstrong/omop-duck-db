@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -167,3 +168,64 @@ def test_gate_calibration_group_oe_and_drift_checks():
     assert "(a)" in drift.iloc[1]["check"] and rep["passed"]  # reported, not blocking
     blocked = R.check_promotion(y, weak, strong, criteria={"n_boot": 100, "drift_blocks": True}, feature_frames=(ref, cur))
     assert not blocked["passed"]
+
+
+def test_a_copied_bundle_is_checked_by_files_and_by_risks(tmp_path, capsys):
+    src, copy, refit = tmp_path / "src", tmp_path / "copy", tmp_path / "refit"
+    _bundle(src, [1.0, 0.8])
+    shutil.copytree(src, copy)
+    _bundle(refit, [1.01, 0.8])
+    fp = tmp_path / "fp.json"
+    assert cli(["registry", "fingerprint", "--bundle", str(src), "--out", str(fp)]) == 0
+    assert cli(["registry", "verify-copy", "--bundle", str(copy), "--expect", str(fp)]) == 0
+    assert "files and risks" in capsys.readouterr().out
+    want = json.loads(fp.read_text())
+    assert R.verify_copy(copy, want["manifest_sha256"][:12])["check"] == "files only"
+    # a second fit of the same recipe is another bundle
+    assert cli(["registry", "verify-copy", "--bundle", str(refit), "--expect", str(fp)]) == 1
+    assert "another model" in capsys.readouterr().err
+    # the right files, but other risks on this machine
+    want["probe_scores"][0] += 1e-3
+    with pytest.raises(R.RegistryError, match="risks differ by up to 0.001"):
+        R.verify_copy(copy, want)
+    with pytest.raises(R.RegistryError, match="neither a fingerprint file nor"):
+        R.verify_copy(copy, "no-such-file.json")
+    # a damaged copy
+    (copy / "glm.json").write_text("{}")
+    assert cli(["registry", "verify-copy", "--bundle", str(copy), "--expect", str(fp)]) == 1
+
+
+def test_xgboost_file_scores_the_same_whatever_way_its_starting_value_is_written(tmp_path, monkeypatch):
+    """XGBoost before 3.1 reads the list spelling of 3.1 and later as 0.5, without an error."""
+    xgb = pytest.importorskip("xgboost")
+    from omop_etl.model_bundle import load_xgboost_model
+
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(400, 3))
+    y = (rng.random(400) < 0.2).astype(int)
+    fit = xgb.train({"objective": "binary:logistic", "max_depth": 2, "base_score": 0.2}, xgb.DMatrix(x, label=y), num_boost_round=5)
+    fit.save_model(str(tmp_path / "m.json"))
+    want = fit.predict(xgb.DMatrix(x))
+    model = json.loads((tmp_path / "m.json").read_text())
+    param = model["learner"]["learner_model_param"]
+    value = param["base_score"].strip("[]")
+    for name, text in (("list", f"[{value}]"), ("plain", value)):
+        param["base_score"] = text
+        (tmp_path / f"{name}.json").write_text(json.dumps(model))
+        assert np.allclose(load_xgboost_model(tmp_path / f"{name}.json").predict(xgb.DMatrix(x)), want, atol=1e-7), name
+
+    class OldBooster(xgb.Booster):
+        """Reads the list spelling as 0.5, as XGBoost 2.1.1 does."""
+
+        def load_model(self, src):
+            text = Path(src).read_text() if isinstance(src, str) else bytes(src).decode()
+            m = json.loads(text)
+            if m["learner"]["learner_model_param"]["base_score"].startswith("["):
+                m["learner"]["learner_model_param"]["base_score"] = "5E-1"
+            super().load_model(bytearray(json.dumps(m), "utf-8"))
+
+    monkeypatch.setattr(xgb, "Booster", OldBooster)
+    wrong = OldBooster()
+    wrong.load_model(str(tmp_path / "list.json"))
+    assert np.abs(wrong.predict(xgb.DMatrix(x)) - want).max() > 0.05
+    assert np.allclose(load_xgboost_model(tmp_path / "list.json").predict(xgb.DMatrix(x)), want, atol=1e-7)

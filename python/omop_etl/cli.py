@@ -261,7 +261,7 @@ def create_parser() -> argparse.ArgumentParser:
     rta.add_argument("--capacity", action="append", default=[], metavar="TIER=PER_PERIOD", help="Cases per period a tier's team can handle.")
     rta.add_argument("--periods", type=int, default=1, help="Days/weeks covered by the scores (for the capacity check).")
 
-    rg = subparsers.add_parser("registry", help="Champion-challenger model registry: register, check, promote, rollback, list, verify.")
+    rg = subparsers.add_parser("registry", help="Champion-challenger model registry: register, check, promote, rollback, list, verify, fingerprint, verify-copy.")
     rg_sub = rg.add_subparsers(dest="registry_command", required=True)
     rgr = rg_sub.add_parser("register", help="Copy a model bundle into the registry as a challenger.")
     rgr.add_argument("--registry", required=True); rgr.add_argument("--bundle", required=True); rgr.add_argument("--id", required=True)
@@ -284,6 +284,12 @@ def create_parser() -> argparse.ArgumentParser:
     rgl.add_argument("--registry", required=True)
     rgv = rg_sub.add_parser("verify", help="Re-check every registered bundle; exit 1 if any fails.")
     rgv.add_argument("--registry", required=True)
+
+    rgf = rg_sub.add_parser("fingerprint", help="Write a bundle's fingerprint, to check a copy of it on another machine.")
+    rgf.add_argument("--bundle", required=True); rgf.add_argument("--out", "-o", required=True, help="Fingerprint JSON to write (keep it with the bundle).")
+    rgy = rg_sub.add_parser("verify-copy", help="Check a copied bundle against its fingerprint: same files, same risks here; exit 1 if not.")
+    rgy.add_argument("--bundle", required=True)
+    rgy.add_argument("--expect", required=True, help="Fingerprint JSON from the machine that fitted it, or the manifest's SHA-256 (files only).")
 
     ck = subparsers.add_parser("checkpoint", help="CHECKPOINT DuckDB files so they can be attached READ_ONLY (no .wal left).")
     ck.add_argument("db", nargs="+", help="DuckDB file(s) to checkpoint; no other process may have them open.")
@@ -755,6 +761,22 @@ def handle_registry(args: argparse.Namespace) -> int:
         return 0
     if cmd == "list":
         print(R.list_models(args.registry).to_string(index=False))
+        return 0
+    if cmd == "fingerprint":
+        fp = R.bundle_fingerprint(args.bundle)
+        Path(args.out).write_text(json.dumps(fp, indent=1), encoding="utf-8")
+        print(f"bundle {fp['manifest_sha256'][:12]}, fitted with XGBoost {fp['fitted_with_xgboost'] or 'not recorded'}, scored here with "
+              f"{fp['scored_with_xgboost']}; fingerprint written")
+        return 0
+    if cmd == "verify-copy":
+        from omop_etl.model_bundle import BundleIntegrityError
+
+        try:
+            fp = R.verify_copy(args.bundle, args.expect)
+        except (R.RegistryError, BundleIntegrityError) as exc:
+            print(f"registry verify-copy: {exc}", file=sys.stderr)
+            return 1
+        print(f"bundle {fp['manifest_sha256'][:12]} verified: {fp['check']}" + ("" if fp["max_abs_diff"] is None else f", max |diff| {fp['max_abs_diff']:.2g}"))
         return 0
     if cmd == "verify":
         rep = R.verify(args.registry)

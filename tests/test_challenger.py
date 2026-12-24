@@ -13,7 +13,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "python"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 pytest.importorskip("sklearn")
-pytest.importorskip("xgboost")
+xgboost = pytest.importorskip("xgboost")
 pytest.importorskip("pyarrow")
 torch = pytest.importorskip("torch")
 
@@ -300,9 +300,17 @@ def test_run_challenger_script_with_gbm_baselines(cohort, comparator, tmp_path):
     import run_challenger
 
     out = tmp_path / "out"
-    assert run_challenger.main(["--private-dir", str(tmp_path), "--run-json", str(tmp_path / "Study_run.json"), "--champion-bundle", str(comparator),
-                                "--cutoff", CUTOFF, "--archs", "lightgbm", "--n-boot", "50", "--num-threads", "1", "--out-dir", str(out)]) == 0
+    fp = tmp_path / "champion_fingerprint.json"
+    fp.write_text(json.dumps(R.bundle_fingerprint(comparator)))
+    args = ["--private-dir", str(tmp_path), "--run-json", str(tmp_path / "Study_run.json"), "--champion-bundle", str(comparator),
+            "--cutoff", CUTOFF, "--archs", "lightgbm", "--n-boot", "50", "--num-threads", "1", "--out-dir", str(out)]
+    with pytest.raises(SystemExit, match="not the expected bundle.*Nothing was fitted"):
+        run_challenger.main([*args, "--expect-champion", "0" * 12])
+    assert not (out / "lightgbm_report.json").exists()
+    assert run_challenger.main([*args, "--expect-champion", str(fp)]) == 0
     rep = json.loads((out / "lightgbm_report.json").read_text())
+    assert rep["champion_bundle"] == {"manifest_sha256": R._file_sha(comparator / "manifest.json"), "fitted_with_xgboost": xgboost.__version__,
+                                      "scored_with_xgboost": xgboost.__version__, "check": "files and risks"}
     assert rep["arch"] == "lightgbm" and 0.5 < rep["heldout"]["lightgbm"]["auroc"] <= 1
 
 

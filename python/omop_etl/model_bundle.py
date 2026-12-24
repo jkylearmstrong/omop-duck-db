@@ -74,6 +74,42 @@ def _logit(p):
     return np.log(p / (1 - p))
 
 
+def load_xgboost_model(path: str | Path) -> Any:
+    """The ``xgboost.Booster`` of a native JSON (or UBJ) file, scoring as in the version that wrote it.
+
+    XGBoost 3.1 and later write the starting value as a list (``"base_score": "[4.8E-1]"``). Older versions load such a file without an error
+    but use 0.5 instead, which shifts every risk. The value in use is therefore compared with the one in the file, and the file is loaded
+    again with the old spelling when they differ. A UBJ file is loaded as it is."""
+    import xgboost as xgb
+
+    def in_use(b: Any) -> str:
+        return json.loads(b.save_config())["learner"]["learner_model_param"]["base_score"]
+
+    p = Path(path)
+    booster = xgb.Booster()
+    booster.load_model(str(p))
+    if p.suffix.lower() != ".json":
+        return booster
+    model = json.loads(p.read_text(encoding="utf-8"))
+    param = model["learner"]["learner_model_param"]
+    want = [float(v) for v in str(param["base_score"]).strip("[]").split(",")]
+
+    def ok(b: Any) -> bool:
+        got = [float(v) for v in in_use(b).strip("[]").split(",")]
+        return len(got) == len(want) and bool(np.allclose(got, want, rtol=1e-6, atol=1e-9))
+
+    if ok(booster):
+        return booster
+    if len(want) == 1:
+        param["base_score"] = repr(want[0])
+        booster = xgb.Booster()
+        booster.load_model(bytearray(json.dumps(model), "utf-8"))
+        if ok(booster):
+            return booster
+    raise BundleIntegrityError(f"{p.name}: XGBoost {xgb.__version__} does not read this file's base_score ({param['base_score']}); it was "
+                               "written by another version. Use the version that fitted the model.")
+
+
 @dataclass
 class _Component:
     name: str
@@ -101,8 +137,7 @@ class _Component:
             except ImportError as exc:
                 raise ImportError("xgboost is required for 'xgboost_json' components: pip install 'omop-duck-db[bundle]'") from exc
             if self._model is None:
-                self._model = xgb.Booster()
-                self._model.load_model(str(self.path))
+                self._model = load_xgboost_model(self.path)
             return np.asarray(self._model.predict(xgb.DMatrix(X, feature_names=None)), dtype="float64")
         if self.kind == "onnx":
             try:
@@ -528,7 +563,7 @@ def export_to_onnx(bundle: ModelBundle | str | Path, output_path: str | Path, *,
             raise ImportError("onnxmltools and xgboost are required to export xgboost_json: "
                               "pip install onnxmltools xgboost") from exc
         clf = xgb.XGBClassifier()
-        clf.load_model(str(b.components[0].path))
+        clf.load_model(load_xgboost_model(b.components[0].path).save_raw("json"))
         clf.get_booster().feature_names = [f"f{i}" for i in range(len(names))]
         onnxmltools.utils.save_model(
             onnxmltools.convert_xgboost(clf, initial_types=[("X", FloatTensorType([None, len(names)]))]), str(out))
