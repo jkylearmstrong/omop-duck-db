@@ -8,11 +8,11 @@ All values are pooled or summarised over the five anonymous sites. Nothing here 
 
 | Question | Finding as reported |
 | --- | --- |
-| Does recalibration bring ChronoSite-Net inside the promotion gate? | No (run D08, below). The "pass" reported earlier was judged against a wrongly scored champion and is withdrawn |
+| Does recalibration bring ChronoSite-Net inside the promotion gate? | Only with billing-time DRG features: AUROC 0.721, gain 0.008 (0.003 to 0.013), slope 1.09, O/E 0.91, pass (464 features, judged again on 2026-12-22). Without them it fails on slope (run D08, below) |
 | Do intra-stay daily tokens help ChronoSite-Net? | Yes, by 0.005 AUROC (0.002 to 0.008) in run D08; it still fails the gate on calibration slope |
 | How much of the gain is left without the 13 billing-time DRG/MDC features? | 81.3% of the AUROC gain (+0.013 of +0.016). Champion v3 blend: 0.726 on 451 discharge-time features (gate pass), 0.729 on 464 features with DRG |
 | Which model transports best in leave-one-site-out testing? | On a sample of earlier stays, with small untuned networks: FT-Transformer: mean AUROC 0.7336, worst site 0.7035. HistGBM: 0.7312, 0.7063. XGBoost: 0.7300, 0.7072 |
-| Do class-conditional (Mondrian) conformal sets reach their target? | About 89.9% coverage at alpha = 0.10 |
+| Do class-conditional (Mondrian) conformal sets reach their target? | Not quite. Champion v1, grouped by race, target 90%: 87.6% overall, 83.7% among readmitted stays (run D10, below). The 89.9% reported earlier is not confirmed |
 | What drives the change in missingness before and after the cutoff? | Kitagawa-Oaxaca decomposition points to `lab_albumin` and `spec_missing` |
 | Do the crude BMI and metformin contrasts hold after adjustment? | 5-fold AIPW attenuates them by about 76-82% |
 | How large was the MEDS pretraining set? | 529,840 qualifying stays, 181M events |
@@ -21,7 +21,7 @@ All values are pooled or summarised over the five anonymous sites. Nothing here 
 ## Run D08 (2026-12-24)
 
 Package 0.52.0 development version, commit 684696f, on a GPU. Fitted on stays admitted before 2021-08-01 and judged on the later ones (9.6% readmitted),
-with the 451 features known at discharge. The comparator is champion v1, AUROC 0.713, checked before any fit. Five seeds per network; settings tuned
+with the 450 features known at discharge (96 study features and 367 extra ones, less 13 DRG/MDC columns). The comparator is champion v1, AUROC 0.713, checked before any fit. Five seeds per network; settings tuned
 before the cutoff, except ChronoSite-Net, which ran with its defaults. Gains are AUROC differences with paired 95% intervals. The equal mean was named
 in advance; the other rows are exploratory.
 
@@ -55,15 +55,20 @@ The sequence network does not carry over to a site it has not seen, and it pulls
 enough at an unseen site to use its risks without a local check. Settings were tuned on earlier stays of all five sites, which favours the tuned networks
 slightly. The intervals cover the stays, not the choice of five sites.
 
-## Withdrawn and doubtful results
+## Run D10 (2026-12-24): champion scored without filling missing values
 
-- **Withdrawn:** the gains of about 0.04, the gate results and the champion blends recorded with the earlier recalibrated ChronoSite-Net runs. They read
-  the champion at about 0.683 instead of 0.713. The likely cause is a script that called the champion's `predict_proba()` without filling missing values;
-  this has not been reproduced. The scores of those runs were not kept, so D08 refitted the network instead.
-- **Overstated:** the gain of the MEDS-pretrained network in C520. Its script made the same call and read its champion at about 0.711, where the other C520 runs
-  read 0.714, so the gain is about 0.004 and not 0.007. The network's own AUROC (0.718) stands. The gate results and the blend need judging again.
-- **To be repeated:** the conformal coverage in the table above, and the calibration check in one race group, if they come from the C520 audit script. It
-  scored the champion without filling missing values too.
+Some C520 scripts called the champion's `predict_proba()` on features with missing values. This is confirmed as the cause of the wrong comparator: champion
+v1 reads 0.683 that way and 0.713 with the values filled. `predict_proba()` refuses such input since PR 233.
+
+- **ChronoSite-Net.** The gains of about 0.04 were wrong. The runs had already been judged again on 2026-12-22 against 0.713, and those results stand: gain
+  0.008 (0.003 to 0.013), pass, for the recalibrated network; 0.011 (0.007 to 0.016) with tokens, fail. Both use billing-time DRG features.
+- **MEDS pretraining.** Not affected. The stored results use a champion at 0.711, which is what the C520 champion scores with the values filled
+  (0.681 without). The gain of 0.007 over that champion stands. An earlier version of this page called it overstated; that was wrong. Other C520
+  runs read their champion at 0.714; why the two differ is not known yet, so gains from the two groups should not be compared.
+- **Calibration in one race group (`race_concept_id` 8515), champion v1.** Observed / expected is 0.80 and AUROC 0.748. Unfilled scoring had given 1.34 and 0.778,
+  so the direction was reversed: the champion overestimates risk in this group.
+- **Conformal sets, champion v1, target 90%.** Coverage is 87.6% overall, 83.7% among readmitted stays and 88.9% in the race group above, against 90.5%,
+  84.8% and 94.0% with unfilled scoring. The sets fall short of their target on later stays.
 
 DRG and MDC codes are assigned at billing, so the 464-feature results do not describe a model that could run at discharge.
 
