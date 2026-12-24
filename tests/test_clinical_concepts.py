@@ -101,7 +101,6 @@ def test_no_id_serves_two_labs():
 #: Files that may keep a typed list, with the reason.
 _TYPED_LISTS = {
     "measurement_filter": "height, weight and BMI, one or two standard concepts each",
-    "cohort": "the HbA1c ids of the diabetes phenotype (test_study_hba1c_ids_mean_hba1c)",
 }
 
 
@@ -192,10 +191,12 @@ def test_hypertension_is_not_diabetes():
 
 
 def test_study_hba1c_ids_mean_hba1c():
-    for f in ("python/omop_etl/cohort.py", "R/cohort.R"):
-        ids = re.search(r"_?\.?HBA1C_CONCEPT_IDS (?:=|<-) c?\(([\d, ]+)\)", (ROOT / f).read_text(encoding="utf-8")).group(1)
-        for i in map(int, ids.split(",")):
-            assert re.search("hemoglobin a1c", NAMES[i], re.I), f"{f}: concept {i} is {NAMES.get(i)!r}"
+    from omop_etl.cohort import _HBA1C_CONCEPT_IDS
+
+    # the ids in use before they moved to a concept set: a change here changes the study cohort
+    assert sorted(_HBA1C_CONCEPT_IDS) == [3003309, 3004410, 3005673, 3007263, 3034639, 40758583, 40762352, 40765129, 42869630]
+    for i in _HBA1C_CONCEPT_IDS:
+        assert re.search("hemoglobin a1c", NAMES[i], re.I), f"concept {i} is {NAMES.get(i)!r}"
 
 
 @pytest.mark.parametrize("vocabulary", [True, False])
@@ -214,6 +215,24 @@ def test_study_diabetes_diagnosis_is_diabetes(vocabulary):
     assert got == want
     for f in ("python/omop_etl/cohort.py", "R/cohort.R"):
         assert "435222" not in (ROOT / f).read_text(encoding="utf-8")
+
+
+#: Outside every named parent on purpose: a statement that the patient's diabetes is well controlled, and the pregnancy branch that is excluded.
+OUTSIDE_PARENTS = {4016045, 444094}
+
+
+def test_condition_ids_sit_under_their_parent():
+    """``condition_parents.csv`` was read from ``concept_ancestor`` of a full vocabulary; an id it does not hold must be looked up there first."""
+    with open(ROOT / "tests" / "fixtures" / "condition_parents.csv", encoding="utf-8", newline="") as f:
+        found = {(r["condition"], int(r["parent_id"]), int(r["concept_id"])): r["under_parent"] == "yes" for r in csv.DictReader(f)}
+    outside = set()
+    for condition, parents in cc.CONDITION_ANCESTORS.items():
+        for cid in {**cc._WITHOUT_ANCESTOR.get(condition, {}), **cc.CONDITION_EXCLUDED.get(condition, {})}:
+            looked_up = [found.get((condition, parent, cid)) for parent in parents]
+            assert None not in looked_up, f"{condition}: {cid} was never looked up below {sorted(parents)}"
+            if not any(looked_up):
+                outside.add(cid)
+    assert outside == OUTSIDE_PARENTS
 
 
 def test_velocity_labs_are_not_swapped():

@@ -181,13 +181,14 @@ test_that("run_codelist_diagnostics matches SQL counts and suppresses cells unde
   expect_identical(unname(tools::md5sum(cdm_db)), before_hash)
 
   res <- omopgenerics::importSummarisedResult(csv_path)
+  # CodelistGenerator 4 puts the concept id in variable_level.
   # Concept 201820 has 7 people (>= 5), concept 4024659 has 2 people (< 5 -> suppressed as NA / "-")
-  sub_201820 <- res[grepl("201820", res$additional_level) & res$estimate_name == "person_count", ]
+  sub_201820 <- res[res$variable_level %in% "201820" & res$estimate_name == "person_count", ]
   expect_true(nrow(sub_201820) >= 1L)
   expect_equal(as.integer(sub_201820$estimate_value[[1L]]), 7L)
 
-  sub_4024659 <- res[grepl("4024659", res$additional_level) & res$estimate_name == "person_count", ]
-  if (nrow(sub_4024659) >= 1L) {
+  sub_4024659 <- res[res$variable_level %in% "4024659" & res$estimate_name == "person_count", ]
+  if (nrow(sub_4024659) >= 1L) {   # a suppressed row may be dropped altogether
     expect_true(is.na(sub_4024659$estimate_value[[1L]]) || sub_4024659$estimate_value[[1L]] %in% c("-", "<5"))
   }
 })

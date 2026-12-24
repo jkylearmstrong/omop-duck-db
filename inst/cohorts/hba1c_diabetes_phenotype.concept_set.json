@@ -1,0 +1,135 @@
+{
+  "name": "hba1c_diabetes_phenotype",
+  "domain": "labs",
+  "description": "HbA1c in the diabetes phenotype: the nine LOINC codes of the SAS extraction (55454-3 is deprecated but still found in data). Not the feature set labs/hba1c, which has six of them.",
+  "expression": {
+    "items": [
+      {
+        "concept": {
+          "CONCEPT_ID": 3004410,
+          "CONCEPT_NAME": "Hemoglobin A1c/Hemoglobin.total in Blood",
+          "DOMAIN_ID": "Measurement",
+          "VOCABULARY_ID": "LOINC",
+          "CONCEPT_CLASS_ID": "Lab Test",
+          "STANDARD_CONCEPT": "S",
+          "CONCEPT_CODE": "4548-4"
+        },
+        "isExcluded": false,
+        "includeDescendants": false,
+        "includeMapped": false
+      },
+      {
+        "concept": {
+          "CONCEPT_ID": 3034639,
+          "CONCEPT_NAME": "Hemoglobin A1c [Mass/volume] in Blood",
+          "DOMAIN_ID": "Measurement",
+          "VOCABULARY_ID": "LOINC",
+          "CONCEPT_CLASS_ID": "Lab Test",
+          "STANDARD_CONCEPT": "S",
+          "CONCEPT_CODE": "41995-2"
+        },
+        "isExcluded": false,
+        "includeDescendants": false,
+        "includeMapped": false
+      },
+      {
+        "concept": {
+          "CONCEPT_ID": 40758583,
+          "CONCEPT_NAME": "Deprecated Hemoglobin A1c in Blood",
+          "DOMAIN_ID": "Measurement",
+          "VOCABULARY_ID": "LOINC",
+          "CONCEPT_CLASS_ID": "Lab Test",
+          "STANDARD_CONCEPT": null,
+          "CONCEPT_CODE": "55454-3"
+        },
+        "isExcluded": false,
+        "includeDescendants": false,
+        "includeMapped": false
+      },
+      {
+        "concept": {
+          "CONCEPT_ID": 42869630,
+          "CONCEPT_NAME": "Hemoglobin A1c/Hemoglobin.total [Pure mass fraction] in Blood",
+          "DOMAIN_ID": "Measurement",
+          "VOCABULARY_ID": "LOINC",
+          "CONCEPT_CLASS_ID": "Lab Test",
+          "STANDARD_CONCEPT": "S",
+          "CONCEPT_CODE": "71875-9"
+        },
+        "isExcluded": false,
+        "includeDescendants": false,
+        "includeMapped": false
+      },
+      {
+        "concept": {
+          "CONCEPT_ID": 3003309,
+          "CONCEPT_NAME": "Hemoglobin A1c/Hemoglobin.total in Blood by Electrophoresis",
+          "DOMAIN_ID": "Measurement",
+          "VOCABULARY_ID": "LOINC",
+          "CONCEPT_CLASS_ID": "Lab Test",
+          "STANDARD_CONCEPT": "S",
+          "CONCEPT_CODE": "4549-2"
+        },
+        "isExcluded": false,
+        "includeDescendants": false,
+        "includeMapped": false
+      },
+      {
+        "concept": {
+          "CONCEPT_ID": 3005673,
+          "CONCEPT_NAME": "Hemoglobin A1c/Hemoglobin.total in Blood by HPLC",
+          "DOMAIN_ID": "Measurement",
+          "VOCABULARY_ID": "LOINC",
+          "CONCEPT_CLASS_ID": "Lab Test",
+          "STANDARD_CONCEPT": "S",
+          "CONCEPT_CODE": "17856-6"
+        },
+        "isExcluded": false,
+        "includeDescendants": false,
+        "includeMapped": false
+      },
+      {
+        "concept": {
+          "CONCEPT_ID": 40762352,
+          "CONCEPT_NAME": "Hemoglobin A1c/Hemoglobin.total standardized per IFCC-RMP for CDT in Blood",
+          "DOMAIN_ID": "Measurement",
+          "VOCABULARY_ID": "LOINC",
+          "CONCEPT_CLASS_ID": "Lab Test",
+          "STANDARD_CONCEPT": "S",
+          "CONCEPT_CODE": "59261-8"
+        },
+        "isExcluded": false,
+        "includeDescendants": false,
+        "includeMapped": false
+      },
+      {
+        "concept": {
+          "CONCEPT_ID": 40765129,
+          "CONCEPT_NAME": "Hemoglobin A1c/Hemoglobin.total in Blood by JDS/JSCC protocol",
+          "DOMAIN_ID": "Measurement",
+          "VOCABULARY_ID": "LOINC",
+          "CONCEPT_CLASS_ID": "Lab Test",
+          "STANDARD_CONCEPT": "S",
+          "CONCEPT_CODE": "62388-4"
+        },
+        "isExcluded": false,
+        "includeDescendants": false,
+        "includeMapped": false
+      },
+      {
+        "concept": {
+          "CONCEPT_ID": 3007263,
+          "CONCEPT_NAME": "Hemoglobin A1c/Hemoglobin.total in Blood by calculation",
+          "DOMAIN_ID": "Measurement",
+          "VOCABULARY_ID": "LOINC",
+          "CONCEPT_CLASS_ID": "Lab Test",
+          "STANDARD_CONCEPT": "S",
+          "CONCEPT_CODE": "17855-8"
+        },
+        "isExcluded": false,
+        "includeDescendants": false,
+        "includeMapped": false
+      }
+    ]
+  }
+}

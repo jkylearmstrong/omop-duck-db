@@ -131,3 +131,8 @@ test_that("velocity labs are not swapped and acute trajectories use one analyte"
   tr <- extract_acute_trajectories(con, "cohort")
   expect_equal(c(tr$cr_baseline, tr$cr_peak, tr$kdigo_aki_stage, tr$hr_peak, tr$sbp_nadir), c(1.0, 1.6, 1, 80, 120))
 })
+
+test_that("the diabetes phenotype reads its HbA1c ids from the concept set", {
+  expect_setequal(.hba1c_concept_ids(), c(3003309, 3004410, 3005673, 3007263, 3034639, 40758583, 40762352, 40765129, 42869630))
+  expect_match(.hba1c_row_sql("m"), "3004410", fixed = TRUE)
+})

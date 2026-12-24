@@ -14,15 +14,13 @@ from omop_etl.phenotypes import PHENOTYPE_BUNDLES
 from test_clinical_concepts import NAMES
 
 ROOT = Path(__file__).resolve().parents[1]
-#: No confirmed concept id yet: the bundle has ICD prefixes only.
-PENDING = {"severe_aortic_stenosis"}
 
 
 @pytest.mark.parametrize("key", sorted(PHENOTYPE_BUNDLES))
 def test_bundle_ids_have_their_official_names(key):
     b = get_phenotype_concept_set(key)
     assert b["standard_concept_ids"] == list(b["concept_names"]) and b["domain_id"] == "Condition"
-    assert bool(b["standard_concept_ids"]) != (key in PENDING)
+    assert b["standard_concept_ids"] and b["primary_snomed_id"] == b["standard_concept_ids"][0]
     for i, name in b["concept_names"].items():
         assert NAMES.get(i) == name, f"{key}: concept {i} is {NAMES.get(i)!r}"
 
@@ -32,7 +30,8 @@ def test_r_and_python_bundles_agree():
     blocks = dict(re.findall(r"^  (\w+) = list\(\n(.*?)\n  \)", src, re.S | re.M))
     assert set(blocks) == set(PHENOTYPE_BUNDLES) == set(list_available_phenotypes())
     for key, b in PHENOTYPE_BUNDLES.items():
-        field = {m[0]: m[1] for m in re.findall(r"^    (\w+) = (.*?),?$", blocks[key], re.M)}
+        one_line = re.sub(r",\n {8,}", ", ", blocks[key])                            # a long id list wraps
+        field = {m[0]: m[1] for m in re.findall(r"^    (\w+) = (.*?),?$", one_line, re.M)}
         r_names = {int(i): n for n, i in re.findall(r'"([^"]+)" = (\d+)L', field["standard_concept_ids"])}
         assert r_names == b["concept_names"], key
         for f in ("icd10_prefixes", "icd9_prefixes"):

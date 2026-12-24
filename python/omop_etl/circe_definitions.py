@@ -22,6 +22,8 @@ import json
 from pathlib import Path
 from typing import Any, Sequence
 
+from omop_etl.concept_sets import _hba1c_phenotype_set
+
 __all__ = ["PCOS_SETS", "metformin_only_prediabetes_pcos_circe", "diabetes_phenotype_circe", "target_cohort_circe",
            "write_circe_definitions"]
 
@@ -40,20 +42,13 @@ _C = {
     444094: ("Finding related to pregnancy", "Condition", "SNOMED", "Clinical Finding", "S", "118185001"),
     4058243: ("Diabetes mellitus during pregnancy, childbirth and the puerperium", "Condition", "SNOMED", "Disorder", "S", "199223000"),
     4024659: ("Gestational diabetes mellitus", "Condition", "SNOMED", "Disorder", "S", "11687002"),
-    3004410: ("Hemoglobin A1c/Hemoglobin.total in Blood", "Measurement", "LOINC", "Lab Test", "S", "4548-4"),
-    3034639: ("Hemoglobin A1c [Mass/volume] in Blood", "Measurement", "LOINC", "Lab Test", "S", "41995-2"),
-    40758583: ("Deprecated Hemoglobin A1c in Blood", "Measurement", "LOINC", "Lab Test", None, "55454-3"),
-    42869630: ("Hemoglobin A1c/Hemoglobin.total [Pure mass fraction] in Blood", "Measurement", "LOINC", "Lab Test", "S", "71875-9"),
-    3003309: ("Hemoglobin A1c/Hemoglobin.total in Blood by Electrophoresis", "Measurement", "LOINC", "Lab Test", "S", "4549-2"),
-    3005673: ("Hemoglobin A1c/Hemoglobin.total in Blood by HPLC", "Measurement", "LOINC", "Lab Test", "S", "17856-6"),
-    40762352: ("Hemoglobin A1c/Hemoglobin.total standardized per IFCC-RMP for CDT in Blood", "Measurement", "LOINC", "Lab Test", "S", "59261-8"),
-    40765129: ("Hemoglobin A1c/Hemoglobin.total in Blood by JDS/JSCC protocol", "Measurement", "LOINC", "Lab Test", "S", "62388-4"),
-    3007263: ("Hemoglobin A1c/Hemoglobin.total in Blood by calculation", "Measurement", "LOINC", "Lab Test", "S", "17855-8"),
     9201: ("Inpatient Visit", "Visit", "Visit", "Visit", "S", "IP"),
     262: ("Emergency Room and Inpatient Visit", "Visit", "Visit", "Visit", "S", "ERIP"),
 }
-# the 9 HbA1c codes of the SAS extraction (its "549-2" is a typo for 4549-2; 55454-3 is deprecated)
-_HBA1C = (3004410, 3034639, 40758583, 42869630, 3003309, 3005673, 40762352, 40765129, 3007263)
+# the 9 HbA1c codes of the SAS extraction (its "549-2" is a typo for 4549-2; 55454-3 is deprecated), from the bundled concept set
+_FIELDS = ("CONCEPT_NAME", "DOMAIN_ID", "VOCABULARY_ID", "CONCEPT_CLASS_ID", "STANDARD_CONCEPT", "CONCEPT_CODE")
+_HBA1C = tuple(i["concept"]["CONCEPT_ID"] for i in _hba1c_phenotype_set()["expression"]["items"])
+_C.update({i["concept"]["CONCEPT_ID"]: tuple(i["concept"][k] for k in _FIELDS) for i in _hba1c_phenotype_set()["expression"]["items"]})
 
 
 def _item(cid: int, descendants: bool = False, excluded: bool = False) -> dict[str, Any]:
