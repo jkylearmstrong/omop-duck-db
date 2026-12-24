@@ -63,6 +63,12 @@ The study run leaves out patients whose only sign is metformin with prediabetes 
   `run_challenger.py --loso` run and fits no model. It updates the risks at each left-out site on repeated draws of 50 to 2,000 early stays (intercept,
   intercept shrunk towards no change, Platt scaling) and judges them on later stays: observed / expected, calibration slope, AUROC, and how often the update made
   things worse. New module `omop_etl.local_update`. No site labels in the output.
+- **Why conformal sets cover less than their target, and what a feature outage does (experimental).** Two scripts score existing bundles or stored risks
+  and fit no model. `scripts/check_conformal_coverage.py` takes the thresholds from the fitted stays, a random half of the held-out stays or the early
+  held-out ones, and, at sites the model never saw, from the other sites, from a few local stays, or from both. `scripts/simulate_feature_outage.py` removes
+  features the way the pipeline would write them without their source (default: albumin, the attending provider's specialty) and reports AUROC,
+  calibration and who is still flagged. It also shows that `score_cohort()`'s check for empty features cannot see a lost one-hot field, since its
+  columns become 0 and not missing. New modules `omop_etl.conformal_coverage` and `omop_etl.feature_outage`. No site labels in the output.
 - **Run preflight: one gate before a study run (R and Python; experimental).** `run_preflight()` checks every site database, read-only, against a
   terms file: package and vocabulary versions, required tables, study window, unmapped rows per domain, discharge status, HbA1c units, that each
   criterion of the diabetes rule finds someone at every site, and any change in how many people meet it. The terms file states the observation period cap
