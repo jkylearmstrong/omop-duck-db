@@ -1,0 +1,35 @@
+{
+ "label": "C372",
+ "_about": "Headline numbers of C372, the paper of record (package 0.37.2, 2026-12-02): totals over all five sites, no site letter and no per-site count. AUROC: configuration tuned for F1, pooled out-of-fold. Odds ratios: [ratio, 95% CI low, high] of every Table 4 term with p < 0.001 and a ratio of at least 1.15 or at most 0.87, without the 'not measured' and 'Missing / Unknown' terms. Do not edit to make a run pass: a new paper of record gets its own file.",
+ "patients": 225506,
+ "readmission_pct": 10.32,
+ "auroc": {
+  "HistGBM": 0.734,
+  "XGBoost": 0.733,
+  "Random Forest": 0.722,
+  "Logistic Regression": 0.723
+ },
+ "odds_ratios": {
+  "Age: 75+ years": [1.16, 1.08, 1.25],
+  "Prior Readmissions in Past 12 Months": [1.16, 1.15, 1.18],
+  "Discharge Status: Home Health": [1.16, 1.11, 1.2],
+  "Discharge Status: SNF / Rehab": [1.24, 1.19, 1.29],
+  "Discharge Status: Against Medical Advice": [1.77, 1.56, 2.01],
+  "Discharge Status: Other": [0.83, 0.75, 0.92],
+  "Albumin": [0.74, 0.72, 0.77],
+  "Sodium": [0.87, 0.86, 0.89],
+  "Metastatic Cancer": [1.59, 1.51, 1.68],
+  "Congestive Heart Failure": [1.17, 1.13, 1.22],
+  "Solid Tumor (Non-Metastatic)": [1.18, 1.14, 1.22],
+  "Weight Loss / Malnutrition": [1.17, 1.13, 1.22],
+  "Lymphoma": [1.25, 1.17, 1.34],
+  "Psychoses": [1.15, 1.07, 1.24]
+ },
+ "tolerances": {
+  "readmission_points": 0.05,
+  "auroc": {
+   "default": 0.001
+  },
+  "odds_ratio_relative": 0.03
+ }
+}
