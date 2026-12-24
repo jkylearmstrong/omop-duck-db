@@ -100,6 +100,7 @@ Package 0.52.0 development version, commit 0ee49cb, 15 seconds, `scripts/recalib
 each from a model that never saw the stay's site. Local stays were drawn 1,000 times per site from those admitted in the first 180 days after 2021-08-01, and
 each update was judged on the site's stays admitted at least 45 days after that. All five sites were judged. Before any update, observed / expected (O/E) ran from 0.88 to
 1.50 for XGBoost with the extra features (450 features, the settings of `xgb-ef-discharge-v4`), with four of five sites inside 0.80 to 1.25.
+(Run D09 gives 0.92 to 1.41 for the same stored risks because it judges all held-out stays; here only the later ones count.)
 
 Intercept update of XGBoost, the comparison named in advance:
 
@@ -122,7 +123,8 @@ A negative share means the update widened the range. "Worse" compares the mean a
 - **AUROC does not depend on the update.** A shift cannot change a site's ranking, so flagging a fixed share of the riskiest stays needs no recalibration.
 
 What this suggests for a new site: do not update on fewer than about 500 stays; collect six months of stays with known outcomes, and at least 1,000, then update the intercept only and
-check O/E on later stays. Until then use the ranking, not the risk values or fixed risk cut-offs.
+check O/E on later stays. That is where updating starts to help in most draws, not where it becomes safe. Outcomes are complete only 30 days after discharge, so six months
+of stays take more than seven months on the calendar; the run left 45 days between the local and the later stays for this. Until then use the ranking, not the risk values or fixed risk cut-offs.
 
 Limits: the draws cover which local stays a site has, not the later stays or the choice of five sites. The "all" row is a single fit, so its 5 of 5 has no
 interval. One site accounts for the upper end of the range before the update.

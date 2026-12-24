@@ -531,12 +531,12 @@ scored by a model that had not seen it, observed divided by expected readmission
 1. **Start with the ranking.** Flag a fixed share of stays, for example the 10% with the highest risk. This needs no recalibration.
 2. **Leave the risk values alone at first.** Do not use fixed risk cut-offs yet, and do not update the model on fewer than about 500 stays. In the test, an update on 50
    to 200 stays made the risks worse in 77% to 97% of repeated draws.
-3. **After six months, and with at least 1,000 stays, update the intercept only.** Wait until every stay has its full 30 days of follow-up, then check the result on
-   stays that were not used for the update. In the test, six months of stays brought all five sites between 0.94 and 1.20. Platt scaling, which also
+3. **After six months, and with at least 1,000 stays, update the intercept only.** Wait until every stay has its full 30 days of follow-up after discharge, so six
+   months of stays take more than seven months on the calendar. Then check the result on stays that were not used for the update. In the test, six months of stays brought all five sites between 0.94 and 1.20. Platt scaling, which also
    changes the slope, did no better.
 
-Six months and 1,000 stays are advice from one test at five sites, not a guarantee: with 1,000 stays, 22% of the draws were still worse than no update. That is why
-the check in step 3 matters. The method and all results are in `validation/results/POST_C510_DEEP_MODEL_FINDINGS.md`, run D12r.
+This is where updating starts to help in most cases, not where it becomes safe. The advice comes from one test at five sites: with 1,000 stays, 22% of the draws were
+still worse than no update, and no number of stays tested met the limits set in advance. That is why the check in step 3 matters. The method and all results are in `validation/results/POST_C510_DEEP_MODEL_FINDINGS.md`, run D12r.
 
 The code below shows step 3 on made-up data (Python only, experimental). `y` is the outcome and `p` the model's risk, with stays in order of admission. Everything stays at your site.
 
