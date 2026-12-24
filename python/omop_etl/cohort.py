@@ -932,7 +932,7 @@ def _study_conditions(spec: _StudySpec) -> list[tuple[str, str]]:
                                       spec.concept_ancestor_ref or _tbl(spec, "concept_ancestor"), spec.diabetes_drug_records,
                                       conditions=co, until="v.visit_end_date")
         conds.append((
-            "eDERRI diabetes phenotype (ICD-9 249/250, ICD-10 E08-E13, antidiabetic medication, or HbA1c >= 6.5%)",
+            f"eDERRI diabetes phenotype (diabetes diagnosis, antidiabetic medication, or HbA1c >= {_HBA1C_DIABETES_PERCENT}%)",
             f"""(
                 EXISTS (
                     SELECT 1 FROM {co} co
@@ -950,7 +950,7 @@ def _study_conditions(spec: _StudySpec) -> list[tuple[str, str]]:
                     SELECT 1 FROM {meas} m
                     WHERE m.person_id = v.person_id
                       AND m.measurement_date <= v.visit_start_date
-                      AND ({_hba1c_percent_sql('m')}) >= 6.5
+                      AND ({_hba1c_percent_sql('m')}) >= {_HBA1C_DIABETES_PERCENT}
                       AND ({_hba1c_row_sql('m')})
                 )
             )""",
@@ -959,6 +959,11 @@ def _study_conditions(spec: _StudySpec) -> list[tuple[str, str]]:
 
 
 # The three criteria of the diabetes phenotype, one definition each: the cohort and the run preflight count the same rows.
+# omop_etl.manuscript_rules states them in the manuscript's Methods from these constants.
+#: ICD-9-CM and ICD-10-CM categories whose source codes count as a diabetes diagnosis.
+_DIABETES_SOURCE_CATEGORIES: tuple[str, ...] = ("249", "250", "E08", "E09", "E10", "E11", "E12", "E13")
+#: The lowest HbA1c (NGSP %) that counts as diabetes.
+_HBA1C_DIABETES_PERCENT: float = 6.5
 _DIABETES_DRUG_NAMES_RE = "(insulin|metformin|glipizide|glyburide|glimepiride|sitagliptin|empagliflozin|dapagliflozin|liraglutide|semaglutide)"
 #: Pregnancy, birth and the weeks after, as ICD-10-CM (O, Z33, Z34, Z36, Z37, Z39, Z3A) and ICD-9-CM (630-679, V22-V24, V27) source codes.
 _PREGNANCY_SOURCE_RE = r"^(O[0-9]|Z3[34679]|Z3A|6[3-7][0-9]([.]?[0-9]{1,2})?$|V2[234]([.]?[0-9]{1,2})?$|V27([.]?[0-9])?$)"
@@ -972,7 +977,7 @@ def _diabetes_diagnosis_sql(ancestor_ref: str | None, alias: str = "co") -> str:
     from omop_etl.clinical_concepts import condition_predicate_ref
 
     return (f"{condition_predicate_ref(ancestor_ref, 'diabetes', f'{alias}.condition_concept_id')} "
-            f"OR regexp_matches(COALESCE({alias}.condition_source_value, ''), '^(249|250|E08|E09|E10|E11|E12|E13)')")
+            f"OR regexp_matches(COALESCE({alias}.condition_source_value, ''), '^({'|'.join(_DIABETES_SOURCE_CATEGORIES)})')")
 
 
 def _diabetes_drug_sql(rule: str, ancestors: Sequence[int], concept_ancestor: str | None, records: str, alias: str = "de",

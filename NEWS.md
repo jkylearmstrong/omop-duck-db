@@ -46,6 +46,18 @@ The study run leaves out patients whose only sign is metformin with prediabetes 
 - **The promotion gate's default subgroups now include sex and age.** `run_challenger.py` and the export scripts looked for columns named `sex` and `age`, but the study
   frame has `female` and `age_at_index`, so without `--subgroup-col` only race was checked. A gate result from before may change when it is judged again.
   Ages 45, 65 and 80 now fall in the age band that names them, not in the one below.
+- **The manuscript's Methods text is filled from the run's rules (template v0.53.0).** The diabetes criteria, exclusions, day counts, code lists and
+  follow-up evidence were typed into the text; two were wrong. They now come from the new `methods_rules` block of `<prefix>_run.json`
+  (`omop_etl.manuscript_rules`), read from the code that applies them. A run made before 0.53.0 is described with the rules of its own version. No
+  cohort, model or number changes.
+  - Diagnosis: the text gave ICD-9 249/250 and ICD-10 E08 to E13 only. It now also names the vocabulary hierarchy and the pregnancy exception.
+  - Follow-up: the text said that a continuing observation period or a recorded death verifies the 30 days. Neither does for this outcome, now or
+    in the paper of record; the sentence was wrong, not the cohort.
+  - Also stated: the ten drug names, HbA1c units, the wash-in evidence, which laboratories are converted from SI units, and that the metformin-only
+    exclusion needs the absence of a diabetes diagnosis.
+  - `tests/test_manuscript_rules.py` fails when a sentence disagrees with a default, or when the cohort function gains a rule that the text does not cover.
+- The diabetes step of the attrition table and of Figure 1 reads "diabetes diagnosis, antidiabetic medication, or HbA1c >= 6.5%" (R and Python). It
+  named the ICD codes only, which is not the whole rule. Its counts do not change.
 - **A regression test for the study's headline numbers.** CI runs a made-up three-site study from raw PCORnet files to the workbook with the paper's
   settings, and fails when the number of patients, the readmission rate, an AUROC or a main odds ratio moves (`tests/test_headline_numbers.py`).
   `scripts/validation/check_headline_numbers.py` compares a real run with C372's stored totals; CI cannot, since the data are not in the repository.

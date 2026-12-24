@@ -29,8 +29,9 @@ With `s` the admission date and `e` the discharge date of a stay:
   change if the latest possible date were used (CO-11); the convention needs clinical approval (section 5).
 - **Wash-in:** an observation period that starts on or before `s - 365` and covers `s`; without observation periods, another visit
   on or before `s - 365`.
-- **Diabetes (patient-level, on or before admission):** a condition with ICD-9-CM 249/250 or ICD-10-CM E08–E13 source codes or one
-  of 11 listed standard concepts; or a drug record whose source text names one of ten antidiabetic drugs (`diabetes_drug_rule =
+- **Diabetes (patient-level, on or before admission):** a condition with ICD-9-CM 249/250 or ICD-10-CM E08–E13 source codes or, since
+  0.53.0, any concept below "Diabetes mellitus" (201820) or "Complication due to diabetes mellitus" (442793) except diabetes coded in pregnancy
+  (until 0.52.0, one of 11 listed standard concepts); or a drug record whose source text names one of ten antidiabetic drugs (`diabetes_drug_rule =
   "names"`; `"atc_a10"` uses the ATC A10 hierarchy instead; `"rxnorm_cuis"` with a list of codes, matched exactly, and `diabetes_drug_records =
   "prescribed"` is the rule of the SAS extraction, prescriptions only, not the default; `"prescribed_not_pregnant"` also
   leaves out a prescription within 280 days of a pregnancy or birth code, not the default and not in the SAS extraction); or an HbA1c result of 6.5 % or more (listed concepts or LOINC codes) on the NGSP % scale: mmol/mol results (LOINC

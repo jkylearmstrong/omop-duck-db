@@ -1171,7 +1171,7 @@ def _write_run_records(out: Path, priv: Path, *, prefix, labels, sites, start, e
                        bmi_fill_used, sens_summary, observation_period_cap, hgb_from_hct, res, pooled, n_qualifying, n_bootstraps,
                        random_state, timings, c_params, address_table, ruca_crosswalk, sdi_table, sdi_cut_points, transfer_source_values,
                        label_mode, concept_sets, pinned_stays, compare_to, gaps: _GapLog, doc_record, privacy, run_stamp, pooling,
-                       label_seed, run_args, cleared=None) -> None:
+                       label_seed, run_args, cleared=None, rules=None) -> None:
     """``<prefix>_run.json`` (shareable) and ``<prefix>_run_private.json`` (private_dir: the --sites order and the command line)."""
     from omop_etl.data_gaps import GAP_CAUSES
 
@@ -1189,6 +1189,7 @@ def _write_run_records(out: Path, priv: Path, *, prefix, labels, sites, start, e
                                                        "model_features": list((res.get("summary") or {}).get("features") or []),
                                                        "n": int(len(pooled)), "qualifying_stays": n_qualifying, "bootstraps": n_bootstraps, "random_state": random_state, "timings_seconds": timings,
                                                        "cohort_params": json.loads(json.dumps(c_params, default=str)),
+                                                       "methods_rules": rules,
                                                        "address_table": {"requested": address_table, "used": dict(sorted(acc.address_used.items()))},
                                                        "sdoh": {"on": ruca_crosswalk is not None and sdi_table is not None, "sdi_cut_points": list(sdi_cut_points or ())},
                                                        "transfer_source_values": list(transfer_source_values), "site_labels": label_mode,
@@ -1346,6 +1347,9 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
             allow.append("concept_set_coverage")
     # how a missing in-stay BMI is filled (extract_benchmark_features' default for the profile); the Methods text describes it
     bmi_fill_used = (feature_kwargs or {}).get("bmi_fill") or ("derive_lookback" if profile in ("ederri", "both") else "derive")
+    from omop_etl.manuscript_rules import methods_rules
+
+    rules = methods_rules(c_params, transfer_source_values=transfer_source_values, feature_kwargs=feature_kwargs, min_cell=min_cell)
     settings = _feature_settings(start=start, end=end, profile=profile, concept_sets=concept_sets, c_params=c_params,
                                  attrition_mode=attrition_mode, address_table=address_table, address_tie_break=address_tie_break,
                                  undated=undated, ruca_crosswalk=ruca_crosswalk, sdi_table=sdi_table, sdi_cut_points=sdi_cut_points,
@@ -1452,7 +1456,7 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
                                        software_versions=run_environment(), profile=manuscript_profile, params=manuscript_params,
                                        run={"n_sites": len(labels), "window": [start, end], "decisions": dec, "bootstraps": n_bootstraps,
                                             "random_state": random_state, "preset": preset, "environment": run_environment(),
-                                            "cohort_params": c_params, "qualifying_stays": n_qualifying,
+                                            "cohort_params": c_params, "methods_rules": rules, "qualifying_stays": n_qualifying,
                                             "hemoglobin_from_hematocrit": hgb_from_hct,  # the record has it; the live text needs it too (Kyle, 0.37.0 review)
                                             **({"random_draw_redrawn": acc.redrawn_total} if pinned is not None else {}), "bmi_fill": bmi_fill_used,
                                             **({"sensitivity": sens_summary} if sens_summary else {}),
@@ -1489,7 +1493,7 @@ def run_study(db_dir: str | Path, out_dir: str | Path, *, sites: Sequence[str], 
                        address_table=address_table, ruca_crosswalk=ruca_crosswalk, sdi_table=sdi_table, sdi_cut_points=sdi_cut_points,
                        transfer_source_values=transfer_source_values, label_mode=_label_mode(site_labels_arg), concept_sets=concept_sets,
                        pinned_stays=pinned_stays, compare_to=compare_to, gaps=gaps, doc_record=doc_record, privacy=privacy,
-                       run_stamp=run_stamp, pooling=pooling, label_seed=label_seed, run_args=run_args, cleared=cleared)
+                       run_stamp=run_stamp, pooling=pooling, label_seed=label_seed, run_args=run_args, cleared=cleared, rules=rules)
     # last: every shareable file (run record, workbook, CSVs, figures, manuscript) hashed under the run's provenance stamp
     out_manifest = write_output_manifest(out, run_stamp, prefix=prefix)
     files.append(str(out_manifest))

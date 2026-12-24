@@ -762,7 +762,7 @@ get_cohort_summary <- function(con, cohort_id = NULL) {
     ca <- spec$concept_ancestor_ref %||% .study_tbl(spec, "concept_ancestor")
     drug_arm <- .diabetes_drug_sql(spec$diabetes_drug_rule %||% "names", spec$diabetes_drug_ancestors, ca, spec$diabetes_drug_records %||% "all",
                                    conditions = co, until = "v.visit_end_date")
-    add("eDERRI diabetes phenotype (ICD-9 249/250, ICD-10 E08-E13, antidiabetic medication, or HbA1c >= 6.5%)",
+    add("eDERRI diabetes phenotype (diabetes diagnosis, antidiabetic medication, or HbA1c >= 6.5%)",
         sprintf("(
             EXISTS (
                 SELECT 1 FROM %s co

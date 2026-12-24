@@ -432,7 +432,7 @@ def _share_by_quarter(con: Any, check: str, terms: Mapping[str, Any], codes: Seq
 
 def _diabetes_people(con: Any, arm: str, terms: Mapping[str, Any]) -> int:
     from omop_etl._duckdb_compat import fetchone
-    from omop_etl.cohort import (_diabetes_diagnosis_sql, _diabetes_drug_sql, _hba1c_percent_sql, _hba1c_row_sql, _resolve_diabetes_drug_records,
+    from omop_etl.cohort import (_HBA1C_DIABETES_PERCENT, _diabetes_diagnosis_sql, _diabetes_drug_sql, _hba1c_percent_sql, _hba1c_row_sql, _resolve_diabetes_drug_records,
                                  _resolve_diabetes_drug_rule)
     from omop_etl.exclusions import resolve_concept_ancestor_ref
 
@@ -443,7 +443,7 @@ def _diabetes_people(con: Any, arm: str, terms: Mapping[str, Any]) -> int:
         records = _resolve_diabetes_drug_records(con, terms["diabetes_drug_records"], None)
         table, alias, crit = "drug_exposure", "de", _diabetes_drug_sql(terms["diabetes_drug_rule"], ancestors, ca, records)
     else:
-        table, alias, crit = "measurement", "m", f"({_hba1c_percent_sql('m')}) >= 6.5 AND ({_hba1c_row_sql('m')})"
+        table, alias, crit = "measurement", "m", f"({_hba1c_percent_sql('m')}) >= {_HBA1C_DIABETES_PERCENT} AND ({_hba1c_row_sql('m')})"
     return int(fetchone(con.execute(_query("people", table=table, alias=alias, criterion=crit)))[0])
 
 

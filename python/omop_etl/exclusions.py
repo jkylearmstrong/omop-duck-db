@@ -92,8 +92,8 @@ def metformin_only_sql(pcos: str = "icd10", schema: str | None = None, concept_a
     pcos_src = "|E282" if pcos in ("icd10", "both") else ""
     high = ""
     if keep_hba1c:
-        from omop_etl.cohort import _hba1c_percent_sql, _hba1c_row_sql
-        high = (f"\n  AND m.person_id NOT IN (SELECT h.person_id FROM {pre}measurement h WHERE ({_hba1c_percent_sql('h')}) >= 6.5 "
+        from omop_etl.cohort import _HBA1C_DIABETES_PERCENT, _hba1c_percent_sql, _hba1c_row_sql
+        high = (f"\n  AND m.person_id NOT IN (SELECT h.person_id FROM {pre}measurement h WHERE ({_hba1c_percent_sql('h')}) >= {_HBA1C_DIABETES_PERCENT} "
                 f"AND ({_hba1c_row_sql('h')}))")
     return f"""
 WITH cond AS (

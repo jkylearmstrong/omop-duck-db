@@ -432,6 +432,10 @@ def manuscript_context(workbook: str | Path, *, run: Mapping[str, Any] | str | P
                          "start_month": _date_text(window[0], month_only=True), "end_month": _date_text(window[1], month_only=True)}
     dec = run_rec.get("decisions") or {}
     ctx["decisions"] = dec
+    # codes, limits and windows of the Methods text (template v0.53.0): the rules of the run that made the results, not of this package
+    from omop_etl.manuscript_rules import rules_of_record
+
+    ctx["rules"] = rules_of_record(run_rec)
     cap = (run_rec.get("observation_period_cap") or {}).get("cap")
     if cap:  # observation periods read as ending at the data cutoff (run_study(observation_period_cap=), 0.35.2)
         ctx["obs_cap"] = {"date": str(cap), "text": _date_text(cap)}
@@ -694,7 +698,7 @@ def _environment(missing: list[str]):
                 return f"{order[0]} through {order[-1]}"
         return join(sorted(labels))
 
-    env.filters.update(fmt=fmt, fmt_range=fmt_range, from_range=from_range, n=n, pct=pct, or_ci=or_ci, join_and=join, lower_first=lower_first,
+    env.filters.update(join_or=lambda items: join(items, "or"), fmt=fmt, fmt_range=fmt_range, from_range=from_range, n=n, pct=pct, or_ci=or_ci, join_and=join, lower_first=lower_first,
                        words=words, label_span=label_span)
     return env
 
