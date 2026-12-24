@@ -91,6 +91,44 @@ The two groups used two separate fits of the same champion recipe. Nothing was r
   compared, because the held-out stays are the same; their gains and gate results cannot. The intervals do not cover this variation, so
   gains of about 0.003 or less should not be read as improvements.
 
+## Run D12r (2026-12-24): how many local stays does a new site need to recalibrate?
+
+**Can a new site fix the risk level with 50 to 200 of its own stays? No. Updates on so few stays usually made it worse.** (D12r is a different run from D12
+above; both were made on the same day.)
+
+Package 0.52.0 development version, commit 0ee49cb, 15 seconds, `scripts/recalibrate_left_out_sites.py`. No model was fitted: it uses run D09's stored risks,
+each from a model that never saw the stay's site. Local stays were drawn 1,000 times per site from those admitted in the first 180 days after 2021-08-01, and
+each update was judged on the site's stays admitted at least 45 days after that. All five sites were judged. Before any update, observed / expected (O/E) ran from 0.88 to
+1.50 for XGBoost with the extra features (450 features, the settings of `xgb-ef-discharge-v4`), with four of five sites inside 0.80 to 1.25.
+(Run D09 gives 0.92 to 1.41 for the same stored risks because it judges all held-out stays; here only the later ones count.)
+
+Intercept update of XGBoost, the comparison named in advance:
+
+| Local stays | O/E range removed (middle 95% of draws) | O/E one site can expect | Inside 0.80 to 1.25 | Worse than no update |
+| --- | --- | --- | --- | --- |
+| 50 | -100% (-303% to 30%) | 0.54 to 4.31 | 41% | 97% |
+| 100 | -43% (-198% to 49%) | 0.63 to 2.43 | 52% | 91% |
+| 200 | -4% (-98% to 58%) | 0.71 to 1.80 | 63% | 77% |
+| 500 | 26% (-39% to 72%) | 0.79 to 1.53 | 79% | 47% |
+| 1,000 | 39% (-5% to 75%) | 0.83 to 1.38 | 87% | 22% |
+| All of the 180 days, one fit | 54% | range over sites 0.94 to 1.20 | 5 of 5 sites | no |
+
+A negative share means the update widened the range. "Worse" compares the mean absolute log O/E over the five sites.
+
+- **The rule set in advance was not met at any size tested.** It asked for a worse result in at most 5% of draws and O/E inside 0.80 to 1.25 in at least 90%. With 1,000 stays XGBoost reached 22% and
+  87%, and the champion's configuration (site left out) 4% and 88%.
+- **Platt scaling adds nothing here** (secondary). It gives the same O/E as the intercept update and, with 50 stays, reversed the ranking in 8% of site draws (mean AUROC 0.713
+  to 0.679). XGBoost's slope at unseen sites was already 1.04 (0.92 to 1.28 over sites).
+- **Shrinking the update makes small samples harmless, not useful** (secondary): with 50 to 200 stays it removed 3% to 9% of the range.
+- **AUROC does not depend on the update.** A shift cannot change a site's ranking, so flagging a fixed share of the riskiest stays needs no recalibration.
+
+What this suggests for a new site: do not update on fewer than about 500 stays; collect six months of stays with known outcomes, and at least 1,000, then update the intercept only and
+check O/E on later stays. That is where updating starts to help in most draws, not where it becomes safe. Outcomes are complete only 30 days after discharge, so six months
+of stays take more than seven months on the calendar; the run left 45 days between the local and the later stays for this. Until then use the ranking, not the risk values or fixed risk cut-offs.
+
+Limits: the draws cover which local stays a site has, not the later stays or the choice of five sites. The "all" row is a single fit, so its 5 of 5 has no
+interval. One site accounts for the upper end of the range before the update.
+
 DRG and MDC codes are assigned at billing, so the 464-feature results do not describe a model that could run at discharge.
 
 To close the gap, add for each row: run label, package version and commit, cohort and hold-out definition, comparator, and interval.

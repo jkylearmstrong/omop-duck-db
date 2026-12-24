@@ -48,6 +48,8 @@ The study run leaves out patients whose only sign is metformin with prediabetes 
   `chronosite` and `chronosite_tokens`. `--expect-champion-auroc` stops the run before any fit when the comparator does not score what it should: one
   set of ChronoSite-Net results had been judged against a comparator about 0.03 AUROC too weak. New helpers: `omop_etl.challenger.fit_site_left_out()` and
   `site_left_out_report()`. No manuscript result changes.
+- **Sister-site guide, new section 8: using a risk model that was fitted without your site.** Start with the ranking, do not update on fewer than about 500 stays, and
+  update the intercept only after six months and at least 1,000 stays.
 - **How many local stays a new site needs to recalibrate a model (experimental).** `scripts/recalibrate_left_out_sites.py` reads the stored scores of a
   `run_challenger.py --loso` run and fits no model. It updates the risks at each left-out site on repeated draws of 50 to 2,000 early stays (intercept,
   intercept shrunk towards no change, Platt scaling) and judges them on later stays: observed / expected, calibration slope, AUROC, and how often the update made
