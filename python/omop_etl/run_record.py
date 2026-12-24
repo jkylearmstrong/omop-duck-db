@@ -48,7 +48,7 @@ INPUT_SETS: dict[str, str] = {
 }
 
 TREE_ARCHS = ("lightgbm", "catboost", "xgboost")
-NET_ARCHS = ("mlp", "resnet", "ft", "tabm", "seq", "sard", "fused", "grud")
+NET_ARCHS = ("mlp", "resnet", "ft", "tabm", "seq", "sard", "fused", "grud", "chronosite", "chronosite_tokens")
 
 
 def model_inputs(*, extra_columns: Sequence[str] = (), tokens: bool = False, history: bool = False) -> list[str]:

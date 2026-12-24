@@ -18,6 +18,10 @@ All values are pooled or summarised over the five anonymous sites. Nothing here 
 | How large was the MEDS pretraining set? | 529,840 qualifying stays, 181M events |
 | Does federated training work across the five sites? | Flower FedProx reached AUROC 0.6936, above FedAvg and an unregularised centralised MLP |
 
+**Row 1, the "pass" is not confirmed.** The gains recorded with the recalibrated ChronoSite-Net runs (rows 1 and 2) imply a champion AUROC of about
+0.683 on the held-out stays, while the champion scores 0.713 there. The network's own AUROC, slope and O/E do not depend on the comparator; the gate
+result, the gain and the blends do. Treat those as unknown until the runs are judged again with `run_challenger.py --expect-champion-auroc`.
+
 DRG and MDC codes are assigned at billing, so the 464-feature results do not describe a model that could run at discharge.
 
 To close the gap, add for each row: run label, package version and commit, cohort and hold-out definition, comparator, and interval.

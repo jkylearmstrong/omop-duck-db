@@ -20,9 +20,16 @@ produced outside the package (for example by ``scripts/run_deepplp_challenger.R`
 0.47.0: ``--archs study_lr study_rf study_hgb study_xgb`` refit the manuscript's own models (the configuration the study's grid search selected,
 ``--study-select f1`` as in the paper's Table 2) on the pre-cutoff stays and judge them on the same held-out stays, so the deep arms can be
 compared with the models the paper reports and not only with the champion. ``study_xgb`` with ``f1`` is the champion's configuration.
+
+Next release: ``--loso`` repeats every arch leave-one-site-out on the same held-out stays (each site scored by a model fitted on the other
+sites' pre-cutoff stays) against the champion's configuration refitted the same way, and writes ``loso.json``; ``--mean-of`` judges the equal
+mean of some of the fitted archs; ``--exclude-features`` drops extra columns by name (billing-time DRG/MDC); ``--archs chronosite
+chronosite_tokens`` run ChronoSite-Net here, against the same comparator as everything else; ``--expect-champion-auroc`` stops the run when
+the comparator does not score what it should.
 """
 import argparse
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -59,6 +66,8 @@ _LOG = "log"
 
 #: the manuscript models (0.47.0): arch name -> model name in :func:`omop_etl.study_report.default_model_grid`
 STUDY_ARCHS = {"study_lr": "Logistic Regression", "study_rf": "Random Forest", "study_hgb": "HistGBM", "study_xgb": "XGBoost"}
+#: ChronoSite-Net (:mod:`omop_etl.chronosite_net`), without and with the intra-stay tokens
+CHRONOSITE_ARCHS = ("chronosite", "chronosite_tokens")
 SPACES = {
     "mlp": {"hidden": [[128, 64], [256, 128], [512, 256], [512, 256, 128]], "dropout": [0.1, 0.2, 0.3, 0.4], "lr": (_LOG, 3e-4, 3e-3),
             "weight_decay": [1e-5, 1e-4, 1e-3], "batch_size": [256, 512, 1024]},
@@ -100,12 +109,14 @@ def main(argv=None) -> int:
     p.add_argument("--benchmark", help="Study_benchmark_manifest.json: refuse a frame whose feature hash or size differs")
     p.add_argument("--cutoff", default="2021-08-01", help="stays admitted on or after this date are held out")
     p.add_argument("--archs", nargs="*", default=["mlp", "resnet"],
-                   choices=["mlp", "resnet", "ft", "tabm", "seq", "sard", "fused", "lightgbm", "catboost", "xgboost"] + list(STUDY_ARCHS),
+                   choices=["mlp", "resnet", "ft", "tabm", "seq", "sard", "fused", "lightgbm", "catboost", "xgboost", "chronosite",
+                            "chronosite_tokens"] + list(STUDY_ARCHS),
                    help="study_lr, study_rf, study_hgb and study_xgb are the manuscript's own models (logistic regression, random forest, HistGBM, "
                         "XGBoost) in the configuration the study's grid search selected (--study-select; needs --benchmark), refitted on the "
                         "pre-cutoff stays (0.47.0); ft is the FT-Transformer (DeepPLP-style); tabm is TabM-mini; seq (deep arm B) needs --tokens; sard (deep arm C, a labelled "
                         "extra arm using prior visits) needs --history; fused needs --tokens and/or --history (with --history it is an arm C model); "
-                        "lightgbm and catboost are the shallow fairness-control baselines. Give no arch with --external to judge outside scores only")
+                        "lightgbm and catboost are the shallow fairness-control baselines; chronosite and chronosite_tokens (needs --tokens) are "
+                        "ChronoSite-Net with its own default settings (only --epochs, --seeds and --device apply; --tune skips it). Give no arch with --external to judge outside scores only")
     p.add_argument("--study-select", choices=["f1", "auc", "fixed"], default="f1",
                    help="which configuration of each manuscript model: the one tuned for F1 (the paper's Table 2), for AUC-ROC, or the fixed benchmark")
     p.add_argument("--epochs", type=int, default=40)
@@ -139,6 +150,14 @@ def main(argv=None) -> int:
     p.add_argument("--blend", action="store_true",
                    help="also judge the equal-weight mean of the champion's probabilities and each network's (and, with several --archs, of all "
                         "networks): weights are fixed in advance, not tuned on the held-out stays")
+    p.add_argument("--exclude-features", metavar="REGEX", help="drop the --extra-features columns whose name matches (for example '^(mdc|drg)_': DRG and "
+                   "MDC are assigned at billing, after discharge). Study features are never dropped; a pattern that matches nothing is an error")
+    p.add_argument("--mean-of", nargs="+", metavar="ARCH", help="also judge the equal mean of these fitted archs, without the champion (reported as mean_of)")
+    p.add_argument("--loso", action="store_true",
+                   help="also leave each site out: its held-out stays are scored by the archs fitted on the other sites' pre-cutoff stays, compared with the "
+                        "champion's configuration refitted the same way (needs --benchmark; writes loso.json). Settings tuned with --tune saw every site")
+    p.add_argument("--loso-seeds", type=int, nargs="+", help="seeds of the --loso fits (default: --seeds)")
+    p.add_argument("--expect-champion-auroc", type=float, help="stop before any fit unless the champion's held-out AUROC is within 0.002 of this")
     p.add_argument("--device", default="auto"); p.add_argument("--num-threads", type=int)
     p.add_argument("--subgroup-col", action="append", default=[], help="column of subgroup labels (repeatable); default sex, race, age band if present")
     p.add_argument("--criteria", help="JSON overriding the registry's DEFAULT_CRITERIA")
@@ -153,9 +172,14 @@ def main(argv=None) -> int:
     a = p.parse_args(argv)
 
     from omop_etl import registry as R
-    from omop_etl.challenger import blend_probabilities, fit_temporal_challenger, heldout_report, load_study_frame, temporal_split_rows
+    from omop_etl.challenger import (blend_probabilities, fit_site_left_out, fit_temporal_challenger, heldout_report, load_study_frame,
+                                     site_left_out_report, temporal_split_rows)
     from omop_etl.deep_models import device_report, make_mlp_fit_predict
 
+    if a.mean_of and (len(set(a.mean_of)) < 2 or not set(a.mean_of) <= set(a.archs)):
+        p.error("--mean-of takes two or more of the --archs")
+    if a.loso and not (a.archs and a.benchmark):
+        p.error("--loso needs at least one arch, and --benchmark for the champion's configuration")
     out = Path(a.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
@@ -163,7 +187,21 @@ def main(argv=None) -> int:
     extra_cols = list(df.attrs.get("extra_columns", []))
     if extra_cols:
         print(f"extra features joined (deep-model / champion track, not the paper): {len(extra_cols)} columns from {len(a.extra_features)} table(s)")
+    if a.exclude_features:
+        drop = [c for c in extra_cols if re.search(a.exclude_features, str(c))]
+        if not drop:
+            p.error("--exclude-features matches no column of --extra-features")
+        extra_cols = [c for c in extra_cols if c not in set(drop)]
+        df = df.drop(columns=drop)
+        print(f"excluded {len(drop)} extra column(s) matching {a.exclude_features!r}: {', '.join(drop)}")
     tr, te = temporal_split_rows(df, a.cutoff)
+    if a.expect_champion_auroc is not None:
+        r0 = fit_temporal_challenger(df, extra_columns=extra_cols, fit_predict=None, cutoff=a.cutoff, champion_bundle=a.champion_bundle, benchmark_manifest=a.benchmark)
+        got = r0["report"]["champion"]["auroc"]
+        if abs(got - a.expect_champion_auroc) > 0.0021:
+            raise SystemExit(f"the champion scores AUROC {got:.3f} on the held-out stays, not {a.expect_champion_auroc:.3f}: its inputs are not the ones "
+                             "it was fitted on, so no comparison would be valid. Nothing was fitted.")
+        print(f"comparator check: champion held-out AUROC {got:.3f} (expected {a.expect_champion_auroc:.3f})")
     from omop_etl.study_report import prepare_model_matrix
 
     Xd, _ = prepare_model_matrix(df)
@@ -173,11 +211,11 @@ def main(argv=None) -> int:
     print(f"omop-duck-db {__version__}; torch {dev['torch']}; device {dev['checked_device']}; N={len(df):,}; held out {100 * len(te) / len(df):.0f}%")
     scored: dict = {}
     tokens = None
-    if "seq" in a.archs or ("fused" in a.archs and a.tokens):
+    if "seq" in a.archs or "chronosite_tokens" in a.archs or ("fused" in a.archs and a.tokens):
         from omop_etl.intra_stay import align_stay_tokens, load_stay_tokens
 
         if not a.tokens:
-            p.error("--archs seq needs --tokens")
+            p.error("--archs seq and chronosite_tokens need --tokens")
         tokens, missing = align_stay_tokens(df, load_stay_tokens(a.tokens))
         print(f"intra-stay tokens aligned: {tokens.shape[1]} days x {tokens.shape[2]} tokens; {100 * missing:.2f}% of stays without an entry")
 
@@ -197,7 +235,7 @@ def main(argv=None) -> int:
     nb_t = tuple(a.nb_thresholds)
 
     def arch_inputs(arch):
-        return RR.model_inputs(extra_columns=extra_cols, tokens=(arch == "seq" or (arch == "fused" and bool(a.tokens))),
+        return RR.model_inputs(extra_columns=extra_cols, tokens=(arch in ("seq", "chronosite_tokens") or (arch == "fused" and bool(a.tokens))),
                                history=(arch == "sard" or (arch == "fused" and bool(a.history))))
 
     def judge(name, sc, p_new, rep, prov, seconds, *, inputs, family, tuned=False, tune_trials=0, perm=None, perm_champion=None, perm_cols=None,
@@ -245,11 +283,15 @@ def main(argv=None) -> int:
                        n_heads=a.n_heads, npools=a.npools, k=a.k, distill=a.distill, distill_epochs=a.distill_epochs, teacher_c=a.teacher_c,
                        pretrain_epochs=a.pretrain_epochs, mask_rate=a.mask_rate)
     study_cfg = {}
-    if any(arch in STUDY_ARCHS for arch in a.archs):
+    champion_cfg = None
+    if a.loso or any(arch in STUDY_ARCHS for arch in a.archs):
         if not a.benchmark:
             p.error("the study_* archs need --benchmark (its manifest records the configuration the grid search selected)")
         selected = json.loads(Path(a.benchmark).read_text(encoding="utf-8")).get("selected", {})
         key = {"f1": "best_by_f1", "auc": "best_by_auc", "fixed": "fixed"}[a.study_select]
+        champion_cfg = selected.get("XGBoost", {}).get("best_by_f1")  # what export_study_bundle fits as the champion
+        if a.loso and champion_cfg is None:
+            p.error("the benchmark manifest records no best_by_f1 configuration for XGBoost (the champion's)")
         for arch in a.archs:
             if arch in STUDY_ARCHS:
                 model = STUDY_ARCHS[arch]
@@ -259,6 +301,23 @@ def main(argv=None) -> int:
                 print(f"{arch}: {model}, configuration {selected[model][key]!r} ({key})")
     if "fused" in a.archs and tokens is None and hist is None:
         p.error("--archs fused needs --tokens, --history or both")
+
+    site_of = df["site_anon"].astype(str).to_numpy() if "site_anon" in df.columns else None
+    if site_of is None and any(arch in CHRONOSITE_ARCHS for arch in a.archs):
+        p.error("ChronoSite-Net needs the site_anon column")
+
+    def chronosite_fp(arch, seed):
+        """ChronoSite-Net as a ``fit_predict``: sites and tokens are looked up by the row number in the last column. A site that was not in
+        training is scored without the site residual."""
+        from omop_etl.chronosite_net import fit_predict_chronosite
+
+        def f(xtr, ytr, xte):
+            i, j = xtr[:, -1].astype("int64"), xte[:, -1].astype("int64")
+            known = set(site_of[j]) <= set(site_of[i])
+            tok = dict(tokens_train=tokens[i], tokens_test=tokens[j]) if arch == "chronosite_tokens" else {}
+            return fit_predict_chronosite(xtr[:, :-1], ytr, site_of[i], xte[:, :-1], sites_test=site_of[j] if known else None, epochs=a.epochs,
+                                          random_state=seed, device=a.device, **tok).probabilities_30d
+        return f
 
     def make_fp(arch, params, seeds, arrays_override=None):
         def fit_predict(xtr, ytr, xte):
@@ -272,6 +331,8 @@ def main(argv=None) -> int:
                     from omop_etl.gbm_models import make_gbm_fit_predict
 
                     f = make_gbm_fit_predict(arch, random_state=s, num_threads=a.num_threads)
+                elif arch in CHRONOSITE_ARCHS:
+                    f = chronosite_fp(arch, s)
                 else:
                     prm = dict(params)
                     if arch not in ("seq", "fused"):
@@ -346,11 +407,12 @@ def main(argv=None) -> int:
                 champion_shap = []
         return champion_shap or []
 
-    row_archs = ("seq", "sard", "fused")
+    row_archs = ("seq", "sard", "fused") + CHRONOSITE_ARCHS
+    fitted_params: dict = {}
     for arch in a.archs:
         params = dict(base_params)
         tuned_trials = 0
-        if a.tune and arch not in ("lightgbm", "catboost", "xgboost") + tuple(STUDY_ARCHS):
+        if a.tune and arch not in ("lightgbm", "catboost", "xgboost") + CHRONOSITE_ARCHS + tuple(STUDY_ARCHS):
             from omop_etl.challenger import inner_cutoff
 
             pre_rows, tune_date = inner_cutoff(df, a.cutoff, val_share=a.tune_val_share)
@@ -372,13 +434,14 @@ def main(argv=None) -> int:
             (out / f"{arch}_tune.json").write_text(json.dumps({"tuning_cutoff": tune_date, "val_share": a.tune_val_share, "trials": table,
                                                                 "best_trial": best, "best": trials[best]}, indent=1, default=str), encoding="utf-8")
             print(f"tune {arch}: best trial {best} {trials[best] or '(command-line setting)'}; tuning slice admitted from {tune_date}, before the cutoff")
+        fitted_params[arch] = params
         t1 = time.time()
         arrays_m, variants = masking_plan(arch)
         fp = make_fp(arch, params, a.seeds, arrays_override=arrays_m)
         res = fit_temporal_challenger(df, extra_columns=extra_cols, fit_predict=fp, cutoff=a.cutoff, champion_bundle=a.champion_bundle, benchmark_manifest=a.benchmark,
                                       name=arch, row_ids=(arch in row_archs), permute_groups=a.attribution, score_variants=variants)
         res["provenance"]["params"] = ({"model": study_cfg[arch][0], "configuration": study_cfg[arch][1], "selection": a.study_select}
-                                       if arch in STUDY_ARCHS else
+                                       if arch in STUDY_ARCHS else {"epochs": a.epochs, "other": "fit_predict_chronosite defaults"} if arch in CHRONOSITE_ARCHS else
                                        {k: params[k] for k in sorted(params)} if arch not in ("lightgbm", "catboost", "xgboost") else None)
         tm = [t for t in (fp.timing or []) if t]
         res["score_per_1000"] = round(1000 * sum(t["score_seconds"] / max(1, t["n_scored"]) for t in tm), 4) if tm else None
@@ -392,6 +455,47 @@ def main(argv=None) -> int:
               family=RR.model_family(arch, ins), tuned=tuned_trials > 0, tune_trials=tuned_trials, perm=res.get("permuted"),
               perm_champion=res.get("champion_permuted"), perm_cols=res.get("permuted_columns"), variants=res.get("variants"),
               score_per_1000=res["score_per_1000"], tree_shap=res["tree_shap"])
+
+    if a.mean_of:
+        members = list(dict.fromkeys(a.mean_of))
+        first = scored[members[0]]
+        p_mean = blend_probabilities(*[scored[m]["scores"]["p_challenger"].to_numpy() for m in members])
+        sc = first["scores"].assign(p_challenger=p_mean)
+        rep = {"mean_of": heldout_report(sc["y"], p_mean), "champion": first["report"]["champion"]}
+        prov = {**first["provenance"], "name": "mean_of", "members": members, "params": None, "blend": "equal-weight mean of the members, without the champion"}
+        # permuted copies are shared by the archs; token masking differs between them, so it is left to the members' own records
+        perm = {g: blend_probabilities(*[scored[m]["permuted"][g] for m in members]) for g in first.get("permuted") or {}
+                if all(g in (scored[m].get("permuted") or {}) for m in members)}
+        sp = [scored[m].get("score_per_1000") for m in members]
+        scored["mean_of"] = {"scores": sc, "report": rep, "provenance": prov}
+        judge("mean_of", sc, p_mean, rep, prov, 0.0, inputs=list(dict.fromkeys(i for m in members for i in arch_inputs(m))), family="blend",
+              perm=perm or None, perm_champion={g: first["champion_permuted"][g] for g in perm} or None, perm_cols=first.get("permuted_columns"),
+              score_per_1000=round(sum(sp), 4) if all(x is not None for x in sp) else None)
+
+    if a.loso:
+        from omop_etl.study_report import study_fit_predict
+
+        seeds = a.loso_seeds or a.seeds
+        base = next(iter(scored.values()))["scores"]
+        kw = dict(cutoff=a.cutoff, benchmark_manifest=a.benchmark)
+        # the champion: its own features, configuration and random state (one fit), refitted without the site
+        probs = {"champion_config": fit_site_left_out(df.drop(columns=extra_cols), study_fit_predict("XGBoost", champion_cfg), **kw)}
+        for arch in a.archs:
+            t1 = time.time()
+            probs[arch] = fit_site_left_out(df, make_fp(arch, fitted_params[arch], seeds), extra_columns=extra_cols, row_ids=(arch in row_archs), **kw)
+            print(f"leave-one-site-out {arch}: {round(time.time() - t1, 1)} s", flush=True)
+        if a.mean_of:
+            probs["mean_of"] = blend_probabilities(*[probs[m] for m in dict.fromkeys(a.mean_of)])
+        probs["champion_saw_site"] = base["p_champion"].to_numpy()
+        base.drop(columns=["p_challenger", "p_champion"]).assign(**{f"p_{m}": v for m, v in probs.items()}).to_parquet(out / "loso_scores.parquet")  # private
+        loso = {"package_version": __version__, "cutoff": a.cutoff, "seeds": seeds, "n_extra_features": len(extra_cols), "mean_of": a.mean_of,
+                "tuned_on_all_sites": bool(a.tune),
+                "note": "each site's held-out stays scored by models fitted on the other sites' pre-cutoff stays; champion_config is the champion's "
+                        "configuration refitted that way; champion_saw_site is the champion itself, fitted with the site, for reference",
+                **site_left_out_report(base["y"], base["site_anon"], probs, comparator="champion_config", n_boot=a.n_boot)}
+        (out / "loso.json").write_text(json.dumps(loso, indent=1), encoding="utf-8")
+        print("\n== leave-one-site-out on the held-out stays, against champion_config ==")
+        print(pd.DataFrame(loso["models"]).to_string(index=False))
 
     if a.external:
         from omop_etl.challenger import join_external_scores
@@ -414,9 +518,10 @@ def main(argv=None) -> int:
             judge(name, sc, p_ext, rep, prov, 0.0, inputs=["not recorded (external probabilities)"], family="other")
     if a.blend:
         base = next(iter(scored.values()))["scores"]
-        groups = {f"blend_{arch}": [arch] for arch in scored}
-        if len(scored) > 1:
-            groups["blend_all"] = list(scored)
+        single = [m for m in scored if m != "mean_of"]
+        groups = {f"blend_{arch}": [arch] for arch in single}
+        if len(single) > 1:
+            groups["blend_all"] = single
         for name, members in groups.items():
             parts = [scored[m]["scores"]["p_challenger"].to_numpy() for m in members]
             p_blend = blend_probabilities(base["p_champion"].to_numpy(), np.mean(parts, axis=0))
