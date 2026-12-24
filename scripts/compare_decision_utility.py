@@ -5,7 +5,7 @@
 
 1. Who is flagged, and the net benefit: champion, XGBoost with the extra features, and the equal mean, on the later stays and at left-out sites.
 2. How much of a gain depends on the seeds (needs ``--blend-dir``, the output of ``export_full_blend.py``, whose ``seed_scores.parquet`` has every seed).
-3. Calibration by sex, age, race, payer and admission source at left-out sites.
+3. Calibration and AUROC by sex, age, race, payer and admission source, at left-out sites and on the later stays of sites seen in training.
 4. Cost: fitting time, scoring time on the CPU, bundle size, extra inputs.
 
     python scripts/compare_decision_utility.py --scores-dir run_D09_private/main --private-dir run_C380_private --run-json run_C380/Study_run.json \
@@ -133,6 +133,9 @@ def main(argv=None) -> int:
             print(f"no {prefix}_* columns: {name} skipped")
         else:
             groups[name] = lab
+    if not {"sex", "age_band"} <= set(groups):
+        print(f"WARNING: groups found: {', '.join(groups)}; sex or age is not among them")
+    rep["groups_same_sites"] = group_calibration_report(y, site, later, groups, **kw)
     rep["groups_left_out_sites"] = group_calibration_report(y, site, {m: away[m] for m in ("xgboost", "champion_config")}, groups, **kw)
 
     if a.exclude_features:
@@ -186,9 +189,10 @@ def main(argv=None) -> int:
                 print(pd.DataFrame(c["net_benefit"]).to_string(index=False))
         if "seeds" in rep:
             print(f"\n== 2. seeds ({rep['seeds']['n_seeds']} per model), later stays, AUROC ==\n{pd.DataFrame(rep['seeds']['contrasts']).to_string(index=False)}")
-        g = rep["groups_left_out_sites"]
-        print(f"\n== 3. calibration by group at left-out sites ==\n{pd.DataFrame(g['groups']).to_string(index=False)}")
-        print(f"hidden groups: {json.dumps(g['hidden'])}\noutside {g['band'][0]} to {g['band'][1]} after the site's level is corrected: {json.dumps(g['outside_band'])}")
+        for key, title in (("groups_left_out_sites", "at left-out sites"), ("groups_same_sites", "on later stays, sites seen in training")):
+            g = rep[key]
+            print(f"\n== 3. calibration by group {title} ==\n{pd.DataFrame(g['groups']).to_string(index=False)}")
+            print(f"hidden groups: {json.dumps(g['hidden'])}\noutside {g['band'][0]} to {g['band'][1]} after the site's level is corrected: {json.dumps(g['outside_band'])}")
         print(f"\n== 4. cost ({rep['cost']['note']}; {rep['cost']['cpu_threads']} CPU threads) ==\n{pd.DataFrame(cost).T.to_string()}")
     print(f"\ntotal {rep['seconds']} s")
     return 0

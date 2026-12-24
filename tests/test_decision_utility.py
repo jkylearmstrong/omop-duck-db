@@ -159,7 +159,8 @@ def test_script_end_to_end(tmp_path, capsys):
     from omop_etl.champion import export_study_bundle
 
     cutoff, config = "2020-01-01", "300 trees, lr 0.05, depth 6"
-    d = make_cohort(n=3500)
+    d = make_cohort(n=3500).rename(columns={"age": "age_at_index"})                   # the study frame's names
+    d["female"] = (d.pop("sex") == "F").astype(int)
     for s, g in d.groupby("site_source"):
         g.to_parquet(tmp_path / f"features_{s.replace(' ', '')}.parquet")
     (tmp_path / "Study_run.json").write_text(json.dumps({"decisions": {}}))
@@ -197,7 +198,8 @@ def test_script_end_to_end(tmp_path, capsys):
     assert rep["refit"] == {"auroc_difference": rep["refit"]["auroc_difference"], "same_champion": True, "reproduces": True}
     assert rep["seeds"]["n_seeds"] == 3 and len(rep["seeds"]["contrasts"]) == 5
     assert rep["left_out_sites"]["sites_judged"] == "5 of 5"
-    assert {g["by"] for g in rep["groups_left_out_sites"]["groups"]} >= {"sex", "payer"}
+    assert {g["by"] for g in rep["groups_left_out_sites"]["groups"]} >= {"sex", "age_band", "payer"}
+    assert {g["model"] for g in rep["groups_same_sites"]["groups"]} == {"champion", "xgboost", "mean_of"}
     c = rep["cost"]["models"]
     assert c["mean_of"]["daily_tokens"] and c["mean_of"]["fits"] == 9 and c["mean_of"]["size_mb"] > c["xgboost"]["size_mb"] and c["champion"]["fits"] == 1
     assert c["xgboost"]["features"] == c["champion"]["features"] + 4
@@ -210,3 +212,16 @@ def test_script_end_to_end(tmp_path, capsys):
     s.assign(y=1 - s["y"]).to_parquet(f)
     with pytest.raises(SystemExit, match="not the same stays"):
         cdu.main(args)
+
+
+def test_default_subgroups_find_sex_and_age_in_the_study_frame():
+    """The study frame has ``female`` and ``age_at_index``: before this the gate's default subgroups were race only."""
+    from run_challenger import _subgroups
+
+    d = pd.DataFrame({"female": [0, 1, 0, 1], "sex_unknown": [0, 0, 1, 0], "age_at_index": [30, 50, 70, 90], "race_concept_id": [8527, 8516, 8527, 8515]})
+    g = _subgroups(d, np.array([3, 2, 1, 0]), [])
+    assert set(g) == {"sex", "race_concept_id", "age_band"}
+    assert list(g["sex"]) == ["female", "unknown", "female", "male"] and list(g["age_band"]) == ["80+", "65-79", "45-64", "<45"]
+    assert set(_subgroups(d.drop(columns="sex_unknown"), np.arange(4), [])["sex"]) == {"male", "female"}
+    assert set(_subgroups(pd.DataFrame({"sex": ["F", "M"], "age": [40, 70]}), np.arange(2), [])) == {"sex", "age_band"}
+    assert set(_subgroups(d, np.arange(4), ["female"])) == {"female"}

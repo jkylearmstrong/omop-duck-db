@@ -15,6 +15,7 @@ All values are pooled or summarised over the five anonymous sites. Nothing here 
 | Do class-conditional (Mondrian) conformal sets reach their target? | Not quite. Champion v1, grouped by race, target 90%: 87.6% overall, 83.7% among readmitted stays (run D10, below). The 89.9% reported earlier is not confirmed |
 | What drives the change in missingness before and after the cutoff? | Kitagawa-Oaxaca decomposition points to `lab_albumin` and `spec_missing` |
 | Do the crude BMI and metformin contrasts hold after adjustment? | 5-fold AIPW attenuates them by about 76-82% |
+| Do the gains change who should be followed up after discharge? | Not shown: at unseen sites the PPV in the riskiest 10% rises by 0.8 points (-0.3 to 1.7) with XGBoost and its extra features, below the 1 point set in advance (run D15, below) |
 | How large was the MEDS pretraining set? | 529,840 qualifying stays, 181M events |
 | Does federated training work across the five sites? | Flower FedProx reached AUROC 0.6936, above FedAvg and an unregularised centralised MLP |
 
@@ -130,6 +131,104 @@ of stays take more than seven months on the calendar; the run left 45 days betwe
 
 Limits: the draws cover which local stays a site has, not the later stays or the choice of five sites. The "all" row is a single fit, so its 5 of 5 has no
 interval. One site accounts for the upper end of the range before the update.
+
+## Run D15 (2026-12-24): do the deep models change decisions?
+
+**What did we ask?** Whether a gain of about 0.01 AUROC changes who is followed up after discharge, and whether it is worth its cost.
+**What did we find?** No model met the rule set before the run.
+
+- **At sites the model never saw**, flagging the riskiest 10% of stays with XGBoost and its extra features found 0.8 more readmissions per 100 flagged stays than the champion's
+  configuration. The interval (0.3 fewer to 1.7 more) includes no gain.
+- **The equal mean of three models does not justify itself.** At unseen sites it was no better than XGBoost alone (0.4 fewer per 100 flagged, 1.3 fewer to 0.7 more), its
+  net benefit was lower, and it takes 18 times as long to score.
+- **What now?** Champion v1 stays. XGBoost with the extra features stays a registered challenger. Nothing is promoted. A freeze of the deep-model track is proposed below.
+
+Package 0.52.0 development version, commit c9e6b04, `scripts/compare_decision_utility.py`. Same cohort, cutoff and 45,440 held-out stays as D08 and D09 (9.6% readmitted), using
+their stored scores. The rule: PPV among the riskiest 10% at least 1 point better, with its 95% interval above 0. The two comparisons named in advance are marked; the
+others are exploratory. Intervals resample stays, not sites.
+
+### Who is flagged?
+
+| Riskiest 10% flagged | PPV | PPV difference, points (95% interval) | Rule |
+| --- | --- | --- | --- |
+| **Left-out sites**, each site flags its own 10% | | | |
+| Champion's configuration | 26.4% | reference | |
+| XGBoost with the extra features (named in advance) | 27.3% | 0.8 (-0.3 to 1.7) | not met |
+| Equal mean, against the champion's configuration | 26.9% | 0.5 (-0.8 to 1.8) | not met |
+| Equal mean, against XGBoost (named in advance) | 26.9% | -0.4 (-1.3 to 0.7) | not met |
+| **Later stays**, sites seen in training | | | |
+| Champion | 27.3% | reference | |
+| XGBoost with the extra features | 27.9% | 0.6 (0.0 to 1.5) | not met |
+| Equal mean, against the champion | 28.2% | 0.9 (0.1 to 1.8) | not met |
+| Equal mean, against XGBoost | 28.2% | 0.2 (-0.5 to 0.8) | not met |
+
+- **The lists do change, the yield hardly does.** At left-out sites XGBoost and the champion's configuration flag 77% of the same stays. Of the stays only one of them flags, 20.1%
+  (XGBoost) and 17.8% (champion's configuration) are readmitted.
+- **More capacity helps a little.** At 20% flagged, XGBoost's PPV at left-out sites is 0.8 points better (0.2 to 1.3). At 5% there is no difference (-0.2, -2.0 to 1.5).
+- **Net benefit at left-out sites.** Against the champion's configuration, per 1,000 stays, XGBoost gains 1.9 (0.6 to 3.2) at a risk threshold of 10%, 1.7 (0.4 to 3.1) at 15%
+  and 0.1 (-1.0 to 1.2) at 20%. The equal mean is worse than XGBoost by 2.5 (1.0 to 4.1) at 10% and 2.0 (0.5 to 3.4) at 15%: its risks are poorly calibrated there.
+- **What this does not show.** The interval of the main comparison is about 2 points wide, so a real gain of 1 point is not ruled out.
+
+### Does the gain depend on the random seeds?
+
+Little, once five seeds are averaged. The models were fitted again with every seed kept, and gave the stored AUROCs within 0.0001. Later stays, gain over the champion:
+
+| Model | Gain, five seeds averaged | 95% interval, stays | 95% interval, stays and seeds | Gain of a single seed, mean (range) |
+| --- | --- | --- | --- | --- |
+| Equal mean | 0.014 | 0.010 to 0.018 | 0.010 to 0.018 | 0.012 (0.011 to 0.014) |
+| TabM | 0.011 | 0.007 to 0.015 | 0.007 to 0.015 | 0.009 (0.006 to 0.011) |
+| XGBoost | 0.010 | 0.007 to 0.013 | 0.007 to 0.013 | 0.007 (0.007 to 0.008) |
+| Sequence network | 0.006 | 0.002 to 0.011 | 0.001 to 0.011 | -0.002 (-0.004 to 0.001) |
+
+Averaging does part of the work: a single sequence network is no better than the champion. The champion is one fit, and refitting it moves its AUROC by about 0.003 (run D12), which
+these intervals do not include.
+
+### Are the risks right in each patient group?
+
+At left-out sites, after each site's overall level is corrected, observed / expected should be between 0.80 and 1.25. XGBoost with the extra features:
+
+| Group | Share of stays | O/E as scored | O/E, level corrected (95% interval) |
+| --- | --- | --- | --- |
+| Race 8527 | 73% | 1.11 | 1.01 (1.00 to 1.03) |
+| Race 8516 | 19% | 0.99 | 0.96 (0.90 to 1.01) |
+| Race 0 (not recorded) | 6% | 1.08 | 1.04 (0.93 to 1.15) |
+| **Race 8515** | 1% | 0.80 | **0.76 (0.53 to 0.98), outside** |
+| Payer Medicare | 26% | 1.25 | 1.00 (0.97 to 1.03) |
+| Payer private | 5% | 1.19 | 1.00 (0.87 to 1.12) |
+| Payer Medicaid | 3% | 1.39 | 1.08 (0.94 to 1.25) |
+| Payer missing | 63% | 1.00 | 1.00 (0.98 to 1.01) |
+| Admission source: inpatient facility | 4% | 0.94 | 1.01 (0.87 to 1.15) |
+| Admission source missing | 68% | 1.16 | 0.99 (0.98 to 1.00) |
+
+- **The condition is not met for `race_concept_id` 8515.** The risk is overestimated there, as run D10 found for champion v1. The champion's configuration has the same
+  fault at left-out sites (0.76, 0.53 to 0.98), so this is not a reason to prefer either model. It should be checked before any site acts on risk values in this group.
+- **Payer groups differ mainly because their sites differ**: correcting the site's level removes most of the gap.
+- **Payer and admission source are missing for about two thirds of the stays**, so these checks are weak. Eight small or single-site groups are hidden.
+- **Sex and age were not checked.** The script looked for columns named `sex` and `age`; the study frame has `female` and `age_at_index`. The promotion gates of earlier
+  runs used the same lookup, so by default their subgroup check covered race only. Fixed in PR 243; the check has to be run again.
+
+### What does each model cost?
+
+| | Champion | XGBoost with the extra features | Equal mean |
+| --- | --- | --- | --- |
+| Inputs | 96 features | 450 features | 450 features and daily tokens |
+| Models to fit | 1 | 5 | 15 |
+| Fitting time | 4 s | 65 s | 310 s, networks on a GPU |
+| Scoring 1,000 stays on the CPU | 4 ms | 19 ms | 344 ms |
+| Size on disk | 2 MB | 6 MB | 25 MB |
+
+Tuning, reading the data and building the inputs are not included. None of the models needs a GPU for scoring. For a new site the real cost is likely the inputs: 354 extra
+features, and for the equal mean also the daily tokens.
+
+### Proposal: freeze the deep-model track
+
+Proposed on 2026-12-24, for the maintainer to decide.
+
+- **Stop** testing new architectures on this hold-out. It has judged more than 200 models, so another small gain would say little.
+- **Keep** champion v1 as champion, XGBoost with the extra features as the registered challenger, and the code as experimental.
+- **Finish** only the sex and age check above.
+- **Reopen** when there is evidence this hold-out cannot give: a sister site scoring both models on its own later stays, or a silent run on new admissions with
+  outcomes awaited. The same rule should be fixed in advance there: PPV at that site's real follow-up capacity.
 
 DRG and MDC codes are assigned at billing, so the 464-feature results do not describe a model that could run at discharge.
 
