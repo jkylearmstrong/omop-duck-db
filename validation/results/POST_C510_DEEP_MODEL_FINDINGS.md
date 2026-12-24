@@ -1,5 +1,7 @@
 # Deep-model and transport findings after C510
 
+**The deep-model track is frozen since 2026-12-24** (decision and reasons under run D15).
+
 **Status: Reported by the maintainer, not reviewed.** These numbers were first written down in `AGENTS.md` (PR 212). The run label,
 package version, commit and confidence intervals of each one are not recorded in this repository yet, so treat them as exploratory
 until they are. They come from the experimental deep-model track and are not part of the shallow-models manuscript.
@@ -141,7 +143,7 @@ interval. One site accounts for the upper end of the range before the update.
   configuration. The interval (0.3 fewer to 1.7 more) includes no gain.
 - **The equal mean of three models does not justify itself.** At unseen sites it was no better than XGBoost alone (0.4 fewer per 100 flagged, 1.3 fewer to 0.7 more), its
   net benefit was lower, and it takes 18 times as long to score.
-- **What now?** Champion v1 stays. XGBoost with the extra features stays a registered challenger. Nothing is promoted. A freeze of the deep-model track is proposed below.
+- **What now?** Champion v1 stays. XGBoost with the extra features stays a registered challenger. Nothing is promoted. The deep-model track is frozen (below).
 
 Package 0.52.0 development version, commit c9e6b04, `scripts/compare_decision_utility.py`. Same cohort, cutoff and 45,440 held-out stays as D08 and D09 (9.6% readmitted), using
 their stored scores. The rule: PPV among the riskiest 10% at least 1 point better, with its 95% interval above 0. The two comparisons named in advance are marked; the
@@ -220,14 +222,14 @@ At left-out sites, after each site's overall level is corrected, observed / expe
 Tuning, reading the data and building the inputs are not included. None of the models needs a GPU for scoring. For a new site the real cost is likely the inputs: 354 extra
 features, and for the equal mean also the daily tokens.
 
-### Proposal: freeze the deep-model track
+### Decision: the deep-model track is frozen
 
-Proposed on 2026-12-24, for the maintainer to decide.
+Decided by the maintainer on 2026-12-24.
 
-- **Stop** testing new architectures on this hold-out. It has judged more than 200 models, so another small gain would say little.
-- **Keep** champion v1 as champion, XGBoost with the extra features as the registered challenger, and the code as experimental.
-- **Finish** only the sex and age check above.
-- **Reopen** when there is evidence this hold-out cannot give: a sister site scoring both models on its own later stays, or a silent run on new admissions with
+- **No more** testing of new architectures on this hold-out. It has judged more than 200 models, so another small gain would say little.
+- **Kept:** champion v1 as champion, XGBoost with the extra features as the registered challenger, and the code as experimental.
+- **Still to finish:** only the sex and age check above.
+- **Reopened** only for evidence this hold-out cannot give: a sister site scoring both models on its own later stays, or a silent run on new admissions with
   outcomes awaited. The same rule should be fixed in advance there: PPV at that site's real follow-up capacity.
 
 DRG and MDC codes are assigned at billing, so the 464-feature results do not describe a model that could run at discharge.
