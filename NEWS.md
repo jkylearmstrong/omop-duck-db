@@ -1,5 +1,26 @@
 # omopduckdb (development version)
 
+## Diabetes rule in this release
+
+Who counts as having diabetes when `require_diabetes` is on, as in the study run. Any one criterion is enough:
+
+- **Diagnosis:** a condition below "Diabetes mellitus" or "Complication due to diabetes mellitus" in the vocabulary, without diabetes coded in
+  pregnancy, or a source code in ICD-9 249 / 250 or ICD-10 E08 to E13. **Changed since 0.52.0** (see "The diabetes diagnosis of the study cohort" below).
+  On the study's databases it adds 232 patients to C372's rule and removes none (check of 2026-12-23), so the next full run will not give C372's
+  225,506 patients exactly.
+- **Medication:** `diabetes_drug_rule = "names"`, ten drug names in the source text, and `diabetes_drug_records = "all"`, any drug record. Unchanged.
+- **HbA1c:** 6.5 % or more, on or before admission. Unchanged.
+
+The study run leaves out patients whose only sign is metformin with prediabetes or PCOS, also with a high HbA1c
+(`metformin_only_keep_hba1c = FALSE`). Unchanged. The code-list, prescriptions-only and pregnancy options stay off unless asked for.
+
+## Changes
+
+- **A regression test for the study's headline numbers.** CI runs a made-up three-site study from raw PCORnet files to the workbook with the paper's
+  settings, and fails when the number of patients, the readmission rate, an AUROC or a main odds ratio moves (`tests/test_headline_numbers.py`).
+  `scripts/validation/check_headline_numbers.py` compares a real run with C372's stored totals; CI cannot, since the data are not in the repository.
+- **When a release is tagged** is written down (`CONTRIBUTING.md`, "Releases"): only when something a user gets has changed, and every release states its diabetes rule.
+
 - **`scripts/run_challenger.py`: leave-one-site-out on the same held-out stays, and a comparator that is checked (experimental, opt-in).**
   `--loso` scores each site's held-out stays with models fitted on the other sites' pre-cutoff stays and compares them with the champion's
   configuration refitted the same way (`loso.json`: means, ranges and paired intervals, no site labels). The champion itself saw every site, so
