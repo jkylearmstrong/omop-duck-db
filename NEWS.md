@@ -25,6 +25,14 @@ The study run leaves out patients whose only sign is metformin with prediabetes 
 - **Sister-site guide corrected after a dry run with fabricated data**: a container command with all folders mounted, what 0.52.0 does not have, a filled-in terms
   file, the diabetes medication rule for databases built with the package, the data gap check and the four vital signs that PCORnet `VITAL` does not hold.
   `scripts/download_athena_vocab.py` no longer says that CPT4 codes map to concept 0.
+- **Whether a better AUROC changes decisions (experimental).** `scripts/compare_decision_utility.py` and the new module `omop_etl.decision_utility` compare models
+  on stored scores: who is flagged when the riskiest 5, 10 or 20 % of the stays can be followed up, the decision curve, and both again at sites the
+  model never saw, each site flagging its own riskiest share. They also show how much of a gain depends on the random seeds, calibration by sex, age, race, payer
+  and admission source, and what each model costs to fit, store and score. `scripts/export_full_blend.py` now keeps the scores and fitting time of every
+  seed and takes `--exclude-features`. No site label and no count in the output.
+- **The promotion gate's default subgroups now include sex and age.** `run_challenger.py` and the export scripts looked for columns named `sex` and `age`, but the study
+  frame has `female` and `age_at_index`, so without `--subgroup-col` only race was checked. A gate result from before may change when it is judged again.
+  Ages 45, 65 and 80 now fall in the age band that names them, not in the one below.
 - **A regression test for the study's headline numbers.** CI runs a made-up three-site study from raw PCORnet files to the workbook with the paper's
   settings, and fails when the number of patients, the readmission rate, an AUROC or a main odds ratio moves (`tests/test_headline_numbers.py`).
   `scripts/validation/check_headline_numbers.py` compares a real run with C372's stored totals; CI cannot, since the data are not in the repository.
