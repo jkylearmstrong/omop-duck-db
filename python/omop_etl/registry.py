@@ -13,6 +13,8 @@ A registry is a private directory::
   value, threshold, pass, blocking).
 * :func:`promote` makes a challenger the champion. It refuses unless a passing :func:`check_promotion` result is given (or
   ``force=True`` with a reason); the old champion becomes ``retired`` and stays in the registry.
+* :func:`bundle_fingerprint` and :func:`verify_copy` check a bundle that was copied to another machine: the same files, and the same
+  risks there. Fit the champion once and copy it; a second fit of the same recipe is another model.
 * :func:`rollback` restores the previous champion; :func:`verify` re-checks every bundle's hashes.
 
 Every change appends to the event log (who, when, what, why). Thresholds are the study team's to set: pass ``criteria=``.
@@ -33,7 +35,7 @@ import numpy as np
 import pandas as pd
 
 __all__ = ["DEFAULT_CRITERIA", "RegistryError", "register", "list_models", "champion", "check_promotion", "feature_drift", "promote", "rollback",
-           "verify", "load_registry"]
+           "verify", "load_registry", "bundle_fingerprint", "verify_copy"]
 
 #: Proposed promotion thresholds (plan of 2026-12-02); the study team sets the final numbers.
 DEFAULT_CRITERIA: dict[str, Any] = {
@@ -113,6 +115,79 @@ def register(root: str | Path, bundle_dir: str | Path, *, model_id: str, by: str
     _event(reg, "register", model_id, by, reason)
     _save(root, reg)
     return reg["models"][model_id]
+
+
+def _probe_scores(bundle: Any, rows: int = 64) -> list[float] | None:
+    """Risks of made-up rows (each feature's fill value plus noise; some values missing when the bundle takes missing values). No patient
+    row is used. ``None`` for a bundle that also needs stay tokens."""
+    if bundle.needs_tokens:
+        return None
+    fill = np.array([float(f.get("impute") or 0.0) for f in bundle.feature_spec["features"]])
+    rng = np.random.default_rng(0)
+    X = fill + (4.0 * rng.random((rows, len(fill))) - 2.0) * np.maximum(1.0, np.abs(fill))
+    if bundle.feature_spec.get("missing") == "native":
+        X[rng.random(X.shape) < 0.2] = np.nan
+    return [round(float(v), 9) for v in bundle.predict_proba(X)]
+
+
+def bundle_fingerprint(bundle_dir: str | Path) -> dict[str, Any]:
+    """What identifies a bundle and how it scores here: ``manifest_sha256`` (the manifest lists the hash of every other file),
+    ``feature_spec_sha256``, the XGBoost version that fitted it (``provenance.json``, if there) and the one installed, and the risks of 64
+    made-up rows. Write it where the bundle was fitted and give it to :func:`verify_copy` on the other machine. It holds no patient row, but
+    it does hold outputs of a private model: keep it with the bundle."""
+    from omop_etl.model_bundle import load_model_bundle
+
+    root = Path(bundle_dir)
+    b = load_model_bundle(root)  # raises BundleIntegrityError on a tampered or incomplete bundle
+    prov = json.loads((root / "provenance.json").read_text(encoding="utf-8")) if (root / "provenance.json").is_file() else {}
+    try:
+        import xgboost
+
+        here = str(xgboost.__version__)
+    except ImportError:
+        here = None
+    return {"schema": 1, "name": b.manifest["name"], "version": b.manifest["version"], "manifest_sha256": _file_sha(root / "manifest.json"),
+            "feature_spec_sha256": b.manifest["feature_spec_sha256"], "holdout_cutoff": prov.get("holdout_cutoff"),
+            "fitted_with_xgboost": prov.get("xgboost_version"), "scored_with_xgboost": here, "probe_scores": _probe_scores(b)}
+
+
+def verify_copy(bundle_dir: str | Path, expected: Mapping[str, Any] | str | Path, *, tol: float = 1e-5) -> dict[str, Any]:
+    """Check that ``bundle_dir`` is the bundle ``expected`` describes and gives the same risks on this machine; :class:`RegistryError` if not.
+
+    ``expected`` is a :func:`bundle_fingerprint` (a dict or its JSON file), or the manifest's SHA-256 (at least 12 characters), which checks
+    the files only. Returns this machine's fingerprint with ``"check"``: ``"files and risks"`` or ``"files only"`` (a bare hash, or a bundle
+    that needs stay tokens), and ``"max_abs_diff"`` of the made-up rows' risks."""
+    if isinstance(expected, (str, Path)) and not re.fullmatch(r"[0-9a-fA-F]{12,64}", str(expected)):
+        if not Path(expected).is_file():
+            raise RegistryError(f"{expected}: neither a fingerprint file nor a manifest SHA-256 (12 to 64 hexadecimal characters).")
+        expected = json.loads(Path(expected).read_text(encoding="utf-8"))
+    want = str(expected["manifest_sha256"] if isinstance(expected, Mapping) else expected).lower()
+    got = bundle_fingerprint(bundle_dir)
+    if not got["manifest_sha256"].startswith(want):
+        raise RegistryError(f"this is not the expected bundle: manifest {got['manifest_sha256'][:12]}, expected {want[:12]}. A second fit of the same "
+                            "recipe is another model: copy the bundle from the machine that fitted it.")
+    ref = expected.get("probe_scores") if isinstance(expected, Mapping) else None
+    if ref is None or got["probe_scores"] is None:
+        return {**got, "check": "files only", "max_abs_diff": None}
+    if len(ref) != len(got["probe_scores"]):
+        raise RegistryError("the fingerprint holds another number of made-up rows: write it again with this version of the package.")
+    diff = float(np.max(np.abs(np.asarray(ref) - np.asarray(got["probe_scores"]))))
+    if not diff <= tol:
+        raise RegistryError(f"the files are the expected ones, but the risks differ by up to {diff:.3g} (limit {tol:g}): XGBoost "
+                            f"{expected.get('scored_with_xgboost')} there, {got['scored_with_xgboost']} here. Use the same version on both machines.")
+    return {**got, "check": "files and risks", "max_abs_diff": diff}
+
+
+def champion_identity(bundle_dir: str | Path, expected: Mapping[str, Any] | str | Path | None = None) -> dict[str, Any]:
+    """The comparator bundle as the run reports record it (hash, XGBoost versions, what was checked), printed in one line. With ``expected``
+    it goes through :func:`verify_copy`, and a mismatch stops the script."""
+    try:
+        fp = verify_copy(bundle_dir, expected) if expected is not None else {**bundle_fingerprint(bundle_dir), "check": "not checked"}
+    except RegistryError as exc:
+        raise SystemExit(f"champion bundle: {exc} Nothing was fitted.") from exc
+    print(f"champion bundle {fp['manifest_sha256'][:12]}, fitted with XGBoost {fp['fitted_with_xgboost'] or 'not recorded'}, scored here with "
+          f"{fp['scored_with_xgboost']}; check: {fp['check']}" + (" (give --expect-champion to check it)" if expected is None else ""))
+    return {k: fp[k] for k in ("manifest_sha256", "fitted_with_xgboost", "scored_with_xgboost", "check")}
 
 
 def list_models(root: str | Path) -> pd.DataFrame:

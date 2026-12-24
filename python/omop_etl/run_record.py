@@ -441,7 +441,7 @@ def bundle_tree_shap(bundle_dir: Any, X: pd.DataFrame, *, extra_columns: Sequenc
 
     import xgboost as xgb
 
-    from omop_etl.model_bundle import load_model_bundle
+    from omop_etl.model_bundle import load_model_bundle, load_xgboost_model
 
     b = load_model_bundle(bundle_dir)  # verifies hashes
     root = Path(bundle_dir)
@@ -456,8 +456,7 @@ def bundle_tree_shap(bundle_dir: Any, X: pd.DataFrame, *, extra_columns: Sequenc
     for c in blend.get("components", []):
         if c.get("kind") not in ("xgboost", "xgboost_json"):
             continue
-        booster = xgb.Booster()
-        booster.load_model(str(root / c["file"]))
+        booster = load_xgboost_model(root / c["file"])
         C = booster.predict(xgb.DMatrix(Xf, missing=np.nan), pred_contribs=True)[:, :-1]
         out.append({"part": c.get("name", c["file"]), "weight": round(float(c.get("weight", 1.0)) / total, 4), "method": "TreeSHAP (log-odds)",
                     "n_sample": int(len(Xf)), "features": _summarise_contributions(C, Xraw, b.feature_names, extra_columns=extra_columns,

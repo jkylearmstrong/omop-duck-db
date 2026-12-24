@@ -39,6 +39,15 @@ The study run leaves out patients whose only sign is metformin with prediabetes 
   `render_model_comparison_report()` now checks the numbers in `operational_notes`, `known_issues` and `next_steps` as it does the other texts, so a
   configuration that quotes numbers there may need them in `allowed_numbers` after checking their source. The legends of F2, F3 and F7 are drawn to
   the right of the plot.
+- **One champion for every machine (experimental).** Two sets of runs had been judged against two fits of the same champion recipe, because each machine fitted
+  its own (0.711 and 0.714). `omop-duckdb registry fingerprint` now writes a small file where the champion is fitted, and `registry verify-copy` checks a copy
+  on another machine: the same files, and the same risks for 64 made-up rows (`omop_etl.registry.bundle_fingerprint()`, `verify_copy()`).
+  `run_challenger.py` and `export_challenger.py` take that file as `--expect-champion` and stop before any fit when the bundle is another one. Every new report
+  records its champion bundle, and the deep-model report warns when its runs used different ones.
+- **XGBoost models written by 3.1 or later score the same in older versions.** Older versions read the starting value of such a file as 0.5, without an error,
+  which moved every risk (by about 0.015 at most on made-up data; the ranking of patients did not change). Models fitted on an exact 50/50 sample start at
+  0.5, so the champion was not affected; early-stopped models fitted with 3.1 or later and scored with an older version could be.
+  The loader now corrects the value (`omop_etl.model_bundle.load_xgboost_model()`).
 - **`ModelBundle.predict_proba()` refuses missing values** instead of scoring them, unless the bundle was fitted to handle them. The champion's trees were
   fitted on filled values and gave plausible but wrong risks for unfilled ones: a script outside this repository that skipped `score_cohort()` read the
   champion about 0.03 AUROC too low, and new models looked that much better than they were. `score_cohort()` and `run_challenger.py` always filled
@@ -53,10 +62,18 @@ The study run leaves out patients whose only sign is metformin with prediabetes 
   `chronosite` and `chronosite_tokens`. `--expect-champion-auroc` stops the run before any fit when the comparator does not score what it should: one
   set of ChronoSite-Net results had been judged against a comparator about 0.03 AUROC too weak. New helpers: `omop_etl.challenger.fit_site_left_out()` and
   `site_left_out_report()`. No manuscript result changes.
+- **Sister-site guide, new section 8: using a risk model that was fitted without your site.** Start with the ranking, do not update on fewer than about 500 stays, and
+  update the intercept only after six months and at least 1,000 stays.
 - **How many local stays a new site needs to recalibrate a model (experimental).** `scripts/recalibrate_left_out_sites.py` reads the stored scores of a
   `run_challenger.py --loso` run and fits no model. It updates the risks at each left-out site on repeated draws of 50 to 2,000 early stays (intercept,
   intercept shrunk towards no change, Platt scaling) and judges them on later stays: observed / expected, calibration slope, AUROC, and how often the update made
   things worse. New module `omop_etl.local_update`. No site labels in the output.
+- **Why conformal sets cover less than their target, and what a feature outage does (experimental).** Two scripts score existing bundles or stored risks
+  and fit no model. `scripts/check_conformal_coverage.py` takes the thresholds from the fitted stays, a random half of the held-out stays or the early
+  held-out ones, and, at sites the model never saw, from the other sites, from a few local stays, or from both. `scripts/simulate_feature_outage.py` removes
+  features the way the pipeline would write them without their source (default: albumin, the attending provider's specialty) and reports AUROC,
+  calibration and who is still flagged. It also shows that `score_cohort()`'s check for empty features cannot see a lost one-hot field, since its
+  columns become 0 and not missing. New modules `omop_etl.conformal_coverage` and `omop_etl.feature_outage`. No site labels in the output.
 - **Run preflight: one gate before a study run (R and Python; experimental).** `run_preflight()` checks every site database, read-only, against a
   terms file: package and vocabulary versions, required tables, study window, unmapped rows per domain, discharge status, HbA1c units, that each
   criterion of the diabetes rule finds someone at every site, and any change in how many people meet it. The terms file states the observation period cap
