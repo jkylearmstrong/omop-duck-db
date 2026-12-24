@@ -1,0 +1,27 @@
+{
+ "label": "Synthetic study",
+ "_about": "Made-up data from tests/_headline_study.py; regenerate with OMOP_HEADLINE_UPDATE=1.",
+ "patients": 2529,
+ "readmission_pct": 15.86,
+ "auroc": {
+  "HistGBM": 0.694,
+  "XGBoost": 0.686,
+  "Random Forest": 0.704,
+  "Logistic Regression": 0.735
+ },
+ "odds_ratios": {
+  "Prior Inpatient / Obs / ED Count": [1.45, 1.11, 1.91],
+  "Discharge Status: Against Medical Advice": [4.16, 2.54, 6.8],
+  "Albumin": [0.57, 0.46, 0.71],
+  "Metastatic Cancer": [3.04, 2.12, 4.36],
+  "Congestive Heart Failure": [2.08, 1.6, 2.7]
+ },
+ "tolerances": {
+  "readmission_points": 0.0,
+  "auroc": {
+   "default": 0.03,
+   "Logistic Regression": 0.003
+  },
+  "odds_ratio_relative": 0.02
+ }
+}
