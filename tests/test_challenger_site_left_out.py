@@ -167,3 +167,32 @@ def test_a_bundle_refuses_unfilled_missing_values(run_dir):
         bundle.predict_proba(X[bundle.feature_names].to_numpy("float64"))
     filled = X.fillna({f["name"]: f["impute"] for f in bundle.feature_spec["features"]})
     assert np.isfinite(bundle.predict_proba(filled[bundle.feature_names].to_numpy("float64"))).all()
+
+
+def test_export_of_averaged_tree_seeds_is_the_model_the_runner_judged(run_dir, tmp_path):
+    pytest.importorskip("torch")
+    import export_challenger
+    import run_challenger
+
+    from omop_etl import registry as R
+    from omop_etl.model_bundle import load_model_bundle, score_cohort
+
+    enc = ["--extra-features", str(run_dir / "enc"), "--exclude-features", "^(mdc|drg)_", "--num-threads", "1"]
+    judged = []
+    for seed in ("1", "2"):
+        assert run_challenger.main(_args(run_dir, tmp_path / seed, "--archs", "xgboost", "--seeds", seed, "--no-attribution", *enc)) == 0
+        judged.append(pd.read_parquet(tmp_path / seed / "xgboost_heldout_scores.parquet")["p_challenger"].to_numpy())
+    common = [x for x in _args(run_dir, tmp_path / "exp") if x not in ("--curve-boot", "20")]
+    assert export_challenger.main([*common, "--tree-seeds", "1", "2", *enc]) == 0
+    exported = pd.read_parquet(tmp_path / "exp" / "heldout_scores.parquet")["p_challenger"].to_numpy()
+    assert np.allclose(exported, np.mean(judged, axis=0), atol=1e-6)      # each seed calibrated, then averaged
+
+    full = load_model_bundle(tmp_path / "exp" / "full")
+    assert [c.kind for c in full.components] == ["xgboost_json"] * 2 and full.feature_spec["missing"] == "native" and full.risk_tiers
+    assert "los_hours" in full.feature_names and not {"mdc_5", "drg_severity"} & set(full.feature_names)
+    df, _ = ch.drop_extra_columns(ch.load_study_frame(run_dir, run_dir / "Study_run.json", extra_features=run_dir / "enc"), "^(mdc|drg)_")
+    X, _ = sr.prepare_model_matrix(df)
+    scored = score_cohort(full, X, key_columns=[], on_violation="clip")
+    assert np.allclose(scored["prob"], full.predict_proba(X.to_numpy("float64")))                                 # missing values reach the trees
+    R.register(tmp_path / "reg", tmp_path / "exp" / "full", model_id="xgb-test", by="test", evaluation=tmp_path / "exp" / "challenger_evidence.json")
+    assert R.champion(tmp_path / "reg") is None and R.verify(tmp_path / "reg")["ok"].all()

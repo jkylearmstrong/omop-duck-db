@@ -25,6 +25,8 @@ The study run leaves out patients whose only sign is metformin with prediabetes 
   fitted on filled values and gave plausible but wrong risks for unfilled ones: a script outside this repository that skipped `score_cohort()` read the
   champion about 0.03 AUROC too low, and new models looked that much better than they were. `score_cohort()` and `run_challenger.py` always filled
   them, so their results do not change.
+- `scripts/export_challenger.py`: `--tree-seeds` exports the mean of early-stopped XGBoost models, one per seed, as `run_challenger.py --archs xgboost`
+  judges it, and `--exclude-features` drops extra columns by name (new helper `omop_etl.challenger.drop_extra_columns()`).
 - **`scripts/run_challenger.py`: leave-one-site-out on the same held-out stays, and a comparator that is checked (experimental, opt-in).**
   `--loso` scores each site's held-out stays with models fitted on the other sites' pre-cutoff stays and compares them with the champion's
   configuration refitted the same way (`loso.json`: means, ranges and paired intervals, no site labels). The champion itself saw every site, so
