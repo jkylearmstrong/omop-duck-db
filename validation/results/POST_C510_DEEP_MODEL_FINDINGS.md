@@ -64,11 +64,32 @@ v1 reads 0.683 that way and 0.713 with the values filled. `predict_proba()` refu
   0.008 (0.003 to 0.013), pass, for the recalibrated network; 0.011 (0.007 to 0.016) with tokens, fail. Both use billing-time DRG features.
 - **MEDS pretraining.** Not affected. The stored results use a champion at 0.711, which is what the C520 champion scores with the values filled
   (0.681 without). The gain of 0.007 over that champion stands. An earlier version of this page called it overstated; that was wrong. Other C520
-  runs read their champion at 0.714; why the two differ is not known yet, so gains from the two groups should not be compared.
+  runs read their champion at 0.714, because it was a second fit of the same model (run D12, below), so gains from the two groups should not be compared.
 - **Calibration in one race group (`race_concept_id` 8515), champion v1.** Observed / expected is 0.80 and AUROC 0.748. Unfilled scoring had given 1.34 and 0.778,
   so the direction was reversed: the champion overestimates risk in this group.
 - **Conformal sets, champion v1, target 90%.** Coverage is 87.6% overall, 83.7% among readmitted stays and 88.9% in the race group above, against 90.5%,
   84.8% and 94.0% with unfilled scoring. The sets fall short of their target on later stays.
+
+## Run D12 (2026-12-24): why the C520 champion reads 0.711 in one group and 0.714 in the other
+
+The two groups used two separate fits of the same champion recipe. Nothing was refitted for this check.
+
+| | MEDS runs | 98-feature tree, TabM and sequence runs |
+| --- | --- | --- |
+| Champion AUROC | 0.711 | 0.714 |
+| Champion bundle (manifest) | `011906a5dec9` | `2d5a667a6f2c` |
+| Fitted with | XGBoost 3.4.1, workstation | XGBoost 2.1.1, GPU machine |
+
+- **The same in both.** Configuration (300 trees, learning rate 0.05, depth 6), seed 42, feature hash, training stays (180,066), cutoff, and number of
+  held-out stays (45,440). Missing values are filled in both.
+- **Likely reason the fits differ.** Each tree uses a random 80% of rows and columns, and the same seed does not give the same trees in the two XGBoost
+  versions. On synthetic data with these settings, changing only the version moved the AUROC about as much as changing the seed. The two machines also
+  differ in other ways, which this check does not separate.
+- **How sure this is.** The first bundle reproduces all ten stored champion metrics of the MEDS runs. The second was identified from the run script and its
+  provenance file; it was not scored again.
+- **What it means.** A gain is measured against one fit of the champion, and refitting it moves the AUROC by about 0.003. AUROCs of the two groups can be
+  compared, because the held-out stays are the same; their gains and gate results cannot. The intervals do not cover this variation, so
+  gains of about 0.003 or less should not be read as improvements.
 
 DRG and MDC codes are assigned at billing, so the 464-feature results do not describe a model that could run at discharge.
 
