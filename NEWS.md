@@ -1,6 +1,6 @@
 # omopduckdb 0.53.0
 
-Collects the changes since 0.52.0 (PRs 211 to 234). For a new site, the release adds the preflight, a fix without which `run_study()` stopped on databases built
+Collects the changes since 0.52.0. For a new site, the release adds the preflight, a fix without which `run_study()` stopped on databases built
 with the package, and a sister-site guide that was tried from start to end on made-up data. The diagnosis criterion of the diabetes rule changed (next section), so
 `FEATURE_RULES_VERSION` is 0.53.0 and `--reuse-features` rebuilds features saved by an earlier version. What the database build stores did not change: a database
 built with 0.51.0 or 0.52.0 needs no migration or rebuild. Entries marked "Breaking" or "results change" are worth reading before an upgrade.
@@ -35,6 +35,10 @@ The study run leaves out patients whose only sign is metformin with prediabetes 
   `scripts/validation/check_headline_numbers.py` compares a real run with C372's stored totals; CI cannot, since the data are not in the repository.
 - **When a release is tagged** is written down (`CONTRIBUTING.md`, "Releases"): only when something a user gets has changed, and every release states its diabetes rule.
 
+- **Deep-model report: the number check also reads the notes and next steps, and three legends no longer cover the curves.**
+  `render_model_comparison_report()` now checks the numbers in `operational_notes`, `known_issues` and `next_steps` as it does the other texts, so a
+  configuration that quotes numbers there may need them in `allowed_numbers` after checking their source. The legends of F2, F3 and F7 are drawn to
+  the right of the plot.
 - **`ModelBundle.predict_proba()` refuses missing values** instead of scoring them, unless the bundle was fitted to handle them. The champion's trees were
   fitted on filled values and gave plausible but wrong risks for unfilled ones: a script outside this repository that skipped `score_cohort()` read the
   champion about 0.03 AUROC too low, and new models looked that much better than they were. `score_cohort()` and `run_challenger.py` always filled
@@ -49,6 +53,10 @@ The study run leaves out patients whose only sign is metformin with prediabetes 
   `chronosite` and `chronosite_tokens`. `--expect-champion-auroc` stops the run before any fit when the comparator does not score what it should: one
   set of ChronoSite-Net results had been judged against a comparator about 0.03 AUROC too weak. New helpers: `omop_etl.challenger.fit_site_left_out()` and
   `site_left_out_report()`. No manuscript result changes.
+- **How many local stays a new site needs to recalibrate a model (experimental).** `scripts/recalibrate_left_out_sites.py` reads the stored scores of a
+  `run_challenger.py --loso` run and fits no model. It updates the risks at each left-out site on repeated draws of 50 to 2,000 early stays (intercept,
+  intercept shrunk towards no change, Platt scaling) and judges them on later stays: observed / expected, calibration slope, AUROC, and how often the update made
+  things worse. New module `omop_etl.local_update`. No site labels in the output.
 - **Run preflight: one gate before a study run (R and Python; experimental).** `run_preflight()` checks every site database, read-only, against a
   terms file: package and vocabulary versions, required tables, study window, unmapped rows per domain, discharge status, HbA1c units, that each
   criterion of the diabetes rule finds someone at every site, and any change in how many people meet it. The terms file states the observation period cap

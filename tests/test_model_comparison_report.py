@@ -567,6 +567,9 @@ def test_findings_number_check_covers_narrative_leads_and_recommendation(records
         },
         "section_leads": {"D1_leaderboard": "30-day readmission overview over 365-day history."},
         "recommendation": {"title": "Rec", "paragraphs": ["Evaluate 30-day readmission at top 10%."]},
+        "operational_notes": [{"scope": "Timing", "note": "Known at discharge for the 30-day outcome."}],
+        "known_issues": [{"model": "R1/old", "what": "Used a 365-day lookback."}],
+        "next_steps": ["Repeat the 30-day comparison."],
         "allowed_numbers": ["v99.1"],
     }
     M.render_model_comparison_report(led, tmp_path / "ok", config=ok_cfg, figures=False, strict_findings=True)
@@ -587,6 +590,10 @@ def test_findings_number_check_covers_narrative_leads_and_recommendation(records
         ("formalizations.interpretation", {"formalizations": {"title": "Math", "items": [{"name": "G", "interpretation": "AUROC 0.98765."}]}}),
         ("section_leads.D1_leaderboard", {"section_leads": {"D1_leaderboard": "AUROC 0.98765."}}),
         ("recommendation", {"recommendation": {"title": "Rec", "paragraphs": ["AUROC 0.98765."]}}),
+        ("operational_notes", {"operational_notes": [{"scope": "Timing", "note": "AUROC 0.98765."}]}),
+        ("known_issues", {"known_issues": [{"model": "R1/old", "what": "AUROC 0.98765."}]}),
+        ("next_steps", {"next_steps": ["AUROC 0.98765."]}),
+        ("next_steps", {"next_steps": "AUROC 0.98765."}),
     ]
     for expected_section, bad_cfg in field_cases:
         with pytest.raises(ValueError) as exc_info:
@@ -603,3 +610,14 @@ def test_differing_champion_auroc_appears_in_caveats(records, tmp_path):
     md = out["md"].read_text(encoding="utf-8")
     caveats_block = md.split("## Caveats", 1)[1].split("## Status", 1)[0]
     assert "different champion_auroc values" in caveats_block and "0.683" in caveats_block and "0.713" in caveats_block
+
+
+def test_legends_of_the_curve_figures_sit_outside_the_axes(records, tmp_path, monkeypatch):
+    figs = {}
+    save = M._save_fig
+    monkeypatch.setattr(M, "_save_fig", lambda fig, path: figs.setdefault(path.name.split("_")[0], fig) and save(fig, path))
+    led = M.collect_results([f"R1={records / 'R1'}", f"R2={records / 'R2'}"])
+    M.render_model_comparison_report(led, tmp_path / "legend", config=CONFIG)
+    for key in ("F2", "F3", "F7"):
+        ax = figs[key].axes[0]
+        assert ax.get_legend().get_window_extent().x0 >= ax.get_window_extent().x1, key
