@@ -34,6 +34,15 @@ The study run leaves out patients whose only sign is metformin with prediabetes 
   `render_model_comparison_report()` now checks the numbers in `operational_notes`, `known_issues` and `next_steps` as it does the other texts, so a
   configuration that quotes numbers there may need them in `allowed_numbers` after checking their source. The legends of F2, F3 and F7 are drawn to
   the right of the plot.
+- **One champion for every machine (experimental).** Two sets of runs had been judged against two fits of the same champion recipe, because each machine fitted
+  its own (0.711 and 0.714). `omop-duckdb registry fingerprint` now writes a small file where the champion is fitted, and `registry verify-copy` checks a copy
+  on another machine: the same files, and the same risks for 64 made-up rows (`omop_etl.registry.bundle_fingerprint()`, `verify_copy()`).
+  `run_challenger.py` and `export_challenger.py` take that file as `--expect-champion` and stop before any fit when the bundle is another one. Every new report
+  records its champion bundle, and the deep-model report warns when its runs used different ones.
+- **XGBoost models written by 3.1 or later score the same in older versions.** Older versions read the starting value of such a file as 0.5, without an error,
+  which moved every risk (by about 0.015 at most on made-up data; the ranking of patients did not change). Models fitted on an exact 50/50 sample start at
+  0.5, so the champion was not affected; early-stopped models fitted with 3.1 or later and scored with an older version could be.
+  The loader now corrects the value (`omop_etl.model_bundle.load_xgboost_model()`).
 - **`ModelBundle.predict_proba()` refuses missing values** instead of scoring them, unless the bundle was fitted to handle them. The champion's trees were
   fitted on filled values and gave plausible but wrong risks for unfilled ones: a script outside this repository that skipped `score_cohort()` read the
   champion about 0.03 AUROC too low, and new models looked that much better than they were. `score_cohort()` and `run_challenger.py` always filled

@@ -46,6 +46,22 @@ auroc_delta_hi95, gate_passed, failing_checks, registry_status, fit_seconds, sco
 `family` is one of: `manuscript` (the paper's four models refitted pre-cutoff), `trees` (stronger shallow controls), `deep_tabular`,
 `deep_extra_inputs`, `blend`, `stacker`, `trees_extra_inputs`, `other`.
 
+### One comparator, whatever the machine
+
+A gain is measured against one fit of the champion. The same recipe and seed give other trees in another XGBoost version, so a refit is another
+model (findings page, run D12). Fit the pre-cutoff champion once, on one machine, then:
+
+1. Where it was fitted: `omop-duckdb registry fingerprint --bundle <bundle> --out champion_fingerprint.json`. The file holds hashes, versions and the
+   risks of 64 made-up rows; it has no patient row, but keep it private with the bundle.
+2. Copy the whole bundle folder and the fingerprint to the other machine, byte for byte. Never export the champion again there.
+3. On the other machine: `omop-duckdb registry verify-copy --bundle <copy> --expect champion_fingerprint.json`. Exit code 1 means other files, or the same
+   files with other risks (limit 1e-5).
+4. On both: `run_challenger.py --champion-bundle <copy> --expect-champion champion_fingerprint.json` (also `export_challenger.py`). A mismatch stops the run
+   before any fit. Without the option the run goes on and its reports say `not checked`.
+
+A bundle that reads stay tokens is checked by its files only. Each `<name>_report.json` records `champion_bundle` (manifest hash, the XGBoost versions that
+fitted and scored it, what was checked), and the generator warns when the runs of one report used different bundles.
+
 ### Gaps to close before the generator can run on records alone
 
 - `report.json` does not record `inputs`, `tuned`, `family` or `platform`; the hand-built CSV inferred them from folder names. Add them

@@ -612,6 +612,20 @@ def test_differing_champion_auroc_appears_in_caveats(records, tmp_path):
     assert "different champion_auroc values" in caveats_block and "0.683" in caveats_block and "0.713" in caveats_block
 
 
+def test_different_champion_bundles_appear_in_caveats(records, tmp_path):
+    led = M.collect_results([f"R1={records / 'R1'}", f"R2={records / 'R2'}"])
+    recs = list(led.attrs["records"].values())
+    for r in recs:
+        r["champion_bundle"] = {"manifest_sha256": "a" * 64}
+    out = M.render_model_comparison_report(led, tmp_path / "one", figures=False, label="ONE")
+    assert "different champion bundles" not in out["md"].read_text(encoding="utf-8")
+    recs[0]["champion_bundle"] = {"manifest_sha256": "b" * 64}
+    with pytest.warns(UserWarning, match="different champion bundles"):
+        out = M.render_model_comparison_report(led, tmp_path / "two", figures=False, label="TWO")
+    caveats = out["md"].read_text(encoding="utf-8").split("## Caveats", 1)[1].split("## Status", 1)[0]
+    assert "different champion bundles (aaaaaaaaaaaa, bbbbbbbbbbbb)" in caveats
+
+
 def test_legends_of_the_curve_figures_sit_outside_the_axes(records, tmp_path, monkeypatch):
     figs = {}
     save = M._save_fig
