@@ -16,7 +16,8 @@ knitr::opts_chunk$set(eval = FALSE, collapse = TRUE, comment = "#>")
 End-to-end guide for a sister site or consortium hub starting from a fresh clone (or published container tag) and raw PCORnet extracts (`0.52.0`).
 
 A **sister site** holds only its own data: follow sections 1 to 4 and send the hub one small file, `bundle.json`. (If your site already cut a PCORnet extract for an earlier consortium freeze, you can point `etl_pcornet()` directly at that local extract—no new EHR data pull is required.) The **hub** checks and pools the
-bundles in section 5. Sections 6 and 7 are for a hub that holds every site's database.
+bundles in section 5. Sections 6 and 7 are for a hub that holds every site's database. Section 8 is for a site that receives a risk model
+fitted without its data.
 
 **Deciding what may leave a site?** Go straight to [Disclosure control](#disclosure-control).
 To query several site databases at once, see the consortium connector in `vignette("clinical_tools_and_consortium")`.
@@ -521,6 +522,43 @@ python scripts/check_run_privacy.py \
   --dir out/run_relabelled \
   --names-file private/site_names.txt
 ```
+
+## 8. Use a risk model that was fitted without your site
+
+A readmission model from the hub usually ranks your patients well from the first day, but its risk values can be off. In the study's test of five anonymous sites, each
+scored by a model that had not seen it, observed divided by expected readmissions ran from 0.88 to 1.50 (1 is perfect). Take three steps, in this order:
+
+1. **Start with the ranking.** Flag a fixed share of stays, for example the 10% with the highest risk. This needs no recalibration.
+2. **Leave the risk values alone at first.** Do not use fixed risk cut-offs yet, and do not update the model on fewer than about 500 stays. In the test, an update on 50
+   to 200 stays made the risks worse in 77% to 97% of repeated draws.
+3. **After six months, and with at least 1,000 stays, update the intercept only.** Wait until every stay has its full 30 days of follow-up, then check the result on
+   stays that were not used for the update. In the test, six months of stays brought all five sites between 0.94 and 1.20. Platt scaling, which also
+   changes the slope, did no better.
+
+Six months and 1,000 stays are advice from one test at five sites, not a guarantee: with 1,000 stays, 22% of the draws were still worse than no update. That is why
+the check in step 3 matters. The method and all results are in `validation/results/POST_C510_DEEP_MODEL_FINDINGS.md`, run D12r.
+
+The code below shows step 3 on made-up data (Python only, experimental). `y` is the outcome and `p` the model's risk, with stays in order of admission. Everything stays at your site.
+
+<!-- ci: run -->
+```python
+import numpy as np
+from omop_etl.local_update import intercept_update_fit
+
+rng = np.random.default_rng(1)                                    # made-up stays: replace p and y with your own
+log_odds = rng.normal(-2.4, 0.7, 6000)
+p = 1 / (1 + np.exp(-log_odds))
+y = rng.binomial(1, 1 / (1 + np.exp(-(log_odds + 0.4))))          # this site has more readmissions than the model expects
+
+first, later = slice(0, 3000), slice(3000, None)                  # update on the earlier stays, check on the later ones
+shift = intercept_update_fit(y[first], p[first])
+updated = 1 / (1 + np.exp(-(np.log(p / (1 - p)) + shift)))
+
+print("observed / expected before:", round(y[later].mean() / p[later].mean(), 2))
+print("observed / expected after: ", round(y[later].mean() / updated[later].mean(), 2))
+```
+
+Keep the update only if the second number is closer to 1. If it is still outside 0.80 to 1.25, tell the hub and stay with step 1.
 
 ## Disclosure control
 
