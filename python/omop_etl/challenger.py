@@ -11,6 +11,8 @@ score the stays admitted on or after the date, and :func:`omop_etl.registry.chec
 * :func:`export_split_frame`    - the modelling matrix with a split column, for trainers outside the package such as OHDSI
   DeepPatientLevelPrediction (``scripts/run_deepplp_challenger.R``); :func:`join_external_scores` brings their held-out
   probabilities back for the gate (0.45.0).
+* :func:`fit_site_left_out`     - leave-one-site-out on the same held-out stays: each site's held-out stays are scored by a model fitted on the
+  other sites' pre-cutoff stays; :func:`site_left_out_report` compares such models, without site labels.
 * :func:`heldout_report`        - AUROC, AUPRC, Brier, calibration slope / intercept, observed / expected and the top-fraction
   sensitivity and PPV, from a vector of probabilities.
 
@@ -28,7 +30,8 @@ import numpy as np
 import pandas as pd
 
 __all__ = ["load_study_frame", "temporal_split_rows", "prevalence_shift", "heldout_report", "blend_probabilities", "fit_temporal_challenger",
-           "inner_cutoff", "export_split_frame", "join_external_scores", "ChallengerError"]
+           "inner_cutoff", "export_split_frame", "join_external_scores", "fit_site_left_out",
+           "site_left_out_report", "ChallengerError"]
 
 
 class ChallengerError(RuntimeError):
@@ -250,6 +253,84 @@ def fit_temporal_challenger(df: pd.DataFrame, fit_predict: Callable[[np.ndarray,
         if champion_bundle is not None:
             out["champion_permuted"] = champ_perm
     return out
+
+
+def fit_site_left_out(df: pd.DataFrame, fit_predict: Callable[[np.ndarray, np.ndarray, np.ndarray], np.ndarray], *, cutoff: str,
+                      site_col: str = "site_anon", date_col: str = "admit_date", **kwargs: Any) -> np.ndarray:
+    """Held-out probabilities of models that never saw the stay's site: for each site, ``fit_predict`` is fitted by
+    :func:`fit_temporal_challenger` on the *other* sites' stays admitted before ``cutoff`` and scores that site's stays admitted on or
+    after it. The probabilities come back in the row order of that function's ``scores`` frame (every held-out stay once), so the temporal
+    and the leave-one-site-out result are read on the same stays. ``kwargs`` go to :func:`fit_temporal_challenger`."""
+    if site_col not in df.columns or df[site_col].isna().any():
+        raise ChallengerError(f"leave-one-site-out needs a {site_col!r} column without missing values.")
+    tr, te = temporal_split_rows(df, cutoff, date_col=date_col)
+    site = df[site_col].astype(str).to_numpy()
+    if len(np.unique(site)) < 3:
+        raise ChallengerError("leave-one-site-out needs at least three sites.")
+    out = np.full(len(te), np.nan)
+    for s in np.unique(site[te]):
+        mine = site[te] == s
+        rows = np.concatenate([tr[site[tr] != s], te[mine]])  # temporal_split_rows keeps this order on each side of the cutoff
+        res = fit_temporal_challenger(df, fit_predict, cutoff=cutoff, date_col=date_col, rows=rows, **kwargs)
+        out[mine] = res["scores"]["p_challenger"].to_numpy()
+    return out
+
+
+def _weighted_auroc(y: np.ndarray, tie: np.ndarray, w: np.ndarray) -> float:
+    """AUROC with row weights; ``tie`` is each row's position among the sorted distinct scores."""
+    k = int(tie.max()) + 1
+    w1, w0 = np.bincount(tie, w * y, k), np.bincount(tie, w * (1 - y), k)
+    return float((w1 * (np.cumsum(w0) - 0.5 * w0)).sum() / (w1.sum() * w0.sum()))
+
+
+def site_left_out_report(y: Any, sites: Any, probs: Mapping[str, Any], *, comparator: str, min_events: int = 30, n_boot: int = 1000,
+                         seed: int = 0) -> dict[str, Any]:
+    """Compares models over the sites, each site counting the same. ``probs`` maps a model name to its probabilities for the same stays
+    (:func:`fit_site_left_out`); ``comparator`` names the one the others are compared with.
+
+    Each entry of ``"models"`` has the mean and worst site AUROC, the range of observed / expected over the sites, and against the
+    comparator the mean AUROC difference with a paired 95% interval (stays resampled within each site) and the number of sites where the
+    model is better. The interval covers the stays, not the choice of sites: with five sites it does not speak for a new one. Sites with
+    fewer than ``min_events`` readmitted or non-readmitted stays are left out and counted. No site label and no per-site row is returned."""
+    if comparator not in probs:
+        raise ValueError(f"no probabilities for the comparator {comparator!r}.")
+    yv, lab = np.asarray(y).astype(int), np.asarray(sites).astype(str)
+    pv = {str(m): np.asarray(p, dtype="float64") for m, p in probs.items()}
+    for m, p in pv.items():
+        if p.shape != yv.shape or not np.isfinite(p).all():
+            raise ValueError(f"{m}: one finite probability per stay is needed.")
+    masks = [lab == s for s in np.unique(lab)]
+    judged = [k for k in masks if min(int(yv[k].sum()), int((1 - yv[k]).sum())) >= min_events]
+    if not judged:
+        raise ValueError(f"no site has {min_events} events and non-events.")
+    ties = {m: [np.unique(p[k], return_inverse=True)[1] for k in judged] for m, p in pv.items()}
+    auc = {m: np.array([_weighted_auroc(yv[k], ties[m][j], np.ones(int(k.sum()))) for j, k in enumerate(judged)]) for m in pv}
+    rng = np.random.default_rng(seed)
+    draws: dict[str, list[float]] = {m: [] for m in pv if m != comparator}
+    for _ in range(n_boot):
+        diff = dict.fromkeys(draws, 0.0)
+        for j, k in enumerate(judged):
+            n = int(k.sum())
+            w = np.bincount(rng.integers(0, n, n), minlength=n).astype("float64")
+            base = _weighted_auroc(yv[k], ties[comparator][j], w)
+            for m in diff:
+                diff[m] += (_weighted_auroc(yv[k], ties[m][j], w) - base) / len(judged)
+        for m, v in diff.items():
+            draws[m].append(v)
+    models = []
+    for m, p in pv.items():
+        oe = [float(yv[k].mean() / p[k].mean()) for k in judged]
+        row: dict[str, Any] = {"model": m, "mean_auroc": round(float(auc[m].mean()), 4), "worst_auroc": round(float(auc[m].min()), 4),
+                               "auroc_range": [round(float(auc[m].min()), 4), round(float(auc[m].max()), 4)],
+                               "oe_range": [round(min(oe), 3), round(max(oe), 3)], "sites_judged": f"{len(judged)} of {len(masks)}"}
+        if m != comparator:
+            d = auc[m] - auc[comparator]
+            row.update({"delta": round(float(d.mean()), 4), "sites_better": int((d > 0).sum())})
+            if n_boot:
+                lo, hi = np.nanpercentile(draws[m], [2.5, 97.5])
+                row.update({"delta_lo": round(float(lo), 4), "delta_hi": round(float(hi), 4)})
+        models.append(row)
+    return {"comparator": comparator, "min_events": min_events, "n_boot": n_boot, "models": models}
 
 
 def inner_cutoff(df: pd.DataFrame, cutoff: str, *, val_share: float = 0.15, date_col: str = "admit_date") -> tuple[np.ndarray, str]:
