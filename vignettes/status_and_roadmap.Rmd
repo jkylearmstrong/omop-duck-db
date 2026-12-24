@@ -38,18 +38,18 @@ What is in the package and what has been run:
 - **Defaults can drift the manuscript.** The 0.18 options (`tie_break`, `table5`, `sdi_missing_term`, `attrition_mode`) change
   the published numbers. Done: the named presets in *Decisions that move the numbers*. Done: a golden-workbook test (synthetic, committed) and `scripts/check_golden.py` for the real delivered workbook.
 - **R**: `derive_geography_features(tie_break=, undated=)` and `extract_benchmark_features(address_tie_break=, address_undated=)` take the same options as Python (tested in `tests/testthat/test-geography.R`). Not yet checked: that R and Python give identical ZIPs on the real sites under `arbitrary` (engine order is not guaranteed to agree).
-- **Deep models and the DGX Spark**: see `vignette("deep_learning_and_benchmarks")`. The CPU path is tested in CI. The GPU path passed its
+- **Deep models and the DGX Spark**: the track is frozen since 2026-12-24 (`NEWS.md`, 0.53.0): the code stays experimental, no deep model is promoted, and none is in the manuscript. See `vignette("deep_learning_and_benchmarks")`. The CPU path is tested in CI. The GPU path passed its
   checks on synthetic data on one DGX Spark (`testing/tested-environments.md`). Real-cohort training is experimental; its results are
   reported by the maintainer and not reviewed (`validation/results/POST_C510_DEEP_MODEL_FINDINGS.md`). The existing SARD and DeepPLP trainers (`pipeline/dgx_spark_sard_trainer.py`,
   `ederri_sard_deep_model.py`, `train_clinical_deep_dgx.py`, `train_residual_deep_dgx.py`) still need `fit_predict` wrappers
-  before `deep_study_tables` can use them. The deep-model report builder exists since 0.50.0 (`scripts/render_deep_report.py`, spec in `testing/deep-model-report-spec.md`); its first real-data render is run C501.
+  before `deep_study_tables` can use them. The deep-model report builder exists since 0.50.0 (`scripts/render_deep_report.py`, spec in `testing/deep-model-report-spec.md`); its first real-data render is run C501. The missing wrappers are not planned while the track is frozen.
 - **Data quality**: run DataQualityDashboard and Achilles on each site database and record the vocabulary version in the manifest.
 - **Oracle**: `to_sql`, `verify_transfer` and `from_sql` were verified on live Oracle 19c; `tests/test_live_databases.py` against
   Oracle has not been run.
 
 Order of work: (1) agree the similarity thresholds and run once with pinned stays (and the new Table 5 default) to separate
 sampling from definition changes; (2) the manuscript profile and the run manifest; (3) an integration status row for every tool
-named above; (4) the Spark GPU run and the SARD / DeepPLP wrappers.
+named above. The Spark GPU run and the SARD / DeepPLP wrappers wait while the deep-model track is frozen.
 
 ## Verification status
 
@@ -83,7 +83,7 @@ Working notes on where the package came from, the decisions behind it, packaging
 - **1.0.0 API surface:** Core ETL, schema, vocabulary, cohort, comorbidity, DQD, and clinical scoring functions (R `NAMESPACE` exports and top-level `omop_etl` imports) are the stable public API. Deep models, the champion-challenger track and the study pipeline are experimental and may change in any release: the names in `tests/api/experimental.txt` (from `deep_dataset`, `deep_models`, `study_run`, `study_report`, `study_relabel` and the `manuscript` modules, and their R versions), the modules `omop_etl.blend_bundle`, `omop_etl.champion`, `omop_etl.challenger`, `omop_etl.registry`, `omop_etl.encounter_fields` and `omop_etl.omcp_server` (the OMCP query server, `serve_omcp()`), and `scripts/*`. The API snapshots list them too, so a removed name is still noticed.
 - **Consortium Zero-Copy Federation:** Base table views (`CREATE OR REPLACE VIEW {tbl} AS SELECT * FROM v_{tbl}`) alongside prefixed `v_{tbl}` views allow standard ETL routines, scoring calculators, and measurement extractors to run transparently against attached multi-site consortia without bespoke SQL rewriting.
 
-### Capability list (written at v0.6.1, updated through v0.52.0)
+### Capability list (written at v0.6.1, updated through v0.53.0)
 
 Verified directly against source and comprehensive test suites:
 

@@ -65,7 +65,7 @@ Python 3.13.17, R 4.6.1, DuckDB 2.0.1, Quarto, and CPU PyTorch with both
 test suites passing:
 
 ``` bash
-docker pull ghcr.io/jkylearmstrong/omop-duck-db:0.52.0
+docker pull ghcr.io/jkylearmstrong/omop-duck-db:0.53.0
 ```
 
 **R binary or source install:** base `omopduckdb` requires **R \>= 4.1**
@@ -101,7 +101,7 @@ Working inside this repository with R? `.Rprofile` activates `renv`; run
 data, after the first image download):**
 
 ``` bash
-docker run --rm --network none ghcr.io/jkylearmstrong/omop-duck-db:0.52.0 python -c "
+docker run --rm --network none ghcr.io/jkylearmstrong/omop-duck-db:0.53.0 python -c "
 import duckdb
 from omop_etl import etl_pcornet, run_dqd
 etl_pcornet('tests/fixtures/pcornet_sample', '/tmp/demo.duckdb', build_schema_flag=True, key_check='ignore')
