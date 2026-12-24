@@ -1,5 +1,13 @@
 # omopduckdb (development version)
 
+- **`scripts/run_challenger.py`: leave-one-site-out on the same held-out stays, and a comparator that is checked (experimental, opt-in).**
+  `--loso` scores each site's held-out stays with models fitted on the other sites' pre-cutoff stays and compares them with the champion's
+  configuration refitted the same way (`loso.json`: means, ranges and paired intervals, no site labels). The champion itself saw every site, so
+  comparing a left-out model with it would be unfair. `--mean-of` judges the equal mean of some of the fitted models, `--exclude-features` drops extra
+  columns by name (DRG and MDC are assigned at billing, so a model for use at discharge cannot have them), and ChronoSite-Net runs here as
+  `chronosite` and `chronosite_tokens`. `--expect-champion-auroc` stops the run before any fit when the comparator does not score what it should: one
+  set of ChronoSite-Net results had been judged against a comparator about 0.03 AUROC too weak. New helpers: `omop_etl.challenger.fit_site_left_out()` and
+  `site_left_out_report()`. No manuscript result changes.
 - **Run preflight: one gate before a study run (R and Python; experimental).** `run_preflight()` checks every site database, read-only, against a
   terms file: package and vocabulary versions, required tables, study window, unmapped rows per domain, discharge status, HbA1c units, that each
   criterion of the diabetes rule finds someone at every site, and any change in how many people meet it. The terms file states the observation period cap
