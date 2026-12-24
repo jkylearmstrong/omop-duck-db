@@ -155,3 +155,15 @@ def test_runner_stops_on_a_wrong_comparator_and_bad_options(run_dir, tmp_path):
                 ["--archs", "chronosite_tokens"], ["--archs", "xgboost", "--extra-features", str(run_dir / "enc"), "--exclude-features", "^age$"]):
         with pytest.raises(SystemExit):
             run_challenger.main(_args(run_dir, tmp_path / "c", *bad))
+
+
+def test_a_bundle_refuses_unfilled_missing_values(run_dir):
+    from omop_etl.model_bundle import load_model_bundle
+
+    bundle = load_model_bundle(run_dir / "bundle")
+    X, _ = sr.prepare_model_matrix(ch.load_study_frame(run_dir, run_dir / "Study_run.json"))
+    assert X["lab_x"].isna().any()
+    with pytest.raises(ValueError, match="lab_x.*score_cohort"):
+        bundle.predict_proba(X[bundle.feature_names].to_numpy("float64"))
+    filled = X.fillna({f["name"]: f["impute"] for f in bundle.feature_spec["features"]})
+    assert np.isfinite(bundle.predict_proba(filled[bundle.feature_names].to_numpy("float64"))).all()
