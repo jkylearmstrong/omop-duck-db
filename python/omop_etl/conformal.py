@@ -9,6 +9,10 @@ threshold per site *and* outcome, so coverage holds among readmitted stays as we
 as among the rest. With one pooled threshold and a ~10% event rate, ``1 - alpha``
 coverage can be met by predicting ``{0}`` for almost everyone: on the real
 hold-out (E29) that covered 0.037 of readmitted stays.
+
+Coverage holds only for stays like the calibration stays. Never calibrate on
+stays the model was fitted on: it separates those better than new ones, so the
+sets come out too narrow. :mod:`omop_etl.conformal_coverage` measures this.
 """
 
 from __future__ import annotations

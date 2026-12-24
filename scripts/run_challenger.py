@@ -25,7 +25,8 @@ Next release: ``--loso`` repeats every arch leave-one-site-out on the same held-
 sites' pre-cutoff stays) against the champion's configuration refitted the same way, and writes ``loso.json``; ``--mean-of`` judges the equal
 mean of some of the fitted archs; ``--exclude-features`` drops extra columns by name (billing-time DRG/MDC); ``--archs chronosite
 chronosite_tokens`` run ChronoSite-Net here, against the same comparator as everything else; ``--expect-champion-auroc`` stops the run when
-the comparator does not score what it should.
+the comparator does not score what it should. ``--expect-champion`` stops it when ``--champion-bundle`` is not the one named: fit the champion
+once and copy the bundle between machines, because a second fit is another model. Every report records the bundle under ``champion_bundle``.
 """
 import argparse
 import json
@@ -105,6 +106,8 @@ def main(argv=None) -> int:
     p.add_argument("--private-dir", required=True, help="the run's private folder (features_<site>.parquet)")
     p.add_argument("--run-json", required=True, help="the run's Study_run.json (its decisions are applied to the frame)")
     p.add_argument("--champion-bundle", required=True, help="the pre-cutoff champion bundle (comparator)")
+    p.add_argument("--expect-champion", metavar="FILE|SHA256", help="the champion's fingerprint (omop-duckdb registry fingerprint, written where it "
+                   "was fitted) or its manifest SHA-256: stop before any fit when --champion-bundle is another bundle or scores differently here")
     p.add_argument("--benchmark", help="Study_benchmark_manifest.json: refuse a frame whose feature hash or size differs")
     p.add_argument("--cutoff", default="2021-08-01", help="stays admitted on or after this date are held out")
     p.add_argument("--archs", nargs="*", default=["mlp", "resnet"],
@@ -182,6 +185,7 @@ def main(argv=None) -> int:
     out = Path(a.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
+    champ_id = R.champion_identity(a.champion_bundle, a.expect_champion)
     df = load_study_frame(a.private_dir, a.run_json, extra_features=a.extra_features)
     extra_cols = list(df.attrs.get("extra_columns", []))
     if extra_cols:
@@ -247,7 +251,7 @@ def main(argv=None) -> int:
         checks = gate["checks"]
         y_, pc_ = sc["y"].to_numpy(), sc["p_champion"].to_numpy()
         report = {"package_version": __version__, "arch": name, "seeds": a.seeds, "epochs": a.epochs, "provenance": prov, "heldout": rep,
-                  "gate_passed": gate["passed"], "gate": checks.to_dict(orient="records"), "criteria": gate["criteria"],
+                  "champion_bundle": champ_id, "gate_passed": gate["passed"], "gate": checks.to_dict(orient="records"), "criteria": gate["criteria"],
                   "subgroup_columns": sorted(sub), "seconds": round(seconds, 1),
                   # 0.50.0 run record (schema 2, spec testing/deep-model-report-spec.md section 3): aggregate only
                   **RR.record_fields(y_, p_new, pc_, gate, inputs=inputs, family=family, cutoff=a.cutoff, n_train=int(len(tr)), fit_seconds=seconds,
