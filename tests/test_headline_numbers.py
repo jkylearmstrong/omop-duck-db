@@ -49,13 +49,18 @@ def _expected(path: Path) -> dict:
 
 
 def test_synthetic_study_keeps_its_headline_numbers(built):
-    got = read_headline(study.run(built) / "Study_Manuscript_Tables.xlsx")
+    out = study.run(built)
+    got = read_headline(out / "Study_Manuscript_Tables.xlsx")
     if os.environ.get("OMOP_HEADLINE_UPDATE") == "1":
         new = {"label": "Synthetic study", "_about": "Made-up data from tests/_headline_study.py; regenerate with OMOP_HEADLINE_UPDATE=1.", **got,
                "odds_ratios": {t: got["odds_ratios"][t] for t in TERMS}, "tolerances": TOLERANCES}
         assert "XGBoost" in got["auroc"], "install xgboost before regenerating"
         text = re.sub(r"\[\s+([\d.]+),\s+([\d.]+),\s+([\d.]+)\s+\]", r"[\1, \2, \3]", json.dumps(new, indent=1, ensure_ascii=False))
         GOLDEN.write_text(text + "\n", encoding="utf-8")
+    from omop_etl.manuscript_rules import methods_rules
+
+    record = json.loads((out / "Study_run.json").read_text(encoding="utf-8"))
+    assert record["methods_rules"] == json.loads(json.dumps(methods_rules()))        # what the Methods text is filled from
     moved = [r for r in compare_headline(got, _expected(GOLDEN)) if not r["ok"]]
     assert not moved, "headline numbers moved; if this is meant, explain it in NEWS.md and regenerate the file:\n" + "\n".join(map(str, moved))
 
