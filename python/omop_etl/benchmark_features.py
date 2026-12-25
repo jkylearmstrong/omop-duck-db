@@ -15,6 +15,7 @@ Leakage policy (all windows are fixed by the code, not by the caller):
 
 from __future__ import annotations
 
+import inspect
 import os
 import re
 import warnings
@@ -963,6 +964,10 @@ def extract_benchmark_features(
     out.attrs["address_table"] = address_used
     out.attrs["geography"] = geography
     return out
+
+
+#: What each argument of :func:`extract_benchmark_features` is when a run leaves it out (read by ``omop_etl.manuscript_rules``).
+_FEATURE_DEFAULTS = {n: p.default for n, p in inspect.signature(extract_benchmark_features).parameters.items()}
 
 
 #: PCORnet VITAL.SMOKING as loaded by the converter: observation 43054909 (LOINC 72166-2) with the LOINC answer concept, and the

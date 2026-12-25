@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime
+import inspect
 import numbers
 import os
 import re
@@ -2199,6 +2200,9 @@ def define_study_cohort(
         readmission_estimand=readmission_estimand)
     return df
 
+
+#: What each argument of :func:`define_study_cohort` is when a run leaves it out (``omop_etl.manuscript_rules`` describes a run from it).
+_STUDY_COHORT_DEFAULTS = {n: p.default for n, p in inspect.signature(define_study_cohort).parameters.items()}
 
 _STUDY_EPISODES_VIEW = "_study_episodes"
 

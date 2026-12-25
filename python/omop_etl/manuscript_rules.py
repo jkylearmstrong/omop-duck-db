@@ -12,7 +12,6 @@ fails when ``define_study_cohort`` gains an argument that is neither described n
 """
 from __future__ import annotations
 
-import inspect
 import os
 import re
 from typing import Any, Mapping, Sequence
@@ -35,11 +34,6 @@ NOT_DESCRIBED = frozenset({
 
 _VISIT_NAMES = {9201: "inpatient", 262: "emergency-to-inpatient", 9203: "emergency-department", 9202: "outpatient", 581385: "observation"}
 _LAB_NAMES = {"bun": "BUN"}
-
-
-def _defaults(fn: Any, names: Sequence[str]) -> dict[str, Any]:
-    prm = inspect.signature(fn).parameters
-    return {n: prm[n].default for n in names}
 
 
 def _visits(value: Any, name: str) -> list[dict[str, Any]]:
@@ -93,13 +87,13 @@ def _evidence(p: Mapping[str, Any]) -> list[str]:
 def methods_rules(cohort_params: Mapping[str, Any] | None = None, *, transfer_source_values: Sequence[str] = ("IP",),
                   feature_kwargs: Mapping[str, Any] | None = None, min_cell: int | None = 11) -> dict[str, Any]:
     """The rules of a run with these settings (``run_study``'s arguments; default: the study protocol), ready for JSON."""
-    from omop_etl.benchmark_features import DEFAULT_UNIT_CONVERSIONS, EDERRI_MEDICATION_SPECS, extract_benchmark_features
-    from omop_etl.cohort import _resolve_metformin_pcos, define_study_cohort
+    from omop_etl.benchmark_features import _FEATURE_DEFAULTS, DEFAULT_UNIT_CONVERSIONS, EDERRI_MEDICATION_SPECS
+    from omop_etl.cohort import _STUDY_COHORT_DEFAULTS, _resolve_metformin_pcos
     from omop_etl.study_run import FEATURE_RULES_VERSION, PROTOCOL_COHORT_PARAMS
 
-    p = _defaults(define_study_cohort, sorted(DESCRIBED))
+    p = {n: _STUDY_COHORT_DEFAULTS[n] for n in sorted(DESCRIBED)}
     p.update({k: v for k, v in dict(PROTOCOL_COHORT_PARAMS if cohort_params is None else cohort_params).items() if k in DESCRIBED})
-    f = _defaults(extract_benchmark_features, ("lookback_days", "bmi_lookback_days"))
+    f = {n: _FEATURE_DEFAULTS[n] for n in ("lookback_days", "bmi_lookback_days")}
     f.update({k: v for k, v in dict(feature_kwargs or {}).items() if k in f})
     transfer = p["transfer_discharge_concept_ids"]
     metformin = _resolve_metformin_pcos(p["exclude_metformin_only_prediabetes_pcos"])
