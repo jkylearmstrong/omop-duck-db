@@ -804,7 +804,7 @@ get_cohort_summary <- function(con, cohort_id = NULL) {
 
 # Pregnancy, birth and the weeks after, as ICD-10-CM (O, Z33, Z34, Z36, Z37, Z39, Z3A) and ICD-9-CM (630-679, V22-V24, V27) source codes.
 .PREGNANCY_SOURCE_RE <- "^(O[0-9]|Z3[34679]|Z3A|6[3-7][0-9]([.]?[0-9]{1,2})?$|V2[234]([.]?[0-9]{1,2})?$|V27([.]?[0-9])?$)"
-.PREGNANCY_DAYS <- 280L
+.GESTATION_DAYS <- 280L
 
 # The medication criterion. until: the last day a pregnancy code may carry, so that a stay is not judged by later records.
 .diabetes_drug_sql <- function(rule, ancestors, concept_ancestor, records, a = "de", conditions = "condition_occurrence", until = NULL) {
@@ -821,7 +821,7 @@ get_cohort_summary <- function(con, cohort_id = NULL) {
   if (identical(records, "prescribed")) return(sql)
   day <- paste0(a, ".drug_exposure_start_date")
   paste0(sql, " AND NOT EXISTS (SELECT 1 FROM ", conditions, " pc WHERE pc.person_id = ", a, ".person_id AND pc.condition_start_date BETWEEN ",
-         day, " - ", .PREGNANCY_DAYS, " AND ", day, " + ", .PREGNANCY_DAYS, if (!is.null(until)) paste0(" AND pc.condition_start_date <= ", until),
+         day, " - ", .GESTATION_DAYS, " AND ", day, " + ", .GESTATION_DAYS, if (!is.null(until)) paste0(" AND pc.condition_start_date <= ", until),
          " AND regexp_matches(upper(trim(COALESCE(pc.condition_source_value, ''))), '", .PREGNANCY_SOURCE_RE, "'))")
 }
 

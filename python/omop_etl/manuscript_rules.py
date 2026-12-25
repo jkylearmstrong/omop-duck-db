@@ -66,7 +66,7 @@ def _diabetes(p: Mapping[str, Any]) -> dict[str, Any] | None:
         # the number of codes only: a file name could say where the run was made
         "n_drug_codes": None if codes is None or isinstance(codes, (str, os.PathLike)) else len(set(map(str, codes))),
         "drug_records": p["diabetes_drug_records"],
-        "pregnancy_days": c._PREGNANCY_DAYS,
+        "pregnancy_days": c._GESTATION_DAYS,
         "hba1c_percent": c._HBA1C_DIABETES_PERCENT,
         "hba1c_units": True,
         "hba1c_unitless_max": c._HBA1C_UNITLESS_MAX_PERCENT,

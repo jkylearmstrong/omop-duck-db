@@ -968,7 +968,7 @@ _HBA1C_DIABETES_PERCENT: float = 6.5
 _DIABETES_DRUG_NAMES_RE = "(insulin|metformin|glipizide|glyburide|glimepiride|sitagliptin|empagliflozin|dapagliflozin|liraglutide|semaglutide)"
 #: Pregnancy, birth and the weeks after, as ICD-10-CM (O, Z33, Z34, Z36, Z37, Z39, Z3A) and ICD-9-CM (630-679, V22-V24, V27) source codes.
 _PREGNANCY_SOURCE_RE = r"^(O[0-9]|Z3[34679]|Z3A|6[3-7][0-9]([.]?[0-9]{1,2})?$|V2[234]([.]?[0-9]{1,2})?$|V27([.]?[0-9])?$)"
-_PREGNANCY_DAYS = 280
+_GESTATION_DAYS = 280
 #: The nine HbA1c concepts, from the bundled concept set (``cohorts/hba1c_diabetes_phenotype.concept_set.json``).
 _HBA1C_CONCEPT_IDS = tuple(concept_set_ids(_hba1c_phenotype_set()["expression"]))
 _HBA1C_SOURCE_RE = "(4548-4|41995-2|55454-3|71875-9|4549-2|17856-6|59261-8|62388-4|17855-8|A1C|HBA1C|HbA1c)"
@@ -998,7 +998,7 @@ def _diabetes_drug_sql(rule: str, ancestors: Sequence[int], concept_ancestor: st
         return sql
     day, bound = f"{alias}.drug_exposure_start_date", "" if until is None else f" AND pc.condition_start_date <= {until}"
     return (f"{sql} AND NOT EXISTS (SELECT 1 FROM {conditions} pc WHERE pc.person_id = {alias}.person_id "
-            f"AND pc.condition_start_date BETWEEN {day} - {_PREGNANCY_DAYS} AND {day} + {_PREGNANCY_DAYS}{bound} "
+            f"AND pc.condition_start_date BETWEEN {day} - {_GESTATION_DAYS} AND {day} + {_GESTATION_DAYS}{bound} "
             f"AND regexp_matches(upper(trim(COALESCE(pc.condition_source_value, ''))), '{_PREGNANCY_SOURCE_RE}'))")
 
 
