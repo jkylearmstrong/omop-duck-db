@@ -908,11 +908,37 @@ def _criteria_table(recs: Mapping[str, Mapping[str, Any]]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+_RACE_CONCEPT_LABELS: dict[str, str] = {
+    "0": "Unknown / No matching concept",
+    "8515": "Asian",
+    "8516": "Black or African American",
+    "8527": "White",
+    "8557": "Native Hawaiian or Other Pacific Islander",
+    "8657": "American Indian or Alaska Native",
+    "38003563": "Hispanic or Latino",
+}
+
+
+def _format_subgroup_group(subgroup: str, group: Any) -> str:
+    txt = str(group)
+    if subgroup == "race_concept_id" and txt in _RACE_CONCEPT_LABELS:
+        return _RACE_CONCEPT_LABELS[txt]
+    return txt
+
+
+def _format_gate_check(check: str) -> str:
+    txt = scrub_site_labels(check)
+    if "race_concept_id" in txt:
+        for cid, label in _RACE_CONCEPT_LABELS.items():
+            txt = re.sub(rf"\(({cid})(?=[;)])", f"({label}", txt)
+    return txt
+
+
 def _gate_detail(led: pd.DataFrame, recs: Mapping[str, Mapping[str, Any]], show: Sequence[str], name_map: Mapping[str, str]) -> pd.DataFrame:
     rows = []
     for mid in show:
         for g in (recs.get(mid) or {}).get("gate", []):
-            rows.append({"Model": name_map.get(mid, mid), "Check": scrub_site_labels(g["check"]), "Value": _f(g.get("value"), 4), "Threshold": g.get("threshold"),
+            rows.append({"Model": name_map.get(mid, mid), "Check": _format_gate_check(g["check"]), "Value": _f(g.get("value"), 4), "Threshold": g.get("threshold"),
                          "Pass": {True: "yes", False: "no"}.get(g.get("passed"), "not judged"), "Blocking": "yes" if g.get("blocking", True) else "no"})
     return pd.DataFrame(rows, columns=["Model", "Check", "Value", "Threshold", "Pass", "Blocking"])
 
@@ -950,11 +976,12 @@ def _subgroup_table(recs: Mapping[str, Mapping[str, Any]], show: Sequence[str], 
         sg = ((recs.get(mid) or {}).get("curves") or {}).get("subgroups") or {}
         for name, block in sg.items():
             for g in block.get("groups", []):
-                if (name, g["group"]) not in champ_done and g.get("auroc_champion") is not None:
-                    rows.append({"Model": comp_label, "Subgroup": name, "Group": g["group"], "AUROC": _f(g.get("auroc_champion")),
+                grp_label = _format_subgroup_group(name, g["group"])
+                if (name, grp_label) not in champ_done and g.get("auroc_champion") is not None:
+                    rows.append({"Model": comp_label, "Subgroup": name, "Group": grp_label, "AUROC": _f(g.get("auroc_champion")),
                                  "O/E": _f(g.get("oe_champion"), 2)})
-                    champ_done.add((name, g["group"]))
-                rows.append({"Model": m_disp, "Subgroup": name, "Group": g["group"], "AUROC": _f(g.get("auroc")), "O/E": _f(g.get("oe"), 2)})
+                    champ_done.add((name, grp_label))
+                rows.append({"Model": m_disp, "Subgroup": name, "Group": grp_label, "AUROC": _f(g.get("auroc")), "O/E": _f(g.get("oe"), 2)})
             if block.get("hidden"):
                 rows.append({"Model": m_disp, "Subgroup": name, "Group": f"{block['hidden']} group(s) hidden (too few events)", "AUROC": "", "O/E": ""})
     t = pd.DataFrame(rows, columns=["Model", "Subgroup", "Group", "AUROC", "O/E"])
@@ -1180,6 +1207,11 @@ def _figures(led: pd.DataFrame, recs: Mapping[str, Mapping[str, Any]], focus: Se
 
     # F1 forest plot
     f1 = led_o[led_o["auroc_delta"].notna()]
+    f1_filtered = False
+    if len(f1) > 40:
+        f1_sub = f1[f1["model_id"].isin(set(focus))]
+        f1 = f1_sub if len(f1_sub) >= 2 else f1.head(40)
+        f1_filtered = True
     if len(f1):
         fig = _fig(7.4, 0.32 * len(f1) + 1.2)
         ax = fig.add_subplot(111)
@@ -1197,7 +1229,10 @@ def _figures(led: pd.DataFrame, recs: Mapping[str, Mapping[str, Any]], focus: Se
         ax.axvline(0, color=_INK2, linewidth=1)
         ax.set_yticks(ys)
         ax.set_yticklabels([name_map.get(m, m) for m in f1["model_id"]], fontsize=7, color=_INK)
-        ax.set_xlabel("AUROC gain vs comparator (95% CI); filled = gate passed", fontsize=8, color=_INK2)
+        xlabel = "AUROC gain vs comparator (95% CI); filled = gate passed"
+        if f1_filtered:
+            xlabel += " (selected models; full ledger in D1a)"
+        ax.set_xlabel(xlabel, fontsize=8, color=_INK2)
         _style(ax)
         ax.legend(fontsize=7, frameon=False, loc="lower right")
         out.append(("F1. AUROC gain over the comparator, by family", _save_fig(fig, fig_dir / f"F1_forest{sfx}.png")))
@@ -1632,7 +1667,10 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
         status += next_steps
 
         guide_keys = ("A0a_feature_guide", "A0b_model_guide")
-        main_table_keys = [k for k in clean if k not in guide_keys and not (k == "A2_operational_notes" and len(clean[k]) == 0)]
+        main_table_keys = [
+            k for k in clean
+            if k not in guide_keys and not (k in ("A2_operational_notes", "D4_architecture_vs_inputs") and len(clean[k]) == 0)
+        ]
         unknown_leads = sorted(set(sec_leads) - set(main_table_keys))
         if unknown_leads:
             warnings.warn(
