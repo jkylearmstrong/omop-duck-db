@@ -4,6 +4,7 @@ Synthetic data only: random scores, made-up model names and the fake site names 
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -277,9 +278,12 @@ def test_synthetic_ledger_renders_every_table_and_figure(records, registry_dir, 
     # Single subtle scope note at top (no duplicate bottom banner, no loud red #ec4647 banner box)
     assert md.count(M.BANNER) == 1 and html_.count(M.BANNER) == 1
     assert "scope-note" in html_ and "#ec4647" not in html_ and "data:image/png;base64," in html_
-    assert "## Executive Narrative" in md and "<h2>Executive Narrative</h2>" in html_
-    assert "## Model & Feature Guide (A0)" in md and "Model &amp; Feature Guide (A0)" in html_
-    assert "Site " not in md and "Site " not in html_
+    app_md, app_html = out["appendix_md"].read_text(), out["appendix_html"].read_text()
+    # the report holds the questions; guides and reference tables are in the appendix only
+    assert "## Do the new models tell patients apart better than champion v1?" in md and "## Are the predicted risks right?" in md
+    assert "## D1." not in md and "## D8." not in md and "Run ID" not in md
+    assert "## D1." in app_md and "## D8." in app_md and "## Model & Feature Guide (A0)" in app_md and "Model &amp; Feature Guide (A0)" in app_html
+    assert all("Site " not in t for t in (md, html_, app_md, app_html))
     for k in ("primary_comparisons", "generated", "package_version", "cutoff", "n_train", "n_heldout", "heldout_event_rate", "champion_id",
               "champion_auroc", "n_models", "n_passed", "best_passing", "best_alone_by_family", "progression", "display_names",
               "registered", "ceiling_range"):
@@ -541,15 +545,16 @@ def test_narrative_banner_recommendation_formalizations_and_leads(records, tmp_p
         out = M.render_model_comparison_report(led, tmp_path / "rep", config=cfg, figures=False, label="HOOKS")
     md = out["md"].read_text(encoding="utf-8")
     html = out["html"].read_text(encoding="utf-8")
+    app_md, app_html = out["appendix_md"].read_text(encoding="utf-8"), out["appendix_html"].read_text(encoding="utf-8")
     # BANNER always printed and custom banner appended (not replacing it)
     assert M.BANNER in md and extra_banner in md
     assert M.BANNER in html and extra_banner in html
-    # Recommendation appears right after Summary and before Executive Narrative
-    assert md.index("## Summary") < md.index("## Recommendation") < md.index("## Executive Narrative")
-    assert html.index("<h2>Summary</h2>") < html.index("<h2>Recommendation</h2>") < html.index("<h2>Executive Narrative</h2>")
-    # Narrative chapter, formalizations, and valid section lead rendered
-    assert "## How we got here" in md and "## Formalizations" in md and "What led the benchmark?" in md
-    assert "<h2>How we got here</h2>" in html and "<h2>Formalizations</h2>" in html
+    # Recommendation appears right after Summary and before the first question
+    assert md.index("## Summary") < md.index("## Recommendation") < md.index("## Do the new models")
+    assert html.index("<h2>Summary</h2>") < html.index("<h2>Recommendation</h2>") < html.index("<h2>Do the new models")
+    # Narrative chapter, formalizations, and valid section lead rendered in the appendix
+    assert "## How we got here" in app_md and "## Formalizations" in app_md and "What led the benchmark?" in app_md
+    assert "<h2>How we got here</h2>" in app_html and "<h2>Formalizations</h2>" in app_html
 
 
 def test_findings_number_check_covers_narrative_leads_and_recommendation(records, tmp_path):
@@ -609,7 +614,7 @@ def test_differing_champion_auroc_appears_in_caveats(records, tmp_path):
         out = M.render_model_comparison_report(led, tmp_path / "cav", figures=False, label="CAV")
     md = out["md"].read_text(encoding="utf-8")
     caveats_block = md.split("## Caveats", 1)[1].split("## Status", 1)[0]
-    assert "different champion_auroc values" in caveats_block and "0.683" in caveats_block and "0.713" in caveats_block
+    assert "did not score the same in every run" in caveats_block and "0.683" in caveats_block and "0.713" in caveats_block
 
 
 def test_different_champion_bundles_appear_in_caveats(records, tmp_path):
@@ -652,10 +657,11 @@ def test_empty_d4_omitted_from_rendered_report_and_race_concepts_labeled(records
                             "threshold": "95% CI overlaps 0.8 to 1.25", "passed": True, "blocking": True})
     out = M.render_model_comparison_report(led, tmp_path / "nopairs", config={}, figures=False, label="NP")
     assert (out["tables"] / "D4_architecture_vs_inputs_NP.csv").exists()
-    md = out["md"].read_text(encoding="utf-8")
-    assert "## D4." not in md
+    md = out["appendix_md"].read_text(encoding="utf-8")
+    assert "## D4." not in md and "nothing for: D4" in md
     assert "White" in md and "Black or African American" in md and "Unknown / No matching concept" in md
-    assert "(Asian;" in md and "Worst race group" in md and "Worst race_concept_id" not in md
+    checks = pd.read_csv(out["tables"] / "D3_gate_detail_NP.csv")["Check"]  # the appendix shows only the checks that were not passed
+    assert checks.str.contains("Worst race group: observed / expected (Asian;", regex=False).any() and not checks.str.contains("race_concept_id").any()
 
 
 def test_f1_forest_filters_to_focus_when_many_models(records, tmp_path, monkeypatch):
@@ -682,3 +688,46 @@ def test_lead_text_of_an_empty_table_is_not_called_an_unknown_key(records, tmp_p
     led = M.collect_results([f"R1={records / 'R1'}"])
     M.render_model_comparison_report(led, tmp_path / "r", figures=False, config={"section_leads": {"D4_architecture_vs_inputs": "Trees or networks?"}})
     assert not [w for w in recwarn if "section_leads" in str(w.message)]
+
+
+def test_inputs_of_old_records_come_from_columns_and_model_name():
+    ms = "manuscript features"
+    assert M._infer_inputs("xgboost", {"extra_features": ["drg_missing", "proc_grp_3"]}) == [ms, "encounter fields", "procedure groups"]
+    assert M._infer_inputs("xgboost", {}) == [ms] and M._infer_inputs("xgboost", {"extra_features": 39}) == [ms, "extra inputs (not recorded)"]
+    assert M._infer_inputs("blend_fused", {}) == [ms, "intra-stay tokens", "prior-visit history"]
+    assert M._infer_inputs("v3_bundle", {}) == [ms, "extra inputs (not recorded)", "intra-stay tokens"]
+
+
+def test_registered_bundle_corrects_inferred_inputs_and_the_study_feature_ceiling(records, registry_dir, tmp_path):
+    root = tmp_path / "registry"
+    shutil.copytree(registry_dir, root)
+    feats = [{"name": "f0"}, {"name": "payer_medicare", "source": "extra"}, {"name": "proc_grp_1", "source": "extra"}]
+    (root / "models" / "blend-v2" / "feature_spec.json").write_text(json.dumps({"features": feats}))
+    reg = M.registry_summary(root)
+    want = "manuscript features; encounter fields; procedure groups; intra-stay tokens"
+    assert reg.set_index("registry_id").loc["blend-v2", "inputs_at_scoring"] == want
+    led = M.collect_results([f"R2={records / 'R2'}"])
+    i = led.index[led["model_id"] == "R2/blend_seq"][0]
+    led.loc[i, ["inputs", "inferred"]] = ["manuscript features", "inputs"]
+    out = M._apply_registry(led, reg, {"R2/blend_seq": "blend-v2"})
+    assert out.loc[i, "inputs"] == want and led.loc[i, "inputs"] == "manuscript features"
+    assert M.comparison_facts(led)["progression"]["base_blend_max_auroc"] is not None  # the mislabelled blend counted as study features only
+    prog = M.comparison_facts(out)["progression"]
+    assert prog["base_blend_max_auroc"] is None and prog["expanded_blend_max_auroc"] is not None
+
+
+def test_curve_figures_draw_at_most_four_models_and_the_comparator(records, tmp_path, monkeypatch):
+    figs = {}
+    save = M._save_fig
+    monkeypatch.setattr(M, "_save_fig", lambda fig, path: figs.setdefault(path.name.split("_")[0], fig) and save(fig, path))
+    led = M.collect_results([f"R1={records / 'R1'}", f"R2={records / 'R2'}"])
+    M.render_model_comparison_report(led, tmp_path / "few", config={"headline_models": list(led["model_id"])})
+    lines = [ln for ln in figs["F2"].axes[0].lines if not ln.get_label().startswith("_")]
+    assert len(lines) == 5 and len({ln.get_color() for ln in lines}) == 5
+    for key in ("F1", "F6"):  # the legend is under the axes, not on the points
+        ax = figs[key].axes[0]
+        assert ax.get_legend() is None or ax.get_legend().get_window_extent().y1 <= ax.get_window_extent().y0, key
+
+
+def test_one_sided_intervals_say_which_bound():
+    assert M._ci(0.012, 0.009, None) == "0.012 (lower bound 0.009)" and M._ci(0.012, 0.009, 0.02) == "0.012 (0.009 to 0.020)" and M._ci(0.012, None, None) == "0.012"
