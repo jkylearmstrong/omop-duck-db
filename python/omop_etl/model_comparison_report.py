@@ -883,7 +883,7 @@ def _leaderboard(
             "AUROC gain vs comparator (95% CI)": _ci(r["auroc_delta"], r["auroc_delta_lo95"], r["auroc_delta_hi95"]),
             **({newest_col: _f(None if newest_auc is None or _num(r["auroc"]) is None else r["auroc"] - newest_auc)} if newest_col else {}),
             "Gate": {True: "pass", False: "fail"}.get(r["gate_passed"], "not judged"),
-            "Failing checks": r["failing_checks"] or "",
+            "Failing checks": _format_gate_check(r["failing_checks"] or ""),
             "Comparison": "primary" if mid in primaries else "exploratory",
         })
         rows.append(row_out)
@@ -896,7 +896,7 @@ def _criteria_table(recs: Mapping[str, Mapping[str, Any]]) -> pd.DataFrame:
         return pd.DataFrame(columns=["Criterion", "Threshold", "Blocking"])
     seen, rows = set(), []
     for g in rec["gate"]:
-        name = scrub_site_labels(_generic_check(g["check"]))
+        name = _format_gate_check(_generic_check(g["check"]))
         if name in seen:
             continue
         seen.add(name)
@@ -908,11 +908,41 @@ def _criteria_table(recs: Mapping[str, Mapping[str, Any]]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+#: OMOP standard race concepts. 0 is "No matching concept": the source value was empty or did not map.
+_RACE_CONCEPT_LABELS: dict[str, str] = {
+    "0": "Unknown / No matching concept",
+    "8515": "Asian",
+    "8516": "Black or African American",
+    "8522": "Other race",
+    "8527": "White",
+    "8552": "Unknown",
+    "8557": "Native Hawaiian or Other Pacific Islander",
+    "8657": "American Indian or Alaska Native",
+}
+_SUBGROUP_LABELS: dict[str, str] = {"race_concept_id": "race", "age_band": "age band"}
+
+
+def _format_subgroup_group(subgroup: str, group: Any) -> str:
+    """A race concept id as its name (also when it was read as a float, ``8527.0``); any other group unchanged."""
+    txt = str(group)
+    return _RACE_CONCEPT_LABELS.get(re.sub(r"\.0$", "", txt), txt) if subgroup == "race_concept_id" else txt
+
+
+def _format_gate_check(check: Any) -> str:
+    """Gate check names, one or several joined by ``;``, without site labels, column names or race concept ids. Only a race check's own
+    brackets are translated: ``Worst sex group: ... (0)`` is not a race."""
+    txt = re.sub(r"(Worst race_concept_id group:[^();]*\()(\d+(?:\.0)?)(?=[;)])",
+                 lambda m: m.group(1) + _format_subgroup_group("race_concept_id", m.group(2)), str(scrub_site_labels(check) or ""))
+    for col, label in _SUBGROUP_LABELS.items():
+        txt = txt.replace(f"Worst {col} group", f"Worst {label} group")
+    return txt
+
+
 def _gate_detail(led: pd.DataFrame, recs: Mapping[str, Mapping[str, Any]], show: Sequence[str], name_map: Mapping[str, str]) -> pd.DataFrame:
     rows = []
     for mid in show:
         for g in (recs.get(mid) or {}).get("gate", []):
-            rows.append({"Model": name_map.get(mid, mid), "Check": scrub_site_labels(g["check"]), "Value": _f(g.get("value"), 4), "Threshold": g.get("threshold"),
+            rows.append({"Model": name_map.get(mid, mid), "Check": _format_gate_check(g["check"]), "Value": _f(g.get("value"), 4), "Threshold": g.get("threshold"),
                          "Pass": {True: "yes", False: "no"}.get(g.get("passed"), "not judged"), "Blocking": "yes" if g.get("blocking", True) else "no"})
     return pd.DataFrame(rows, columns=["Model", "Check", "Value", "Threshold", "Pass", "Blocking"])
 
@@ -950,11 +980,12 @@ def _subgroup_table(recs: Mapping[str, Mapping[str, Any]], show: Sequence[str], 
         sg = ((recs.get(mid) or {}).get("curves") or {}).get("subgroups") or {}
         for name, block in sg.items():
             for g in block.get("groups", []):
-                if (name, g["group"]) not in champ_done and g.get("auroc_champion") is not None:
-                    rows.append({"Model": comp_label, "Subgroup": name, "Group": g["group"], "AUROC": _f(g.get("auroc_champion")),
+                grp_label = _format_subgroup_group(name, g["group"])
+                if (name, grp_label) not in champ_done and g.get("auroc_champion") is not None:
+                    rows.append({"Model": comp_label, "Subgroup": name, "Group": grp_label, "AUROC": _f(g.get("auroc_champion")),
                                  "O/E": _f(g.get("oe_champion"), 2)})
-                    champ_done.add((name, g["group"]))
-                rows.append({"Model": m_disp, "Subgroup": name, "Group": g["group"], "AUROC": _f(g.get("auroc")), "O/E": _f(g.get("oe"), 2)})
+                    champ_done.add((name, grp_label))
+                rows.append({"Model": m_disp, "Subgroup": name, "Group": grp_label, "AUROC": _f(g.get("auroc")), "O/E": _f(g.get("oe"), 2)})
             if block.get("hidden"):
                 rows.append({"Model": m_disp, "Subgroup": name, "Group": f"{block['hidden']} group(s) hidden (too few events)", "AUROC": "", "O/E": ""})
     t = pd.DataFrame(rows, columns=["Model", "Subgroup", "Group", "AUROC", "O/E"])
@@ -1171,7 +1202,8 @@ def _model_colors(models: Sequence[str], name_map: Mapping[str, str]) -> dict[st
 
 
 def _figures(led: pd.DataFrame, recs: Mapping[str, Mapping[str, Any]], focus: Sequence[str], best_pair: str | None,
-             d6: pd.DataFrame, fig_dir: Path, label: str, tiers: Sequence[float], name_map: Mapping[str, str]) -> list[tuple[str, Path]]:
+             d6: pd.DataFrame, fig_dir: Path, label: str, tiers: Sequence[float], name_map: Mapping[str, str], *,
+             forest: Sequence[str]) -> list[tuple[str, Path]]:
     out: list[tuple[str, Path]] = []
     sfx = f"_{label}" if label else ""
     led_o = _family_order(led).reset_index(drop=True)
@@ -1180,6 +1212,10 @@ def _figures(led: pd.DataFrame, recs: Mapping[str, Mapping[str, Any]], focus: Se
 
     # F1 forest plot
     f1 = led_o[led_o["auroc_delta"].notna()]
+    f1_filtered = False
+    if len(f1) > 40:
+        f1 = f1[f1["model_id"].isin(set(forest))]
+        f1_filtered = True
     if len(f1):
         fig = _fig(7.4, 0.32 * len(f1) + 1.2)
         ax = fig.add_subplot(111)
@@ -1197,7 +1233,10 @@ def _figures(led: pd.DataFrame, recs: Mapping[str, Mapping[str, Any]], focus: Se
         ax.axvline(0, color=_INK2, linewidth=1)
         ax.set_yticks(ys)
         ax.set_yticklabels([name_map.get(m, m) for m in f1["model_id"]], fontsize=7, color=_INK)
-        ax.set_xlabel("AUROC gain vs comparator (95% CI); filled = gate passed", fontsize=8, color=_INK2)
+        xlabel = "AUROC gain vs comparator (95% CI); filled = gate passed"
+        if f1_filtered:
+            xlabel += " (selected models; full ledger in D1a)"
+        ax.set_xlabel(xlabel, fontsize=8, color=_INK2)
         _style(ax)
         ax.legend(fontsize=7, frameon=False, loc="lower right")
         out.append(("F1. AUROC gain over the comparator, by family", _save_fig(fig, fig_dir / f"F1_forest{sfx}.png")))
@@ -1588,7 +1627,7 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
             if len(champ_row) and champ_row["risk_tiers"].iloc[0]:
                 tiers = [float(x) for x in re.findall(r">= ([\d.]+)", champ_row["risk_tiers"].iloc[0]) if 0.05 <= float(x) <= 0.35]
         best_pair = (facts["best_passing"] or {}).get("model_id") or (ranked[0] if ranked else None)
-        figs = _figures(led, recs, focus_rec, best_pair if best_pair in recs else None, d6, fdir, label, tiers, name_map) if figures else []
+        figs = _figures(led, recs, focus_rec, best_pair if best_pair in recs else None, d6, fdir, label, tiers, name_map, forest=focus) if figures else []
         if figures:
             figs += _attribution_figures(d12, d13, fdir, label)
         facts["figures"] = [p.name for _, p in figs]
@@ -1632,8 +1671,11 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
         status += next_steps
 
         guide_keys = ("A0a_feature_guide", "A0b_model_guide")
-        main_table_keys = [k for k in clean if k not in guide_keys and not (k == "A2_operational_notes" and len(clean[k]) == 0)]
-        unknown_leads = sorted(set(sec_leads) - set(main_table_keys))
+        main_table_keys = [
+            k for k in clean
+            if k not in guide_keys and not (k in ("A2_operational_notes", "D4_architecture_vs_inputs") and len(clean[k]) == 0)
+        ]
+        unknown_leads = sorted(set(sec_leads) - (set(clean) - set(guide_keys)))  # a lead of an empty table is known, only not printed
         if unknown_leads:
             warnings.warn(
                 f"Unknown section_leads key(s) ignored (only main table keys are rendered): {unknown_leads}",

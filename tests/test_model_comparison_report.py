@@ -635,3 +635,50 @@ def test_legends_of_the_curve_figures_sit_outside_the_axes(records, tmp_path, mo
     for key in ("F2", "F3", "F7"):
         ax = figs[key].axes[0]
         assert ax.get_legend().get_window_extent().x0 >= ax.get_window_extent().x1, key
+
+
+def test_empty_d4_omitted_from_rendered_report_and_race_concepts_labeled(records, tmp_path):
+    led = M.collect_results([f"R1={records / 'R1'}", f"R2={records / 'R2'}"])
+    for rec in led.attrs["records"].values():
+        rec["curves"]["subgroups"]["race_concept_id"] = {
+            "groups": [
+                {"group": "8527", "auroc": 0.72, "oe": 1.01, "auroc_champion": 0.71, "oe_champion": 1.03},
+                {"group": "8516", "auroc": 0.71, "oe": 0.99, "auroc_champion": 0.70, "oe_champion": 1.00},
+                {"group": "0", "auroc": 0.69, "oe": 1.05, "auroc_champion": 0.68, "oe_champion": 1.10},
+            ],
+            "hidden": 0,
+        }
+        rec["gate"].append({"check": "Worst race_concept_id group: observed / expected (8515; 95% CI 0.56-1.05)", "value": 0.77,
+                            "threshold": "95% CI overlaps 0.8 to 1.25", "passed": True, "blocking": True})
+    out = M.render_model_comparison_report(led, tmp_path / "nopairs", config={}, figures=False, label="NP")
+    assert (out["tables"] / "D4_architecture_vs_inputs_NP.csv").exists()
+    md = out["md"].read_text(encoding="utf-8")
+    assert "## D4." not in md
+    assert "White" in md and "Black or African American" in md and "Unknown / No matching concept" in md
+    assert "(Asian;" in md and "Worst race group" in md and "Worst race_concept_id" not in md
+
+
+def test_f1_forest_filters_to_focus_when_many_models(records, tmp_path, monkeypatch):
+    figs = {}
+    save = M._save_fig
+    monkeypatch.setattr(M, "_save_fig", lambda fig, path: figs.setdefault(path.name.split("_")[0], fig) and save(fig, path))
+    led = M.collect_results([f"R1={records / 'R1'}", f"R2={records / 'R2'}"])
+    extra = pd.concat([led] + [led.assign(model_id=led["model_id"] + f"_dup{i}") for i in range(10)], ignore_index=True)
+    extra.attrs.update(led.attrs)
+    M.render_model_comparison_report(extra, tmp_path / "many", config=CONFIG, label="MANY")
+    ax = figs["F1"].axes[0]
+    assert len(ax.get_yticklabels()) <= 40
+    assert "selected models; full ledger in D1a" in ax.get_xlabel()
+
+
+def test_failing_race_checks_are_labelled_and_other_groups_left_alone():
+    both = "Worst race_concept_id group: AUROC drop (0); Worst sex group: AUROC drop (0); Worst race_concept_id group: observed / expected (8527.0; 95% CI 0.7-0.9)"
+    assert M._format_gate_check(both) == ("Worst race group: AUROC drop (Unknown / No matching concept); Worst sex group: AUROC drop (0); "
+                                          "Worst race group: observed / expected (White; 95% CI 0.7-0.9)")
+    assert M._format_gate_check("") == "" and M._format_subgroup_group("sex", "8527") == "8527"
+
+
+def test_lead_text_of_an_empty_table_is_not_called_an_unknown_key(records, tmp_path, recwarn):
+    led = M.collect_results([f"R1={records / 'R1'}"])
+    M.render_model_comparison_report(led, tmp_path / "r", figures=False, config={"section_leads": {"D4_architecture_vs_inputs": "Trees or networks?"}})
+    assert not [w for w in recwarn if "section_leads" in str(w.message)]
