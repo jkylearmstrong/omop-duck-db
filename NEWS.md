@@ -1,3 +1,15 @@
+# omopduckdb (development version)
+
+- **Deep-model report made readable** (`scripts/render_deep_report.py`, Python; not the manuscript).
+  - `DeepReport_<label>` is now a short report: a summary and one small table, then one question per section with a one-sentence answer. The guides, the
+    full tables and the remaining figures moved to `DeepReport_Appendix_<label>`. The CSV files keep every row.
+  - Tables without data are named once in the appendix instead of getting an empty section.
+  - Race concept ids are shown as names in the subgroup table, the gate checks and the failing checks.
+  - The forest plot shows selected models when there are more than 20, and the curve figures at most four models and the comparator. Before, colours repeated.
+  - **Corrected labels.** Input sets of old run records left out networks and extra features, so the v3 blend counted as a model on the study features only, and the text gave too
+    high a best AUROC for those features. The registry table left out encounter fields. No model's own numbers change.
+  - The automatic narrative text is gone, because its fixed sentences did not always fit the numbers. `executive_narrative` in the config is still printed.
+
 # omopduckdb 0.53.0
 
 Collects the changes since 0.52.0. For a new site, the release adds the preflight, a fix without which `run_study()` stopped on databases built
