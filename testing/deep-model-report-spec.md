@@ -132,6 +132,7 @@ Keys at least: `primary_comparisons` (from the report config, C2), `generated`, 
 ```
 <out>/DeepReport.md
 <out>/DeepReport.html          self-contained, figures embedded
+<out>/DeepReport_Appendix.md / .html   guides, full tables, other figures (section 10)
 <out>/deep_report_facts.json
 <out>/tables/D1_leaderboard.csv ...
 <out>/figures/F1_forest.png ...
@@ -246,3 +247,19 @@ study lead asks for a refit.
 - The renderer imports `_md_table`, `_check_aggregate` and `_suppress_small` from `manuscript_report` rather than moving them.
 - Report config (JSON): `champion_id`, `primary_comparisons`, `registry_ids` (ledger model id to registry id), `pairs`, `findings`,
   `known_issues`, `loso`, `next_steps`, `title`, `attribution` (ledger model id to an attribution file).
+
+## 10. Layout for readers (2026-12-26)
+
+Readers found the first version hard to read: every table was in one document, most of it the full ledger. The report is now two documents.
+
+- **`DeepReport_<label>`** (`.md`, `.html`) is the one to send. First page: what was asked, what was found (the models named in advance before the best of
+  all models), what is done now, and one small table. Then one question per section, each with a one-sentence answer from the records and one figure
+  or small table: discrimination, model type against information, calibration, capacity, sites and patient groups, drivers. Then caveats, status, how
+  the models were judged, and the words used. A question that no record can answer is left out.
+- **`DeepReport_Appendix_<label>`** holds the guides A0a and A0b, `narrative_chapter`, `formalizations`, every table D1 to D13, D1a, A1 and A2, and the figures the report does
+  not show. Tables over 40 rows are folded. Tables without data are named once at the end. D3 lists only checks that were not passed. Rows and
+  columns that are left out are still in the CSV files, which did not get smaller.
+- F1 draws the headline models and the best of each family when the ledger has more than 20 models. F2, F3 and F7 draw the comparator and at most four models.
+- The automatic narrative is gone: its sentences were fixed text that did not always fit the numbers. `executive_narrative` in the config is still printed.
+- Input sets of old records are read from their extra column names, the model's name, or the registered bundle's feature spec. Before, the v3 blend counted
+  as a model on the study features only, which raised the best AUROC reported for those features.

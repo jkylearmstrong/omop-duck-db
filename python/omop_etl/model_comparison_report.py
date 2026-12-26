@@ -9,7 +9,8 @@ blends, stronger tree controls, models with extra inputs) on the temporal hold-o
   :func:`load_ledger_csv` loads the hand-built ``heldout_metrics_all.csv`` layout of 2026-12-09 as a ledger.
 * :func:`registry_summary` lists the registered models (status, dates, components, inputs at scoring, bundle size, risk tiers).
 * :func:`comparison_facts` writes the numbers the text quotes (``deep_report_facts.json``).
-* :func:`render_model_comparison_report` writes ``DeepReport_<label>.md`` / ``.html``, ``tables/`` (D1-D13, A1, A2),
+* :func:`render_model_comparison_report` writes ``DeepReport_<label>.md`` / ``.html`` (a short report: summary, then one question per
+  section), ``DeepReport_Appendix_<label>.md`` / ``.html`` (guides, tables, other figures), ``tables/`` (D1-D13, A1, A2),
   ``figures/`` (F1-F9), ``deep_report_facts_<label>.json`` and ``deep_report_manifest_<label>.json``.
 
 Privacy rules the renderer enforces (spec section 2): aggregate values only (a table with an identifier column or too many rows is
@@ -21,10 +22,8 @@ raised and nothing is written.
 """
 from __future__ import annotations
 
-import base64
 import datetime as _dt
 import hashlib
-import html
 import json
 import math
 import re
@@ -37,8 +36,10 @@ from typing import Any, Iterable, Mapping, Sequence
 import numpy as np
 import pandas as pd
 
-from omop_etl.manuscript_report import _check_aggregate, _md_table, _suppress_small
-from omop_etl.run_record import FAMILIES, INPUT_SETS, model_family
+from omop_etl._report_blocks import Block, to_html, to_markdown
+from omop_etl.encounter_fields import CATEGORY_GROUPS
+from omop_etl.manuscript_report import _check_aggregate, _suppress_small
+from omop_etl.run_record import FAMILIES, INPUT_SETS, model_family, model_inputs
 
 __all__ = ["LEDGER_COLUMNS", "BANNER", "DEFAULT_ALLOWED_NUMBERS", "ARCH_DISPLAY_NAMES", "format_model_name", "build_display_names", "collect_results", "load_ledger_csv",
            "merge_ledgers", "registry_summary", "comparison_facts", "check_findings", "scrub_site_labels", "render_model_comparison_report"]
@@ -48,8 +49,8 @@ LEDGER_COLUMNS = ["run", "model_id", "family", "arch", "inputs", "feature_set_ha
                   "ppv_top10", "champion_id", "champion_auroc", "auroc_delta", "auroc_delta_lo95", "auroc_delta_hi95", "gate_passed",
                   "failing_checks", "registry_status", "fit_seconds", "score_seconds", "inferred"]
 
-BANNER = ("Scope note (not part of the shallow-models manuscript): The primary study manuscript reports prespecified shallow models only. "
-          "This companion report summarizes experimental deep, multi-modal, and expanded-feature models on the temporal hold-out from aggregate records.")
+BANNER = ("Technical benchmark report of experimental models, not a manuscript draft and not part of the study manuscript, which reports the "
+          "prespecified shallow models only. Every number is an aggregate over the later stays that no model was fitted on.")
 
 FAMILY_LABELS = {"manuscript": "Manuscript models (refitted pre-cutoff)", "trees": "Gradient-boosted trees (shallow controls)",
                  "trees_extra_inputs": "Trees with extra inputs", "deep_tabular": "Networks, manuscript features",
@@ -390,6 +391,20 @@ def _num(x: Any) -> float | None:
     return v if math.isfinite(v) else None
 
 
+def _infer_inputs(key: str, prov: Mapping[str, Any]) -> list[str]:
+    """The input sets of a record that does not list them (schema 1): from the names of its extra columns when the provenance has them, and
+    from the networks in the model's name (``blend_fused`` reads what ``fused`` reads). The v3 bundle always holds a token network and was
+    fitted with extra-feature tables that its old records do not name."""
+    extra = prov.get("extra_features") or []
+    names = [str(c) for c in extra] if isinstance(extra, (list, tuple)) else []
+    k = str(key).lower()
+    parts = set(k.split("_"))
+    inputs = model_inputs(extra_columns=names, tokens=bool(parts & {"seq", "fused", "tokens"}) or k == "v3_bundle", history=bool(parts & {"sard", "fused"}))
+    if (extra and not names) or (k == "v3_bundle" and not names):
+        inputs.insert(1, "extra inputs (not recorded)")
+    return inputs
+
+
 def _ledger_row(rec: Mapping[str, Any], run: str, *, tuned_hint: bool = False) -> dict[str, Any]:
     key = _arch_key(rec)
     h = rec.get("heldout", {}).get(key, {})
@@ -398,12 +413,7 @@ def _ledger_row(rec: Mapping[str, Any], run: str, *, tuned_hint: bool = False) -
     inferred = []
     inputs = rec.get("inputs")
     if not inputs:
-        extra = prov.get("extra_features") or []
-        inputs = ["manuscript features"] + (["extra inputs (not recorded)"] if extra else [])
-        if str(rec.get("arch", "")).lower() in ("seq", "fused") or "seq" in str(key):
-            inputs.append("intra-stay tokens")
-        if str(rec.get("arch", "")).lower() in ("sard",):
-            inputs.append("prior-visit history")
+        inputs = _infer_inputs(str(key), prov)
         inferred.append("inputs")
     family = rec.get("family")
     if not family:
@@ -526,7 +536,13 @@ def load_ledger_csv(path: str | Path, *, champion_id: str = "champion v1") -> pd
     ledger CSV written by this module. Family and inputs of the hand-built table are inferred and marked so."""
     t = pd.read_csv(path)
     if "model_id" in t.columns:
-        return t.reindex(columns=LEDGER_COLUMNS)
+        t = t.reindex(columns=LEDGER_COLUMNS)
+        # a ledger saved by 0.53.0 or earlier can lack input sets that the model's name implies (blend_fused, v3_bundle)
+        for i in t.index[t["inferred"].fillna("").astype(str).map(lambda v: "inputs" in {c.strip() for c in v.split(",")})]:
+            have = [x.strip() for x in str(t.at[i, "inputs"]).split(";")]
+            named = any(x in have for x in ("encounter fields", "procedure groups"))
+            t.at[i, "inputs"] = "; ".join(have + [x for x in _infer_inputs(str(t.at[i, "arch"]), {}) if x not in have and not (named and x.startswith("extra inputs"))])
+        return t
     rows = []
     for r in t.to_dict(orient="records"):
         arch = re.sub(r"\s*\[.*\]\s*$", "", str(r["model"])).strip()
@@ -573,10 +589,12 @@ def registry_summary(root: str | Path) -> pd.DataFrame:
         blend = json.loads((d / "blend.json").read_text(encoding="utf-8")) if (d / "blend.json").is_file() else {}
         spec = json.loads((d / "feature_spec.json").read_text(encoding="utf-8")) if (d / "feature_spec.json").is_file() else {}
         comps = blend.get("components", [])
-        ins = ["manuscript features"] + (["intra-stay tokens"] if any(c.get("input") == "dense_tokens" for c in comps) else [])
-        names = [f.get("name", "") for f in spec.get("features", [])]
-        if any(str(n).startswith("proc_grp_") for n in names):
-            ins.append("procedure groups")
+        feats = spec.get("features", [])
+        names = [str(f.get("name", "")) for f in feats]
+        # extra columns are flagged in the bundle's feature spec; older specs are recognised by the encoder's own <prefix>_missing columns
+        enc = [f"{prefix}_missing" for prefix in CATEGORY_GROUPS.values()]
+        extra = [n for f, n in zip(feats, names) if f.get("source") == "extra" or n in enc or n.startswith("proc_grp_")]
+        ins = model_inputs(extra_columns=extra, tokens=any(c.get("input") == "dense_tokens" for c in comps))
         size = sum(f.stat().st_size for f in d.rglob("*") if f.is_file()) if d.is_dir() else None
         tiers = blend.get("risk_tiers") or []
         rows.append({"registry_id": mid, "status": m.get("status"), "registered": str(m.get("registered", ""))[:10], "promoted": promoted.get(mid),
@@ -604,6 +622,13 @@ def _apply_registry(ledger: pd.DataFrame, registry: pd.DataFrame | None, ids: Ma
     if registry is not None and len(registry):
         status = dict(zip(registry["registry_id"], registry["status"]))
         led["registry_status"] = led["model_id"].map(lambda m: status.get(ids.get(m)) if ids.get(m) else None)
+        # a registered bundle's own feature spec beats inputs that were only inferred from an old record's name
+        spec_inputs = dict(zip(registry["registry_id"], registry["inputs_at_scoring"])) if "inputs_at_scoring" in registry else {}
+        inferred = led["inferred"].fillna("").astype(str).map(lambda v: "inputs" in {c.strip() for c in v.split(",")})
+        for i in led.index[inferred]:
+            known = spec_inputs.get(ids.get(led.at[i, "model_id"]))
+            if known:
+                led.at[i, "inputs"] = known
     return led
 
 
@@ -636,7 +661,7 @@ def comparison_facts(ledger: pd.DataFrame, *, config: Mapping[str, Any] | None =
                           "gate_passed": None if pd.isna(b["gate_passed"]) else bool(b["gate_passed"])}
     primaries = [m for m in cfg.get("primary_comparisons", []) if m in set(led["model_id"])]
     ins_low = led["inputs"].fillna("").astype(str).str.lower()
-    has_extra_ef = ins_low.str.contains("encounter fields") | ins_low.str.contains("procedure groups")
+    has_extra_ef = ins_low.str.contains("encounter fields|procedure groups|extra inputs", regex=True)
     has_tok_hist = ins_low.str.contains("intra-stay tokens") | ins_low.str.contains("prior-visit history")
     base_only = ~has_extra_ef & ~has_tok_hist
 
@@ -646,11 +671,12 @@ def comparison_facts(ledger: pd.DataFrame, *, config: Mapping[str, Any] | None =
 
     progression = {
         "base_trees_max_auroc": _max_auc(base_only & led["family"].isin(["manuscript", "trees"])),
-        "base_deep_max_auroc": _max_auc(base_only & led["family"].isin(["deep_tabular", "other"])),
-        "base_blend_max_auroc": _max_auc((~has_extra_ef) & led["family"].isin(["blend", "stacker"])),
-        "tokens_or_history_alone_max_auroc": _max_auc((~has_extra_ef) & has_tok_hist & ~led["family"].isin(["blend", "stacker"])),
+        "base_deep_max_auroc": _max_auc(base_only & (led["family"] == "deep_tabular")),
+        "base_blend_max_auroc": _max_auc(base_only & led["family"].isin(["blend", "stacker"])),
+        "tokens_or_history_blend_max_auroc": _max_auc((~has_extra_ef) & has_tok_hist & led["family"].isin(["blend", "stacker"])),
+        "tokens_or_history_alone_max_auroc": _max_auc((~has_extra_ef) & has_tok_hist & (led["family"] == "deep_extra_inputs")),
         "expanded_trees_max_auroc": _max_auc(has_extra_ef & led["family"].isin(["trees_extra_inputs"])),
-        "expanded_deep_max_auroc": _max_auc(has_extra_ef & led["family"].isin(["deep_extra_inputs", "other"])),
+        "expanded_deep_max_auroc": _max_auc(has_extra_ef & (led["family"] == "deep_extra_inputs")),
         "expanded_blend_max_auroc": _max_auc(has_extra_ef & led["family"].isin(["blend", "stacker"])),
     }
     facts = {
@@ -722,82 +748,213 @@ def check_findings(findings: Sequence[str], facts: Mapping[str, Any], *, allowed
     return bad
 
 
-def _summary_sentences(f: Mapping[str, Any], name_map: Mapping[str, str] | None = None) -> list[str]:
-    nm = name_map or {}
-    disp = lambda m: nm.get(str(m), str(m))
-    s = []
+def _short_names(ids: Sequence[str], name_map: Mapping[str, str]) -> dict[str, str]:
+    """Names for running text: the display name without its trailing brackets, as long as that still tells the models apart."""
+    full = {m: name_map.get(str(m), str(m)) for m in ids}
+    short = {m: re.sub(r"\s*[(\[].*$", "", n).strip() or n for m, n in full.items()}
+    return {m: n if list(short.values()).count(n) == 1 else full[m] for m, n in short.items()}
+
+
+def _comparator_groups(led: pd.DataFrame) -> dict[float, list[str]]:
+    """Runs per comparator AUROC (3 decimals), the value most models were judged against first."""
+    t = led.dropna(subset=["champion_auroc"]).assign(_c=lambda d: d["champion_auroc"].astype(float).round(3))
+    return {float(c): sorted(set(t.loc[t["_c"] == c, "run"].astype(str))) for c in t["_c"].value_counts().index}
+
+
+def _outside_index_stay(inputs: Any) -> list[str]:
+    """What keeps a model from being used at discharge under the study's index-stay-only rule, in words."""
+    txt = str(inputs or "")
+    out = []
+    if "prior-visit history" in txt:
+        out.append("reads visits before the admission, which the study's features leave out")
+    if "extra inputs (not recorded)" in txt:
+        out.append("uses extra inputs that its record does not name, so it may include billing codes assigned after discharge")
+    return out
+
+
+def _summary_bullets(f: Mapping[str, Any], led: pd.DataFrame, names: Mapping[str, str]) -> list[str]:
+    """What was asked and what was found, in at most five sentences. The models named in advance come before the best of all models,
+    which was picked after the results were known."""
+    row = {r["model_id"]: r for r in led.to_dict(orient="records")}
+    disp = lambda m: names.get(str(m), str(m))
+    champ, auc = f["champion_id"], f.get("champion_auroc")
+    out = []
     nh = f.get("n_heldout")
+    since = f" (admitted on or after {_cutoff_text(f['cutoff'])})" if f.get("cutoff") else ""
     if isinstance(nh, int):
-        rate = f" and a 30-day readmission rate of {100 * f['heldout_event_rate']:.1f}%" if f.get("heldout_event_rate") is not None else ""
-        s.append(f"The temporal hold-out (stays admitted on or after {_cutoff_text(f.get('cutoff'))}) has {nh:,} stays{rate}.")
+        rate = f", of which {100 * f['heldout_event_rate']:.1f}% were followed by a readmission within 30 days" if f.get("heldout_event_rate") is not None else ""
+        out.append(f"What we asked: does any newer model predict 30-day readmission better than {champ}, judged on {nh:,} later stays{since}{rate}?")
     elif nh:
-        s.append(f"The records do not share one hold-out size ({', '.join(f'{x:,}' for x in nh)}): read the comparisons with care.")
-    if f.get("champion_auroc") is not None:
-        s.append(f"The comparator, {f['champion_id']}, has a held-out AUROC of {f['champion_auroc']:.3f}.")
-    s.append(f"{f['n_models']} models were compared; {f['n_passed']} passed the promotion gate.")
+        out.append(f"What we asked: does any newer model predict 30-day readmission better than {champ}? The records do not share one hold-out size "
+                   f"({', '.join(f'{x:,}' for x in nh)}): read the comparisons with care.")
+
+    def gain(r: Mapping[str, Any]) -> str:
+        if _num(r["auroc_delta"]) is None:
+            return ""
+        ci = f", 95% CI {r['auroc_delta_lo95']:.3f} to {r['auroc_delta_hi95']:.3f}" if _num(r["auroc_delta_lo95"]) is not None and _num(r["auroc_delta_hi95"]) is not None else ""
+        return f" ({r['auroc_delta']:+.3f}{ci})"
+
+    prim = sorted((row[m] for m in f.get("primary_comparisons") or []), key=lambda r: -(_num(r["auroc"]) or 0))
+    if prim and _num(prim[0]["auroc"]) is not None:
+        r = prim[0]
+        against = f" against {auc:.3f} for {champ}" if auc is not None else ""
+        gate = {True: "It passed", False: "It did not pass"}.get(r["gate_passed"], "It was not judged by")
+        out.append(f"What we found: the best model named in advance, {disp(r['model_id'])}, has an AUROC of {r['auroc']:.3f}{against}{gain(r)}. {gate} the promotion gate.")
+    elif auc is not None:
+        out.append(f"What we found: {champ} has an AUROC of {auc:.3f}. No comparison was named in advance, so every result here is exploratory.")
     b = f.get("best_passing")
-    if b:
-        ci = (f" (95% CI {b['auroc_delta_lo95']:.3f} to {b['auroc_delta_hi95']:.3f})" if b.get("auroc_delta_lo95") is not None
-              and b.get("auroc_delta_hi95") is not None else "")
-        s.append(f"The best passing model, {disp(b['model_id'])}, has an AUROC of {b['auroc']:.3f}, a gain of {b['auroc_delta']:.3f}{ci} over the comparator.")
-    if f.get("primary_comparisons"):
-        p_disp = [disp(m) for m in f["primary_comparisons"]]
-        s.append(f"Primary comparisons named in advance: {', '.join(p_disp)}; the other {f['n_exploratory']} are exploratory.")
+    if b and b["model_id"] not in (f.get("primary_comparisons") or []):
+        why = _outside_index_stay(row[b["model_id"]]["inputs"])
+        out.append(f"The highest AUROC among the {f['n_passed']} of {f['n_models']} models that passed the gate is {b['auroc']:.3f}, from {disp(b['model_id'])}. It was picked "
+                   "after the results were known, so expect less on new stays." + (f" It also {', and '.join(why)}." if why else ""))
     else:
-        s.append(f"No primary comparison was named in advance: all {f['n_models']} comparisons are exploratory.")
-    return s
+        out.append(f"{f['n_passed']} of {f['n_models']} models passed the promotion gate.")
+    return out
 
 
-def _executive_narrative(f: Mapping[str, Any], cfg: Mapping[str, Any], name_map: Mapping[str, str]) -> list[str]:
-    """Concise scientific narrative tying the modelling progression together."""
-    custom = cfg.get("executive_narrative")
-    if custom:
-        return [str(custom)] if isinstance(custom, str) else [str(x) for x in custom if str(x).strip()]
-
-    prog = f.get("progression") or {}
-    ch_auc = f.get("champion_auroc")
-    bt = prog.get("base_trees_max_auroc")
-    bd = prog.get("base_deep_max_auroc")
-    bb = prog.get("base_blend_max_auroc")
-    th = prog.get("tokens_or_history_alone_max_auroc")
-    et = prog.get("expanded_trees_max_auroc")
-    ed = prog.get("expanded_deep_max_auroc")
-    eb = prog.get("expanded_blend_max_auroc")
-    best = f.get("best_passing")
+def _question_sections(f: Mapping[str, Any], led: pd.DataFrame, recs: Mapping[str, Mapping[str, Any]], head: Sequence[str], tables: Mapping[str, pd.DataFrame],
+                       figs: Mapping[str, tuple[str, Path]], loso: Any, name_map: Mapping[str, str], names: Mapping[str, str]) -> list[Block]:
+    """The body of the report: one question per section, answered in one sentence from the records, with one figure or small table.
+    A section whose data no record holds is left out."""
+    row = {r["model_id"]: r for r in led.to_dict(orient="records")}
     disp = lambda m: name_map.get(str(m), str(m))
+    say = lambda m: names.get(str(m), disp(m))  # short, for sentences; ``disp`` is the name the tables use
+    champ, champ_auc = f["champion_id"], f.get("champion_auroc")
+    lead = next((m for m in sorted(head, key=lambda m: -(_num(row[m]["auroc"]) or 0)) if m in (f.get("primary_comparisons") or head)), None)
+    curves = lambda m: (recs.get(m) or {}).get("curves") or {}
+    with_curves = next((m for m in [lead, *head] if m and curves(m)), None)
+    out: list[Block] = []
 
-    paras: list[str] = []
-    if bt is not None or bd is not None:
-        t_txt = f" (best tree baseline AUROC {bt:.3f}" + (f" vs comparator {ch_auc:.3f})" if ch_auc is not None else ")") if bt is not None else ""
-        d_txt = f" and standalone deep tabular networks reach AUROC {bd:.3f}" if bd is not None else ""
-        paras.append(
-            f"1. Baseline manuscript features hit an information ceiling across model families: On the prespecified index-stay summary features alone{t_txt}{d_txt}. "
-            "Swapping gradient-boosted trees for deep tabular backbones (TabM, FT-Transformer, ResNet-MLP, MLP, OHDSI DeepPLP) yields virtual parity rather than a step-change gain, showing that flat stay-level summaries constrain discrimination more than model architecture."
-        )
-    if th is not None or bb is not None:
-        seq_txt = f" (standalone sequence/history models reach AUROC {th:.3f}" if th is not None else " ("
-        bl_txt = f", and blending with the tree comparator reaches AUROC {bb:.3f})" if bb is not None else ")"
-        paras.append(
-            f"2. Intra-stay clinical tokens and prior-visit history add orthogonal trajectory signal: Incorporating day-by-day inpatient event tokens (Seq) and longitudinal prior-admission timelines (SARD, Fused) captures acute clinical trajectory dynamics{seq_txt.rstrip('(')}{bl_txt if (th is not None or bb is not None) else ''}. "
-            "Even where standalone sequence networks require regularization against calibration drift, their predictions diversify tree ensembles and improve top-decile sensitivity."
-        )
-    if et is not None or ed is not None:
-        et_s = f"standalone boosted trees to AUROC {et:.3f}" if et is not None else "standalone boosted trees"
-        ed_s = f" and standalone deep tabular networks (TabM) to AUROC {ed:.3f}" if ed is not None else ""
-        paras.append(
-            f"3. Expanded encounter and procedure-group features drive the largest standalone lift: Extending the input representation with structured encounter context and inpatient procedure rollups lifts {et_s}{ed_s}, clearing blocking promotion-gate checks without ensembling."
-        )
-    if best is not None:
-        eb_txt = f"AUROC {best['auroc']:.3f} (+{best['auroc_delta']:.3f} over {f['champion_id']})" if best.get("auroc_delta") is not None else f"AUROC {best['auroc']:.3f}"
-        paras.append(
-            f"4. Multi-family blends and operational deployment caveats: Combining complementary inductive biases—gradient-boosted trees, TabM, and intra-stay token encoders—produces the top gate-passing model ({disp(best['model_id'])}, {eb_txt}{f', expanded blend ceiling {eb:.3f}' if eb is not None and eb != best['auroc'] else ''}). "
-            "For real-time bedside deployment at discharge, models relying on post-discharge billing DRG codes must be separated from discharge-available clinical features, and temporal missingness or subgroup calibration shifts require ongoing post-deployment monitoring."
-        )
-    if not paras:
-        paras.append(
-            "This report tracks the progression from prespecified manuscript baselines on flat stay summaries to intra-stay token encoders, expanded encounter and procedure features, and multi-family ensembles under the frozen temporal promotion gate."
-        )
-    return paras
+    def section(question: str, answer: str | None, *blocks: Block | None) -> None:
+        kept = [b for b in blocks if b is not None]
+        if answer or kept:
+            out.append(("h2", question))
+            if answer:
+                out.append(("answer", answer))
+            out.extend(kept)
+
+    def fig(key: str) -> Block | None:
+        return ("figure", *figs[key]) if key in figs else None
+
+    # 1. discrimination
+    if lead and _num(row[lead]["auroc"]) is not None:
+        r = row[lead]
+        lo, d = _num(r["auroc_delta_lo95"]), _num(r["auroc_delta"])
+        verdict = "Unclear, because no interval was recorded" if lo is None else "Yes" if lo > 0 else "Not shown"
+        pairs = f" In plain terms: given one stay that was followed by a readmission and one that was not, it ranks the first higher {100 * r['auroc']:.1f}% of the time"
+        pairs += f", against {100 * champ_auc:.1f}% for {champ}." if champ_auc is not None else "."
+        section(f"Do the new models tell patients apart better than {champ}?",
+                f"{verdict}: {say(lead)} changes the AUROC by {d:+.3f}." if d is not None else None, ("p", pairs.strip()), fig("F1"))
+    # 2. architecture or inputs
+    prog = f.get("progression") or {}
+    grid = [("Study features only", "base_trees_max_auroc", "base_deep_max_auroc", "base_blend_max_auroc"),
+            ("+ daily events of the stay, or earlier visits", None, "tokens_or_history_alone_max_auroc", "tokens_or_history_blend_max_auroc"),
+            ("+ encounter fields and procedure groups", "expanded_trees_max_auroc", "expanded_deep_max_auroc", "expanded_blend_max_auroc")]
+    cells = [[lab, *("" if k is None else _f(prog.get(k)) for k in keys)] for lab, *keys in grid]
+    t2 = pd.DataFrame([c for c in cells if any(c[1:])], columns=["Information used", "Trees", "Networks", "Blends"])
+    bt, bd, et = (prog.get(k) for k in ("base_trees_max_auroc", "base_deep_max_auroc", "expanded_trees_max_auroc"))
+    parts = []
+    if bt is not None and bd is not None:
+        d = round(bd - bt, 3)
+        parts.append(f"on the study features alone, the best network {'scores the same as' if d == 0 else f'is {abs(d):.3f} ' + ('above' if d > 0 else 'below')} the best tree model")
+    if bt is not None and et is not None:
+        parts.append(f"giving the trees encounter fields and procedure groups changes their best AUROC by {et - bt:+.3f}")
+    ans = "; ".join(parts)
+    section("Does the gain come from the type of model or from more information?", ans[:1].upper() + ans[1:] + "." if ans else None,
+            ("table", t2) if len(t2) else None,
+            ("p", "Each cell is the highest AUROC of its group, picked after the results were known.") if len(t2) else None,
+            ("table", tables["D4"]) if len(tables["D4"]) else None)
+    # 3. calibration
+    r = row.get(lead) if lead else None
+    if r is not None and _num(r["oe"]) is not None:
+        side = "about as many readmissions as predicted" if 0.95 <= r["oe"] <= 1.05 else ("more" if r["oe"] > 1 else "fewer") + " readmissions than predicted"
+        slope = f"; the calibration slope is {r['slope']:.2f} (1 is ideal)" if _num(r["slope"]) is not None else ""
+        section("Are the predicted risks right?", f"For {say(lead)}, there were {side}: observed / expected is {r['oe']:.2f}{slope}.", fig("F2"))
+    # 4. capacity
+    d8 = tables["D8"]
+    top10 = d8[(d8["Share flagged"] == "10%") & (d8["PPV"] != "") & d8["Model"].isin([disp(m) for m in head])].drop(columns=["Share flagged"])
+    if len(top10):
+        x = top10[top10["Model"] == disp(lead)]
+        x = (x if len(x) else top10).iloc[0]
+        who = next((say(m) for m in head if disp(m) == x["Model"]), x["Model"])
+        ans = f"Of the stays {who} flags, {100 * float(x['PPV']):.1f}% were followed by a readmission"
+        ans += f", against {100 * float(x['Comparator PPV']):.1f}% for {champ}." if x["Comparator PPV"] != "" else "."
+        section("What changes if the 10% of stays with the highest risk are flagged?", ans, ("table", top10))
+    # 5. sites and groups
+    sr = curves(with_curves).get("site_range") or {} if with_curves else {}
+    ans = None
+    if sr.get("auroc_range") and None not in sr["auroc_range"]:
+        ans = f"Over the sites, the AUROC of {say(with_curves)} runs from {sr['auroc_range'][0]:.3f} to {sr['auroc_range'][1]:.3f}"
+        ans += f" and observed / expected from {sr['oe_range'][0]:.2f} to {sr['oe_range'][1]:.2f}." if sr.get("oe_range") and None not in sr["oe_range"] else "."
+    items = [loso] if isinstance(loso, Mapping) else list(loso or [])
+    t5 = pd.DataFrame([{"Fitted without the site it is judged on": disp(i.get("model", "comparator")), "Mean AUROC": _f(i.get("mean_auroc")), "Worst site": _f(i.get("worst_auroc")),
+                        "O/E range": " to ".join(_f(v, 2) for v in i.get("oe_range") or [] if v is not None)} for i in items])
+    section("Does it hold at every site and in every patient group?", ans, ("table", t5) if len(t5) else None, fig("F6"))
+    # 6. drivers
+    d13 = tables["D13"]
+    ans = None
+    if len(d13):
+        m = disp(lead) if lead and disp(lead) in set(d13["Model"]) else d13["Model"].iloc[0]
+        g = d13[(d13["Model"] == m) & (d13["Method"] == "permutation")].sort_values("_drop", ascending=False)["Feature group"].tolist()[:3]
+        m = next((say(i) for i in head if disp(i) == m), m)
+        ans = f"{m} loses most when these are scrambled: {', '.join(g)}." if g else None
+    section("What do the predictions rest on?", ans, fig("F9"))
+    return out
+
+
+def _headline_table(led: pd.DataFrame, head: Sequence[str], recs: Mapping[str, Mapping[str, Any]], facts: Mapping[str, Any], name_map: Mapping[str, str]) -> pd.DataFrame:
+    """The table on the first page: the comparator, the models named in advance, the registered challengers and the best passing model."""
+    champ = next((c for r in recs.values() if (c := (r.get("heldout") or {}).get("champion"))), {})
+    rows = [{"Model": name_map.get("comparator", "Comparator"), "Information used": "study features", "AUROC": _f(facts.get("champion_auroc")), "Gain (95% CI)": "",
+             "PPV, top 10% flagged": _f(champ.get("ppv_top10")), "O/E": _f(champ.get("oe_ratio"), 2), "Gate": "", "Named in advance": ""}]
+    by_id = {r["model_id"]: r for r in led.to_dict(orient="records")}
+    prim = facts.get("primary_comparisons") or []
+    for m in head:
+        r = by_id[m]
+        rows.append({"Model": name_map.get(m, m), "Information used": _labelled_inputs(r["inputs"]).replace("manuscript features", "study features"), "AUROC": _f(r["auroc"]),
+                     "Gain (95% CI)": _ci(r["auroc_delta"], r["auroc_delta_lo95"], r["auroc_delta_hi95"]), "PPV, top 10% flagged": _f(r["ppv_top10"]), "O/E": _f(r["oe"], 2),
+                     "Gate": {True: "pass", False: "fail"}.get(r["gate_passed"], "not judged"), "Named in advance": "yes" if m in prim else "no"})
+    return pd.DataFrame(rows)
+
+
+GLOSSARY: tuple[tuple[str, str], ...] = (
+    ("AUROC", "how often the model ranks a stay with a readmission above one without; 0.5 is chance, 1 is perfect"),
+    ("Gain", "the model's AUROC minus the comparator's on the same stays; an interval above 0 means better by more than chance"),
+    ("PPV, top 10% flagged", "of the 10% of stays with the highest predicted risk, the share that was followed by a readmission"),
+    ("O/E", "observed divided by expected readmissions; 1 is right, above 1 means the model predicts too few"),
+    ("Calibration slope", "whether high and low risks are spread correctly; 1 is right, below 1 means they are too extreme"),
+    ("Promotion gate", "the checks a model must pass before it could replace the comparator (table D2 of the appendix)"),
+    ("Study features", "the features of the manuscript, all from the index stay and known at discharge"),
+)
+
+
+def _display_table(key: str, t: pd.DataFrame, n_all: str) -> tuple[pd.DataFrame, str]:
+    """What the appendix shows of a table, and a note when that is less than the CSV: rows without any recorded value and columns that
+    only a machine needs are left to the CSV."""
+    note = ""
+    if key in ("D7_transport", "D8_capacity", "D10_running", "D11_net_benefit"):
+        ids = {"Model", "Share flagged", "Threshold", "Inputs and when each is available"}
+        vals = t[[c for c in t.columns if c not in ids]].astype(str)
+        keep = ~vals.isin(["", "nan", "None", "not recorded", "not registered"]).all(axis=1)
+        if (~keep).any():
+            models = t.loc[~keep, "Model"].nunique()
+            t, note = t[keep], f"{models} model(s) whose older run records hold none of these values are only in {n_all}."
+    elif key == "D3_gate_detail" and len(t):
+        t, note = t[t["Pass"] != "yes"], f"Only checks that were not passed. All {len(t)} checks are in {n_all}."
+    elif key == "D6_subgroups" and len(t):
+        hidden = t["AUROC"].astype(str) == ""
+        w = t[~hidden].assign(_v=lambda d: d["AUROC"].astype(str) + " (" + d["O/E"].astype(str) + ")")
+        t = w.pivot_table(index=["Subgroup", "Group"], columns="Model", values="_v", aggfunc="first", sort=False).reset_index().fillna("")
+        t.columns.name = None
+        note = "Each cell is AUROC (observed / expected)." + (" Groups with too few events are not shown." if hidden.any() else "")
+    else:
+        drop = {"D1_leaderboard": ["Family", "Brier", "ECE", "Sens top 10%", "Comparison"],
+                "D1a_leaderboard_all": ["Family", "AUPRC", "Brier", "Slope", "O/E", "ECE", "Sens top 10%", "PPV top 10%", "Failing checks", "Comparison"],
+                "D5_registry": ["name", "version", "components", "risk_tiers", "Run ID"]}.get(key, [])
+        cols = [c for c in t.columns if c not in drop and not (drop and re.match(r"AUROC vs .* \(point\)$", str(c)))]
+        if len(cols) < len(t.columns):
+            t, note = t[cols], f"The remaining columns are in {n_all}."
+    return t.reset_index(drop=True), note
 
 
 def _note_text(item: Mapping[str, Any]) -> str:
@@ -832,9 +989,10 @@ def _ci(v: Any, lo: Any, hi: Any, d: int = 3) -> str:
         return ""
     if _num(lo) is None and _num(hi) is None:
         return f"{float(v):.{d}f}"
-    lo_s = f"{float(lo):.{d}f}" if _num(lo) is not None else "?"
-    hi_s = f"{float(hi):.{d}f}" if _num(hi) is not None else "?"
-    return f"{float(v):.{d}f} ({lo_s} to {hi_s})"
+    if _num(lo) is None or _num(hi) is None:  # older records kept only the lower bound
+        side, b = ("lower", lo) if _num(hi) is None else ("upper", hi)
+        return f"{float(v):.{d}f} ({side} bound {float(b):.{d}f})"
+    return f"{float(v):.{d}f} ({float(lo):.{d}f} to {float(hi):.{d}f})"
 
 
 def _f(v: Any, d: int = 3) -> str:
@@ -881,9 +1039,10 @@ def _leaderboard(
             "Sens top 10%": _f(r["sens_top10"]),
             "PPV top 10%": _f(r["ppv_top10"]),
             "AUROC gain vs comparator (95% CI)": _ci(r["auroc_delta"], r["auroc_delta_lo95"], r["auroc_delta_hi95"]),
+            **({"Comparator AUROC": _f(r["champion_auroc"])} if include_run_id else {}),
             **({newest_col: _f(None if newest_auc is None or _num(r["auroc"]) is None else r["auroc"] - newest_auc)} if newest_col else {}),
             "Gate": {True: "pass", False: "fail"}.get(r["gate_passed"], "not judged"),
-            "Failing checks": r["failing_checks"] or "",
+            "Failing checks": _format_gate_check(r["failing_checks"] or ""),
             "Comparison": "primary" if mid in primaries else "exploratory",
         })
         rows.append(row_out)
@@ -896,7 +1055,7 @@ def _criteria_table(recs: Mapping[str, Mapping[str, Any]]) -> pd.DataFrame:
         return pd.DataFrame(columns=["Criterion", "Threshold", "Blocking"])
     seen, rows = set(), []
     for g in rec["gate"]:
-        name = scrub_site_labels(_generic_check(g["check"]))
+        name = _format_gate_check(_generic_check(g["check"]))
         if name in seen:
             continue
         seen.add(name)
@@ -908,29 +1067,33 @@ def _criteria_table(recs: Mapping[str, Mapping[str, Any]]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+#: OMOP standard race concepts. 0 is "No matching concept": the source value was empty or did not map.
 _RACE_CONCEPT_LABELS: dict[str, str] = {
     "0": "Unknown / No matching concept",
     "8515": "Asian",
     "8516": "Black or African American",
+    "8522": "Other race",
     "8527": "White",
+    "8552": "Unknown",
     "8557": "Native Hawaiian or Other Pacific Islander",
     "8657": "American Indian or Alaska Native",
-    "38003563": "Hispanic or Latino",
 }
+_SUBGROUP_LABELS: dict[str, str] = {"race_concept_id": "race", "age_band": "age band"}
 
 
 def _format_subgroup_group(subgroup: str, group: Any) -> str:
+    """A race concept id as its name (also when it was read as a float, ``8527.0``); any other group unchanged."""
     txt = str(group)
-    if subgroup == "race_concept_id" and txt in _RACE_CONCEPT_LABELS:
-        return _RACE_CONCEPT_LABELS[txt]
-    return txt
+    return _RACE_CONCEPT_LABELS.get(re.sub(r"\.0$", "", txt), txt) if subgroup == "race_concept_id" else txt
 
 
-def _format_gate_check(check: str) -> str:
-    txt = scrub_site_labels(check)
-    if "race_concept_id" in txt:
-        for cid, label in _RACE_CONCEPT_LABELS.items():
-            txt = re.sub(rf"\(({cid})(?=[;)])", f"({label}", txt)
+def _format_gate_check(check: Any) -> str:
+    """Gate check names, one or several joined by ``;``, without site labels, column names or race concept ids. Only a race check's own
+    brackets are translated: ``Worst sex group: ... (0)`` is not a race."""
+    txt = re.sub(r"(Worst race_concept_id group:[^();]*\()(\d+(?:\.0)?)(?=[;)])",
+                 lambda m: m.group(1) + _format_subgroup_group("race_concept_id", m.group(2)), str(scrub_site_labels(check) or ""))
+    for col, label in _SUBGROUP_LABELS.items():
+        txt = txt.replace(f"Worst {col} group", f"Worst {label} group")
     return txt
 
 
@@ -974,9 +1137,10 @@ def _subgroup_table(recs: Mapping[str, Mapping[str, Any]], show: Sequence[str], 
     for mid in show:
         m_disp = name_map.get(mid, mid)
         sg = ((recs.get(mid) or {}).get("curves") or {}).get("subgroups") or {}
-        for name, block in sg.items():
+        for col, block in sg.items():
+            name = _SUBGROUP_LABELS.get(col, col)
             for g in block.get("groups", []):
-                grp_label = _format_subgroup_group(name, g["group"])
+                grp_label = _format_subgroup_group(col, g["group"])
                 if (name, grp_label) not in champ_done and g.get("auroc_champion") is not None:
                     rows.append({"Model": comp_label, "Subgroup": name, "Group": grp_label, "AUROC": _f(g.get("auroc_champion")),
                                  "O/E": _f(g.get("oe_champion"), 2)})
@@ -985,7 +1149,9 @@ def _subgroup_table(recs: Mapping[str, Mapping[str, Any]], show: Sequence[str], 
             if block.get("hidden"):
                 rows.append({"Model": m_disp, "Subgroup": name, "Group": f"{block['hidden']} group(s) hidden (too few events)", "AUROC": "", "O/E": ""})
     t = pd.DataFrame(rows, columns=["Model", "Subgroup", "Group", "AUROC", "O/E"])
-    return t.sort_values(["Subgroup", "Group", "Model"], kind="stable").reset_index(drop=True) if len(t) else t
+    # "<45" comes before "45-64"
+    return t.sort_values(["Subgroup", "Group", "Model"], kind="stable", key=lambda c: c.where(~c.astype(str).str.startswith("<"), " " + c.astype(str))
+                         ).reset_index(drop=True) if len(t) else t
 
 
 def _transport_table(recs: Mapping[str, Mapping[str, Any]], show: Sequence[str], loso: Mapping[str, Any] | Sequence[Mapping[str, Any]] | None,
@@ -1173,6 +1339,12 @@ def _legend_outside(ax) -> None:
     ax.legend(fontsize=7, frameon=False, loc="upper left", bbox_to_anchor=(1.02, 1.0), borderaxespad=0)
 
 
+def _legend_below(ax, *, ncol: int = 2) -> None:
+    """Legend under the x axis, for plots whose points can lie anywhere inside the axes."""
+    height = ax.figure.get_size_inches()[1] * ax.get_position().height
+    ax.legend(fontsize=7, frameon=False, loc="upper center", bbox_to_anchor=(0.4, -0.55 / height), borderaxespad=0, ncol=ncol)
+
+
 def _save_fig(fig, path: Path) -> Path:
     """Save a figure with every text it draws (titles, axis labels, ticks, legend) also written into the PNG's text chunk,
     so the privacy check reads what the pixels show (item 28: PNGs were not text-scanned)."""
@@ -1198,7 +1370,9 @@ def _model_colors(models: Sequence[str], name_map: Mapping[str, str]) -> dict[st
 
 
 def _figures(led: pd.DataFrame, recs: Mapping[str, Mapping[str, Any]], focus: Sequence[str], best_pair: str | None,
-             d6: pd.DataFrame, fig_dir: Path, label: str, tiers: Sequence[float], name_map: Mapping[str, str]) -> list[tuple[str, Path]]:
+             d6: pd.DataFrame, fig_dir: Path, label: str, tiers: Sequence[float], name_map: Mapping[str, str], *,
+             forest: Sequence[str]) -> list[tuple[str, Path]]:
+    """F1-F7. ``focus``: the few models drawn as curves; ``forest``: the models of F1 when the ledger is too long to draw whole."""
     out: list[tuple[str, Path]] = []
     sfx = f"_{label}" if label else ""
     led_o = _family_order(led).reset_index(drop=True)
@@ -1208,9 +1382,8 @@ def _figures(led: pd.DataFrame, recs: Mapping[str, Mapping[str, Any]], focus: Se
     # F1 forest plot
     f1 = led_o[led_o["auroc_delta"].notna()]
     f1_filtered = False
-    if len(f1) > 40:
-        f1_sub = f1[f1["model_id"].isin(set(focus))]
-        f1 = f1_sub if len(f1_sub) >= 2 else f1.head(40)
+    if len(f1) > 20:
+        f1 = f1[f1["model_id"].isin(set(forest))]
         f1_filtered = True
     if len(f1):
         fig = _fig(7.4, 0.32 * len(f1) + 1.2)
@@ -1234,8 +1407,8 @@ def _figures(led: pd.DataFrame, recs: Mapping[str, Mapping[str, Any]], focus: Se
             xlabel += " (selected models; full ledger in D1a)"
         ax.set_xlabel(xlabel, fontsize=8, color=_INK2)
         _style(ax)
-        ax.legend(fontsize=7, frameon=False, loc="lower right")
-        out.append(("F1. AUROC gain over the comparator, by family", _save_fig(fig, fig_dir / f"F1_forest{sfx}.png")))
+        _legend_below(ax)
+        out.append(("F1. AUROC gain over the comparator, by family (a point without a line: no interval was recorded)", _save_fig(fig, fig_dir / f"F1_forest{sfx}.png")))
 
     def per_model(kind: str):
         for mid in focus:
@@ -1296,7 +1469,7 @@ def _figures(led: pd.DataFrame, recs: Mapping[str, Mapping[str, Any]], focus: Se
         ax.set_xlabel("Observed / expected (1 = calibrated in the large)", fontsize=8, color=_INK2)
         ax.set_ylabel("Held-out AUROC (dashed: comparator)", fontsize=8, color=_INK2)
         _style(ax)
-        ax.legend(fontsize=7, frameon=False)
+        _legend_below(ax)
         out.append(("F4. Discrimination against calibration in the large", _save_fig(fig, fig_dir / f"F4_auroc_oe{sfx}.png")))
 
     # F5 monthly
@@ -1334,7 +1507,7 @@ def _figures(led: pd.DataFrame, recs: Mapping[str, Mapping[str, Any]], focus: Se
         ax.set_yticklabels(list(ys.keys()), fontsize=7, color=_INK)
         ax.set_xlabel("AUROC within the group", fontsize=8, color=_INK2)
         _style(ax)
-        ax.legend(fontsize=7, frameon=False)
+        _legend_below(ax, ncol=1)
         out.append(("F6. AUROC by subgroup (groups with too few events not shown)", _save_fig(fig, fig_dir / f"F6_subgroups{sfx}.png")))
 
     # F7 decision curve
@@ -1515,8 +1688,14 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
     headline_extra = [m for m in headline_cfg if m in known_ids]
     focus = list(dict.fromkeys(primaries + registered + best_by_family + headline_extra))
     focus_rec = [m for m in focus if m in recs]
+    best_passing = led[led["gate_passed"] == True].sort_values("auroc", ascending=False)["model_id"].tolist()[:1]  # noqa: E712
+    champions = set() if reg is None else {inv[r] for r in reg.loc[reg["status"] == "champion", "registry_id"] if r in inv}
+    head = list(dict.fromkeys(primaries + [m for m in registered if m not in champions] + best_passing)) or best_by_family[:3]
     ranked = led.sort_values("auroc", ascending=False)["model_id"].tolist()
     gate_show = list(dict.fromkeys(registered + primaries + [m for m in ranked if m not in registered][:3]))
+
+    curve_ids = [m for m in dict.fromkeys([*head, *best_by_family]) if (recs.get(m) or {}).get("curves")][:4]
+    monthly = next((m for m in curve_ids if recs[m]["curves"].get("monthly")), None)
 
     facts = comparison_facts(led, config=cfg, registry=reg, package_version=__version__, generated=generated)
     nav_chap = cfg.get("narrative_chapter") or None
@@ -1622,8 +1801,7 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
             champ_row = reg[reg["status"] == "champion"]
             if len(champ_row) and champ_row["risk_tiers"].iloc[0]:
                 tiers = [float(x) for x in re.findall(r">= ([\d.]+)", champ_row["risk_tiers"].iloc[0]) if 0.05 <= float(x) <= 0.35]
-        best_pair = (facts["best_passing"] or {}).get("model_id") or (ranked[0] if ranked else None)
-        figs = _figures(led, recs, focus_rec, best_pair if best_pair in recs else None, d6, fdir, label, tiers, name_map) if figures else []
+        figs = _figures(led, recs, curve_ids, monthly, d6, fdir, label, tiers, name_map, forest=[*head, *best_by_family]) if figures else []
         if figures:
             figs += _attribution_figures(d12, d13, fdir, label)
         facts["figures"] = [p.name for _, p in figs]
@@ -1632,30 +1810,29 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
         led.to_csv(tdir / f"ledger{sfx}.csv", index=False)
 
         title = cfg.get("title", "Deep-model comparison on the temporal hold-out")
-        sent = _summary_sentences(facts, name_map)
-        exec_paras = _executive_narrative(facts, cfg, name_map)
-        t2 = [f"Every model was fitted on the stays admitted before {_cutoff_text(facts.get('cutoff'))} and judged on the stays admitted on or after it "
-              f"({facts['n_heldout'] if isinstance(facts['n_heldout'], int) else 'see D1'} held-out stays).",
+        t2 = [f"Every model was fitted on the stays admitted before {_cutoff_text(facts['cutoff']) if facts.get('cutoff') else 'the cutoff date'} and judged on the stays admitted on or after it "
+              f"({format(facts['n_heldout'], ',') if isinstance(facts['n_heldout'], int) else 'not the same number in every run'} held-out stays).",
               f"Each model is compared with {facts['champion_id']}, the manuscript's XGBoost refitted before the cutoff, on the same stays (paired bootstrap).",
               "A model that uses inputs outside the manuscript's feature definition is labelled with them in every table and figure.",
               "Networks were tuned only on a late pre-cutoff slice, never on the held-out stays; several seeds are averaged where stated.",
-              "The gate criteria are in D2; a change of threshold shows there."]
+              "The gate criteria are in table D2 of the appendix; a change of threshold shows there."]
         caveats = [f"{facts['n_models']} models were compared on one hold-out, and the best was picked after seeing the results: "
                    f"only the primary comparisons named in advance are confirmatory."]
         if any("prior-visit history" in str(x) for x in led["inputs"]):
             caveats.append("Models with prior-visit history see visits before admission: they break the manuscript's index-stay-only rule (decision C4).")
         if any("encounter fields" in str(x) for x in led["inputs"]):
-            caveats.append("Encounter fields include the DRG, which is assigned at billing, after discharge: not available at the time of a discharge prediction.")
+            caveats.append("Encounter fields can include the DRG, which is assigned at billing, after discharge. Of the models with encounter fields, only those fitted "
+                           "without it (named no-DRG or discharge-only) can be used at discharge.")
         plats = sorted({str(p).split(" ")[0] for p in led["platform"].dropna()})
         if len(plats) > 1:
             caveats.append(f"Models were fitted on different devices ({', '.join(plats)}); GPU and CPU results differ in the last digits.")
         if facts["inferred_columns"]:
             caveats.append(f"Some ledger columns were inferred, not recorded (older run records): {', '.join(facts['inferred_columns'])}.")
         if len(champ_aucs) > 1:
-            caveats.append(
-                f"Runs in this report use different champion_auroc values ({champ_aucs}): "
-                "verify that every model is judged against the same comparator."
-            )
+            groups = list(_comparator_groups(led).items())
+            others = "; ".join(f"{c:.3f} in {', '.join(runs)}" for c, runs in groups[1:])
+            caveats.append(f"The comparator did not score the same in every run: AUROC {groups[0][0]:.3f} in most, but {others}. A gain or gate result from those runs "
+                           "cannot be compared with the others.")
         if len(champ_bundles) > 1:
             caveats.append(bundle_text)
         if not isinstance(facts["n_heldout"], int):
@@ -1666,11 +1843,7 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
                 status.append(f"{r['registry_id']}: {r['status']}; inputs at scoring: {r['inputs_at_scoring']}.")
         status += next_steps
 
-        guide_keys = ("A0a_feature_guide", "A0b_model_guide")
-        main_table_keys = [
-            k for k in clean
-            if k not in guide_keys and not (k in ("A2_operational_notes", "D4_architecture_vs_inputs") and len(clean[k]) == 0)
-        ]
+        main_table_keys = [k for k in clean if k not in ("A0a_feature_guide", "A0b_model_guide")]
         unknown_leads = sorted(set(sec_leads) - set(main_table_keys))
         if unknown_leads:
             warnings.warn(
@@ -1681,116 +1854,64 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
 
         banner_extra = str(cfg.get("banner") or "").strip()
         banner_text = f"{BANNER} {banner_extra}".strip() if banner_extra else BANNER
+        made = (f"Generated {facts['generated']} with omop-duck-db {facts['package_version']}; comparator {facts['champion_id']}" + (f"; run label {label}" if label else "") + ".")
+        appendix = f"DeepReport_Appendix{sfx}"
+        by_fig = {p.name.split("_")[0]: (cap.split(". ", 1)[-1], p) for cap, p in figs}
 
-        md = [f"# {title}", "", f"> *{banner_text}*", "",
-              f"Generated {facts['generated']} with omop-duck-db {facts['package_version']}; comparator {facts['champion_id']}"
-              + (f"; run label {label}" if label else "") + ".", "", "## Summary", "", " ".join(sent), ""]
-        if rec_block:
-            md += [f"## {rec_block.get('title', 'Recommendation')}", ""]
-            for p in rec_block.get("paragraphs", []):
-                md += [str(p), ""]
-        md += ["## Executive Narrative", ""]
-        for para in exec_paras:
-            md += [para, ""]
-        if nav_chap:
-            md += [f"## {nav_chap.get('title', 'How we got here')}", ""]
-            for sec in nav_chap.get("sections", []):
-                if sec.get("heading"):
-                    md += [f"### {sec['heading']}", ""]
-                for p in sec.get("paragraphs", []):
-                    md += [str(p), ""]
-        if form_block:
-            md += [f"## {form_block.get('title', 'Parameterizations and Mathematical Formalizations')}", ""]
-            if form_block.get("intro"):
-                md += [str(form_block["intro"]), ""]
-            for item in form_block.get("items", []):
-                md += [f"### {item.get('name', '')}", ""]
-                if item.get("formula"):
-                    md += ["```text", str(item["formula"]), "```", ""]
-                if item.get("parameters"):
-                    md += [f"**Parameterization:** {item['parameters']}", ""]
-                if item.get("interpretation"):
-                    md += [f"**Clinical / statistical role:** {item['interpretation']}", ""]
-        md += ["## Model & Feature Guide (A0)", "",
-               f"### {tables['A0a_feature_guide'][0]}", "", _md_table(clean["A0a_feature_guide"]), "",
-               f"### {tables['A0b_model_guide'][0]}", "", _md_table(clean["A0b_model_guide"]), "",
-               "## How every model was judged", "", *[f"- {x}" for x in t2], "", "## Findings", ""]
-        md += ([f"- {x}" for x in cfg.get("findings", [])] or ["- _(to be written by the study team; every number must be in the facts file)_"])
-        md += ["", "## Caveats", "", *[f"- {x}" for x in caveats], "", "## Status", "", *([f"- {x}" for x in status] or ["- no registry given"]), ""]
-        for key in main_table_keys:
-            md += [f"## {tables[key][0]}", ""]
-            if key in sec_leads and sec_leads[key]:
-                md += [str(sec_leads[key]), ""]
-            md += [_md_table(clean[key]), ""]
-        for cap, p in figs:
-            md += [f"## {cap}", "", f"![{cap}](figures/{p.name})", ""]
-        (stage / f"DeepReport{sfx}.md").write_text("\n".join(md), encoding="utf-8")
+        short = _short_names(["comparator", *head], name_map)
 
-        style = ("body{font-family:Arial,Helvetica,sans-serif;max-width:1240px;margin:2em auto;color:#191919;font-size:14px;line-height:1.55}"
-                 "table.t{border-collapse:collapse;font-size:12px;margin-bottom:1.2em;width:100%}table.t td,table.t th{border-bottom:1px solid #e6e6e6;"
-                 "padding:4px 8px;text-align:left;vertical-align:top}table.t th{background:#f8f9fa;font-weight:600}"
-                 ".scope-note{background:#f6f8fa;border-left:3px solid #8c959f;color:#57606a;padding:.6em .95em;font-size:12.5px;margin:.75em 0 1.25em 0}"
-                 ".narrative{background:#fafbfc;border:1px solid #e6e8eb;border-radius:4px;padding:.9em 1.2em;margin:1em 0}"
-                 ".formal-card{background:#f9fafb;border-left:3px solid #257de0;padding:.65em 1em;margin:.8em 0;border-radius:0 4px 4px 0}"
-                 ".formula{background:#f1f3f5;border:1px solid #e2e6ea;border-radius:3px;padding:.5em .8em;font-family:'Cascadia Mono','Consolas','Courier New',monospace;font-size:12.5px;white-space:pre-wrap;margin:.4em 0}"
-                 ".lead{color:#343a40;font-style:italic;margin:.1em 0 .6em 0}"
-                 ".rec-box{background:#f0f6ff;border:1px solid #b8d4f8;border-left:4px solid #257de0;border-radius:4px;padding:1em 1.25em;margin:1em 0}"
-                 "figcaption{color:#666;font-size:12px}")
-        esc = html.escape
-        body = [f"<h1>{esc(title)}</h1>", f"<div class='scope-note'>{esc(banner_text)}</div>",
-                f"<p>Generated {esc(str(facts['generated']))} with omop-duck-db {esc(str(facts['package_version']))}; comparator {esc(str(facts['champion_id']))}.</p>",
-                "<h2>Summary</h2>", f"<p>{esc(' '.join(sent))}</p>"]
+        # the report: decision first, then one question per section
+        blocks: list[Block] = [("h1", title), ("note", banner_text), ("p", made), ("h2", "Summary"), ("ul", _summary_bullets(facts, led, short)),
+                               ("table", _headline_table(led, head, recs, facts, name_map))]
         if rec_block:
-            body.append(f"<div class='rec-box'><h2>{esc(str(rec_block.get('title', 'Recommendation')))}</h2>")
-            for p in rec_block.get("paragraphs", []):
-                body.append(f"<p>{esc(str(p))}</p>")
-            body.append("</div>")
-        body += ["<h2>Executive Narrative</h2><div class='narrative'>",
-                 *[f"<p>{esc(para)}</p>" for para in exec_paras],
-                 "</div>"]
+            blocks += [("h2", str(rec_block.get("title", "Recommendation"))), *(("p", str(p)) for p in rec_block.get("paragraphs", []))]
+        if custom_exec:
+            blocks += [("h2", "Executive Narrative"), *(("p", p) for p in exec_list)]
+        if cfg.get("findings"):
+            blocks += [("h2", "Findings"), ("ul", [str(x) for x in cfg["findings"]])]
+        blocks += _question_sections(facts, led, recs, head, {"D4": clean["D4_architecture_vs_inputs"], "D8": clean["D8_capacity"], "D13": d13}, by_fig, cfg.get("loso"), name_map, short)
+        blocks += [("h2", "Caveats"), ("ul", caveats), ("h2", "Status"), ("ul", status or ["no registry given"]),
+                   ("h2", "How every model was judged"), ("ul", t2), ("h2", "Words used in this report"), ("ul", [f"{k}: {v}" for k, v in GLOSSARY]),
+                   ("p", f"Every table, the other figures and the guide to the models and inputs are in {appendix}.html.")]
+
+        # the appendix: guides, every table (long ones folded, empty ones named once), the figures the report does not show
+        app: list[Block] = [("h1", f"Appendix: {title}"), ("note", banner_text), ("p", f"{made} Reference tables for DeepReport{sfx}.html; every table is also a CSV in the tables folder.")]
         if nav_chap:
-            body.append(f"<h2>{esc(str(nav_chap.get('title', 'How we got here')))}</h2>")
+            app.append(("h2", str(nav_chap.get("title", "How we got here"))))
             for sec in nav_chap.get("sections", []):
-                if sec.get("heading"):
-                    body.append(f"<h3>{esc(str(sec['heading']))}</h3>")
-                for p in sec.get("paragraphs", []):
-                    body.append(f"<p>{esc(str(p))}</p>")
+                app += [("h3", str(sec["heading"]))] if sec.get("heading") else []
+                app += [("p", str(p)) for p in sec.get("paragraphs", [])]
         if form_block:
-            body.append(f"<h2>{esc(str(form_block.get('title', 'Parameterizations and Mathematical Formalizations')))}</h2>")
-            if form_block.get("intro"):
-                body.append(f"<p>{esc(str(form_block['intro']))}</p>")
+            app.append(("h2", str(form_block.get("title", "Parameterizations and Mathematical Formalizations"))))
+            app += [("p", str(form_block["intro"]))] if form_block.get("intro") else []
             for item in form_block.get("items", []):
-                body.append("<div class='formal-card'>")
-                body.append(f"<h3>{esc(str(item.get('name', '')))}</h3>")
-                if item.get("formula"):
-                    body.append(f"<div class='formula'>{esc(str(item['formula']))}</div>")
-                if item.get("parameters"):
-                    body.append(f"<p><strong>Parameterization:</strong> {esc(str(item['parameters']))}</p>")
-                if item.get("interpretation"):
-                    body.append(f"<p><strong>Clinical / statistical role:</strong> {esc(str(item['interpretation']))}</p>")
-                body.append("</div>")
-        body += ["<h2>Model &amp; Feature Guide (A0)</h2>",
-                 f"<h3>{esc(tables['A0a_feature_guide'][0])}</h3>",
-                 clean["A0a_feature_guide"].to_html(index=False, border=0, classes="t", escape=True),
-                 f"<h3>{esc(tables['A0b_model_guide'][0])}</h3>",
-                 clean["A0b_model_guide"].to_html(index=False, border=0, classes="t", escape=True),
-                 "<h2>How every model was judged</h2><ul>",
-                 *[f"<li>{esc(x)}</li>" for x in t2], "</ul><h2>Findings</h2><ul>",
-                 *([f"<li>{esc(x)}</li>" for x in cfg.get("findings", [])] or ["<li><em>to be written by the study team</em></li>"]),
-                 "</ul><h2>Caveats</h2><ul>", *[f"<li>{esc(x)}</li>" for x in caveats], "</ul><h2>Status</h2><ul>",
-                 *[f"<li>{esc(x)}</li>" for x in status], "</ul>"]
+                app.append(("h3", str(item.get("name", ""))))
+                app += [("code", str(item["formula"]))] if item.get("formula") else []
+                app += [("p", f"Parameterization: {item['parameters']}")] if item.get("parameters") else []
+                app += [("p", f"Clinical / statistical role: {item['interpretation']}")] if item.get("interpretation") else []
+        app.append(("h2", "Model & Feature Guide (A0)"))
+        for key in ("A0a_feature_guide", "A0b_model_guide"):
+            app += [("h3", tables[key][0]), ("table", clean[key])]
         for key in main_table_keys:
-            t = clean[key]
-            body.append(f"<h2>{esc(tables[key][0])}</h2>")
-            if key in sec_leads and sec_leads[key]:
-                body.append(f"<p class='lead'>{esc(str(sec_leads[key]))}</p>")
-            body.append(t.astype(object).where(t.notna(), "").to_html(index=False, border=0, classes="t", escape=True)
-                        if len(t) else "<p><em>(empty)</em></p>")
+            if not len(clean[key]):
+                continue
+            shown, note = _display_table(key, clean[key], f"tables/{key}{sfx}.csv")
+            app.append(("h2", tables[key][0]))
+            app += [("lead", str(sec_leads[key]))] if sec_leads.get(key) else []
+            app += [("p", note)] if note else []
+            if len(shown):
+                app.append(("fold", f"{len(shown)} rows: open here, or see tables/{key}{sfx}.csv", [("table", shown)]) if len(shown) > 40 else ("table", shown))
+        empty = [k.split("_")[0] for k in main_table_keys if not len(clean[k])]
+        if empty:
+            app += [("h2", "Tables without data"), ("p", f"The records and the report config of this run hold nothing for: {', '.join(empty)}.")]
+        in_report = {b[2] for b in blocks if b[0] == "figure"}
         for cap, p in figs:
-            src = "data:image/png;base64," + base64.b64encode(p.read_bytes()).decode()
-            body.append(f'<figure><img style="max-width:100%" src="{src}" alt="{esc(cap)}"><figcaption>{esc(cap)}</figcaption></figure>')
-        (stage / f"DeepReport{sfx}.html").write_text(f"<!doctype html><meta charset='utf-8'><title>{esc(title)}</title><style>{style}</style>"
-                                                       + "\n".join(body), encoding="utf-8")
+            if p not in in_report:
+                app += [("h2", cap), ("figure", cap, p)]
+
+        for name, content, wide in ((f"DeepReport{sfx}", blocks, False), (appendix, app, True)):
+            (stage / f"{name}.md").write_text(to_markdown(content), encoding="utf-8")
+            (stage / f"{name}.html").write_text(to_html(content, content[0][1], wide=wide), encoding="utf-8")
 
         privacy = _privacy_check(stage, clean, names)
         inputs = {m: hashlib.sha256(json.dumps(r, sort_keys=True, default=str).encode()).hexdigest()[:16] for m, r in recs.items()}
@@ -1811,7 +1932,8 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
                 shutil.copy2(f, dest)
     finally:
         shutil.rmtree(stage, ignore_errors=True)
-    paths = {"md": out / f"DeepReport{sfx}.md", "html": out / f"DeepReport{sfx}.html", "facts": out / f"deep_report_facts{sfx}.json",
+    paths = {"md": out / f"DeepReport{sfx}.md", "html": out / f"DeepReport{sfx}.html", "appendix_md": out / f"DeepReport_Appendix{sfx}.md",
+             "appendix_html": out / f"DeepReport_Appendix{sfx}.html", "facts": out / f"deep_report_facts{sfx}.json",
              "manifest": out / f"deep_report_manifest{sfx}.json", "tables": out / "tables", "ledger": out / "tables" / f"ledger{sfx}.csv"}
     if figures:
         paths["figures"] = out / "figures"
