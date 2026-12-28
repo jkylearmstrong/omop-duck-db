@@ -44,6 +44,8 @@
     called inferred. "Differ in the last digits" is gone, because refits on another device or library version can differ by more.
   - "How every model was judged" names the prediction time, the handling of missing values, the search budget and where the code is.
   - A warning lists package versions in the config's texts that are not the version rendering the report.
+- **Missing-data rule of the model server.** A model that fails, lacks an input or may not score has `risk: null`, its status and the reason, in every request. It is never given the champion's risk, so a
+  shadow comparison counts it as missing. There is no fallback setting.
 
 # omopduckdb 0.53.1
 

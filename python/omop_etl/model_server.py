@@ -16,8 +16,12 @@ Request                     Answer
 ==========================  ==========================================================================================
 
 Rules: risks only, never a tier, a flag or a recommendation. Every answer names the model, its role and its fingerprint; research models answer
-only with ``allow_research``. The registry is read at every request, so a promotion or rollback applies at once. When a model fails, no other
-takes its place. An input group that was left out was *not supplied* and is never treated as empty.
+only with ``allow_research``. The registry is read at every request, so a promotion or rollback applies at once. An input group that was left out was *not supplied* and is never treated as empty.
+
+Missing-data rule, for comparing models (shadow scoring) and for every other request: a model that fails, lacks an input or may not score has
+``risk: null``, a ``status`` other than ``ok`` and a ``reason``. Its risk is missing. It is never the champion's or another model's risk, and there is
+no setting that changes this. A comparison has to count such stays as missing for that model and not fill them. A caller that wants to fall back
+to the champion asks for the champion, and the answer then says so. ``POST /score`` gives an error when its one model cannot score at all.
 
 Privacy: it listens on localhost only, always needs the token, blocks outgoing connections of its Python code (a library written in another
 language could bypass that: add a firewall rule), and logs totals only. Neither the log nor an error message holds a value of a request.
