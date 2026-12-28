@@ -110,7 +110,9 @@ def main(argv=None) -> int:
 
     def one(c):
         err = ""
-        for _ in range(2):
+        for k in range(3):
+            if k:
+                time.sleep(2 * k)  # a dropped connection: give the server a moment
             try:
                 return ask(a.url, a.model, form, c, a.timeout)
             except Exception as exc:  # shown by kind, never with its text: it may hold patient records

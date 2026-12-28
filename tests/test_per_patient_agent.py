@@ -52,6 +52,7 @@ class Model(BaseHTTPRequestHandler):
         content = json.dumps(out) if not (self.broken and len(self.seen) % self.broken == 0) else '{"risk_percent": "'
         data = json.dumps({"choices": [{"message": {"content": content}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 100, "completion_tokens": 10}}).encode()
         self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
@@ -59,10 +60,14 @@ class Model(BaseHTTPRequestHandler):
         pass
 
 
+class Server(ThreadingHTTPServer):
+    request_queue_size = 64  # the default of 5 refuses some of the 16 callers on Windows
+
+
 @pytest.fixture()
 def server():
     Model.seen, Model.broken = [], 0
-    s = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+    s = Server(("127.0.0.1", 0), Model)
     threading.Thread(target=s.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{s.server_port}/v1"
     s.shutdown()
