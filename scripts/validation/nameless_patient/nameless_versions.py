@@ -2,8 +2,7 @@
 """Nameless-patient tests, options b and c: what is lost, and who could still be found, when a stay is anonymized or replaced by a synthetic twin.
 
     python nameless_versions.py --made-up 20000 --out <summary.md>
-
-This version runs on made-up stays only; reading the study's stays is a later step with its own go.
+    python nameless_versions.py --private-dir <run> --run-json <Study_run.json> --extra-features <folders> --out <summary.md>
 
 Price of privacy = AUROC on the full record minus AUROC on the nameless version, same stays, same kind of model (XGBoost). The earliest 85% of
 the stays fit, the next 7.5% judge, and the last 7.5% are never read.
@@ -13,9 +12,10 @@ b. Anonymized features, three levels from fine to coarse. The model is refitted 
    all fields together is shown as well.
 c. Synthetic twin: the average of the 11 most similar earlier patients, never the patient's own stays, from inputs only. The full-record model
    scores the twin. Two attacks: is the real stay among the 11 judging stays closest to its twin (more than 5% of the time: the twin is patient
-   data), and can one tell which earlier patients were blended (AUROC of the distance to the closest twin; 0.5 is chance)?
+   data), and can one tell which earlier patients were blended (AUROC of the distance to the closest twin; 0.5 is chance, above 0.60 fails)?
 
-Only totals are printed.
+Only totals are printed. ``--examples N --private <folder>`` also writes N judging stays with their versions and risks to a file: patient records,
+to be read on the machine they are on and never printed in a session of a cloud model.
 """
 from __future__ import annotations
 
@@ -25,8 +25,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from study_stays import Stays, add_arguments, from_arguments, split
+
 K = 11
-LINK_LIMIT, GROUP_LIMIT = 0.05, 0.99
+LINK_LIMIT, MEMBER_LIMIT, GROUP_LIMIT = 0.05, 0.60, 0.99  # set before any run on study stays
 LABS = {"potassium": (3.5, 5.1), "creatinine": (0.6, 1.3), "hemoglobin": (12.0, 17.0), "sodium": (135, 145), "glucose": (70, 180)}
 QUASI = ["age", "sex", "stay", "prior"]
 LEVELS = ("fine", "medium", "coarse")
@@ -74,11 +76,12 @@ class Space:
     """Puts stays on one scale (that of the fitting stays), so that distances can be compared."""
 
     def __init__(self, X: pd.DataFrame):
-        self.mid, self.sd = X.median(), X.std().replace(0, 1)
+        self.mid, self.sd = X.mean().fillna(0), X.std().replace(0, 1).fillna(1)
+        self.gaps = [c for c in X if X[c].isna().any()]
 
     def __call__(self, X: pd.DataFrame) -> np.ndarray:
-        gaps = X[list(LABS)].isna().to_numpy(float)
-        return np.column_stack([((X.fillna(self.mid) - self.mid) / self.sd).to_numpy(), gaps]).astype(np.float32)
+        z = ((X.fillna(self.mid) - self.mid) / self.sd).to_numpy(float).clip(-5, 5)  # otherwise one rare yes/no input decides who is close
+        return np.column_stack([z, X[self.gaps].isna().to_numpy(float)]).astype(np.float32)
 
 
 def neighbours(pool: np.ndarray, pool_id: np.ndarray, ask: np.ndarray, ask_id: np.ndarray, k: int, chunk: int = 512) -> np.ndarray:
@@ -163,56 +166,88 @@ def price(y: np.ndarray, full: np.ndarray, nameless: np.ndarray, rng: np.random.
     return a, auc(y, full) - a, *np.percentile(d, [2.5, 97.5])
 
 
-def compare(X: pd.DataFrame, y: np.ndarray, patient: np.ndarray, seed: int = 1) -> tuple[str, dict]:
-    """Rows must be in order of admission."""
-    n1, n2 = int(0.85 * len(X)), int(0.925 * len(X))
+def compare(d: Stays, seed: int = 1) -> tuple[str, dict, dict]:
+    """Rows must be in order of admission. The summary, its numbers, and the judging stays' versions and risks."""
+    X, y, patient = d.X, d.y, d.patient
+    n1, n2 = split(len(X))
     A, J, ya, yj = X.iloc[:n1], X.iloc[n1:n2].reset_index(drop=True), y[:n1], y[n1:n2]
     rng = np.random.default_rng(seed)
     model = fit(A, ya)
     full = model.predict_proba(J)[:, 1]
     facts: dict = {"judging": len(J), "full": price(yj, full, full, rng, 1)[0]}
-    lines = [f"{len(A):,} stays fit, {len(J):,} judge ({100 * yj.mean():.1f}% readmitted), {len(X) - n2:,} not read. AUROC on the full record {facts['full']:.3f}", "",
-             "| Version | AUROC, stays not withheld | Price of privacy (95% interval) | Withheld | In a group under 11, all fields | May it count as anonymous? |", "| --- | --- | --- | --- | --- | --- |"]
-    common = A[[c for c in A if c.startswith("dx_")]].mean()
+    rows: dict = {"record": J, "risk": pd.DataFrame({"full record": full})}
+    lines = [f"{len(A):,} stays fit, {len(J):,} judge ({100 * yj.mean():.1f}% readmitted), {len(X) - n2:,} set aside. AUROC on the full record {facts['full']:.3f}", "",
+             "| Version | AUROC, stays not withheld | Price of privacy (95% interval) | Withheld | In a group under 11, all fields | Passes the checks? |", "| --- | --- | --- | --- | --- | --- |"]
     for level in LEVELS:
-        GA, GJ = generalize(A, level, common), generalize(J, level, common)
-        keep = group_size(GJ, QUASI) >= K
+        G = d.general(level)
+        GA, GJ = G.iloc[:n1].drop(columns=d.hide), G.iloc[n1:n2].reset_index(drop=True)
+        keep = group_size(GJ, d.quasi) >= K
         rare = float((group_size(GJ, list(GJ)) < K).mean())
-        p = fit(GA, ya).predict_proba(GJ)[:, 1]
-        a, d, lo, hi = price(yj[keep], full[keep], p[keep], rng)
+        p = fit(GA, ya).predict_proba(GJ.drop(columns=d.hide))[:, 1]
+        a, diff, lo, hi = price(yj[keep], full[keep], p[keep], rng)
         ok = keep.mean() >= GROUP_LIMIT and rare <= 1 - GROUP_LIMIT
-        facts[level] = {"auroc": a, "price": d, "withheld": 1 - keep.mean(), "rare": rare, "ok": bool(ok)}
-        lines.append(f"| Anonymized, {level} | {a:.3f} | {d:+.3f} ({lo:+.3f} to {hi:+.3f}) | {100 * (1 - keep.mean()):.1f}% | {100 * rare:.1f}% | {'passes' if ok else 'no'} |")
+        facts[level] = {"auroc": a, "price": diff, "withheld": 1 - keep.mean(), "rare": rare, "ok": bool(ok)}
+        rows[level], rows["risk"][level] = GJ, p
+        lines.append(f"| Anonymized, {level} ({GA.shape[1]} fields) | {a:.3f} | {diff:+.3f} ({lo:+.3f} to {hi:+.3f}) | {100 * (1 - keep.mean()):.1f}% | {100 * rare:.1f}% | {'yes' if ok else 'no'} |")
     space = Space(A)
     SA, SJ = space(A), space(J)
     near = neighbours(SA, patient[:n1], SJ, patient[n1:n2], K)
     twins = make_twins(A, near)
     ST = space(twins)
-    a, d, lo, hi = price(yj, full, model.predict_proba(twins[A.columns])[:, 1], rng)
+    p = model.predict_proba(twins[A.columns])[:, 1]
+    a, diff, lo, hi = price(yj, full, p, rng)
     link, member = linked(ST, SJ), membership(ST, SA, near, rng)
-    facts["twin"] = {"auroc": a, "price": d, "linked": link, "membership": member, "ok": link <= LINK_LIMIT}
-    lines += [f"| Synthetic twin | {a:.3f} | {d:+.3f} ({lo:+.3f} to {hi:+.3f}) | none | does not apply | {'passes' if link <= LINK_LIMIT else 'no'} |", "",
+    facts["twin"] = {"auroc": a, "price": diff, "linked": link, "membership": member, "ok": link <= LINK_LIMIT and member <= MEMBER_LIMIT}
+    rows["twin"], rows["risk"]["twin"] = twins, p
+    lines += [f"| Synthetic twin | {a:.3f} | {diff:+.3f} ({lo:+.3f} to {hi:+.3f}) | none | does not apply | {'yes' if facts['twin']['ok'] else 'no'} |", "",
+              f"Fields an outsider could know: {', '.join(d.quasi)}." + (f" Not an input of any model here: {', '.join(d.hide)}." if d.hide else ""),
               f"Twin, linkage: the real stay is among the 11 closest to its twin in {100 * link:.1f}% of cases (chance {100 * K / len(J):.1f}%, limit {100 * LINK_LIMIT:.0f}%).",
-              f"Twin, membership: AUROC {member:.2f} for telling which earlier stays were blended (0.5 is chance).",
+              f"Twin, membership: AUROC {member:.2f} for telling which earlier stays were blended (0.5 is chance, limit {MEMBER_LIMIT:.2f}).",
               "The price is measured on the stays that are not withheld; those left out are often the unusual ones, so read it together with the share withheld.",
               "Passing means passing these checks. It is not a finding that the data are de-identified."]
-    return "\n".join(lines), facts
+    return "\n".join(lines), facts, rows
+
+
+def write_examples(rows: dict, n: int, folder: Path, seed: int) -> Path:
+    """``n`` judging stays drawn at random, without ids, dates or outcome."""
+    f = folder / "examples.md"
+    if f.exists():
+        raise SystemExit("there are examples in this folder already. Nothing was written.")
+    out = ["PATIENT RECORDS. Keep on this machine; do not open in a session of a cloud model.", ""]
+    for k, i in enumerate(np.random.default_rng(seed).choice(len(rows["record"]), n, replace=False), 1):
+        out += [f"## Example {k}", "Risk: " + ", ".join(f"{c} {100 * v:.1f}%" for c, v in rows["risk"].iloc[i].items())]
+        for name in ("record", *LEVELS, "twin"):
+            v = rows[name].iloc[i]
+            out.append(f"{name}: " + ", ".join(f"{c}={x:g}" for c, x in v.items() if pd.notna(x) and x != 0))
+        out.append("")
+    folder.mkdir(parents=True, exist_ok=True)
+    f.write_text("\n".join(out), encoding="utf-8")
+    return f
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--made-up", type=int, required=True, metavar="N", help="number of made-up stays (at least 5,000)")
-    ap.add_argument("--seed", type=int, default=1)
+    add_arguments(ap)
     ap.add_argument("--out", type=Path, help="also write the summary here")
+    ap.add_argument("--fields", action="store_true", help="only list the fields of the finest anonymized version")
+    ap.add_argument("--examples", type=int, default=0)
+    ap.add_argument("--private", type=Path)
     a = ap.parse_args(argv)
-    if a.made_up < 5000:
-        ap.error("--made-up needs at least 5,000 stays")
-    text, _ = compare(*made_up_stays(a.made_up, a.seed), seed=a.seed)
-    text = "Made-up stays: the numbers show that the checks work, and say nothing about the study.\n\n" + text
-    print(text)
+    if a.examples and (not a.private or (a.out and a.private.resolve() == a.out.parent.resolve())):
+        ap.error("--examples needs --private, a folder other than the summary's")
+    d = from_arguments(ap, a)
+    print(d.what)
+    if a.fields:
+        print("fields: " + ", ".join(d.general("fine")))
+        return 0
+    text, _, rows = compare(d, a.seed)
+    print("\n" + text)
     if a.out:
         a.out.parent.mkdir(parents=True, exist_ok=True)
-        a.out.write_text(text + "\n", encoding="utf-8")
+        a.out.write_text(d.what + "\n\n" + text + "\n", encoding="utf-8")
+    if a.examples:
+        write_examples(rows, a.examples, a.private, a.seed)
+        print(f"{a.examples} examples written to the private folder")
     return 0
 
 
