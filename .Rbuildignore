@@ -50,3 +50,4 @@
 ^CITATION\.cff$
 ^codecov\.yml$
 ^validation$
+^formal$

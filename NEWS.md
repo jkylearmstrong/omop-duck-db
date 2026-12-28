@@ -1,3 +1,11 @@
+# omopduckdb (development version)
+
+- **What changed in one patient's record between two dates** (Python, experimental: `omop_etl.snapshot_delta`, not exported). `snapshot_delta(con, person_id, t0, t1)` compares two snapshots
+  concept by concept: gained, dropped, newly observed or missing number, changed unit, changed number. A snapshot reads only records dated on or before its day. A concept can only be dropped with
+  `lookback_days`, because a whole history never shrinks. Event dates are not entry dates: a diagnosis coded after discharge but dated at admission counts from admission on.
+- `formal/SnapshotDelta.lean` proves a few properties of a small model of these rules in Lean 4 (no Mathlib). The proofs are about the model, not about the SQL. Not part of the R or Python package,
+  and not run in CI.
+
 # omopduckdb 0.54.0
 
 Every model of a study run can now be saved, registered with labels and scored by a local model server, which can keep a private record of each response. This part is Python and
