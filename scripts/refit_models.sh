@@ -34,7 +34,7 @@ NODRG="--exclude-features ^(mdc|drg)_"  # billing codes, not known at discharge
 TOK="--tokens $TOKENS"
 HIST="--history $HISTORY"
 SEEDS="42 43 44 45 46"
-SAVE="--save-models $O/models --save-prefix $LABEL"
+SAVE="--save-models $O/models --run-label $LABEL --save-prefix $LABEL"
 stage() {  # name, limit in minutes, command
   local n=$1 m=$2 t=$SECONDS; shift 2
   echo "$n started" >> $O/status.txt
@@ -74,7 +74,7 @@ stage tabular96 40 python $S/run_challenger.py $JUDGE --device cuda --archs tabm
 stage sequence96 130 python $S/run_challenger.py $JUDGE --device cuda --archs seq ft fused sard $TOK $HIST --tune 8 --seeds $SEEDS --epochs 40 \
   --batch-size 512 --blend $SAVE-sequence96 --out-dir $O/sequence96
 # 7. The federated models on the study's features, and the same comparison for them
-stage federated 20 python $S/fit_federated.py $FRAME --cutoff $CUTOFF --full --out-dir $O/federated
+stage federated 20 python $S/fit_federated.py $FRAME --cutoff $CUTOFF --run-label $LABEL --full --out-dir $O/federated
 stage federated_judged 15 python $S/run_challenger.py $JUDGE --archs --external federated_lr=$O/federated/federated_lr \
   --external fedprox=$O/federated/fedprox $SAVE-federated --out-dir $O/federated_judged
 # 8. Every model above was saved and loads (nothing is registered)

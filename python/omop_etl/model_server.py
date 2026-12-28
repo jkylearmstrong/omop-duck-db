@@ -9,7 +9,8 @@ A single process on this computer that loads models from a :mod:`omop_etl.regist
 Request                     Answer
 ==========================  ==========================================================================================
 ``GET /health``             versions and the models in memory
-``GET /models``             id, role, inputs, file hash and headline results; no site results
+``GET /models``             id, role, labels, file hash and headline results; no site results. ``?family=tree&track=deep``
+                            picks by the labels of :mod:`omop_etl.model_labels`
 ``POST /score/patient``     one stay in; one object per registered model out, whatever happened to it
 ``POST /score``             many stays, one model (``model_id`` or ``"champion"``)
 ``POST /load``, ``/unload`` load a model early, or free its memory
@@ -42,8 +43,11 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+from urllib.parse import parse_qs
 
 import numpy as np
+
+from omop_etl.model_labels import LabelError, check_filters, labels_of, matches
 
 __all__ = ["ModelServerError", "ModelService", "make_server", "serve", "block_outgoing_connections", "build_stay", "score_patient", "TOKEN_ENV"]
 
@@ -251,17 +255,25 @@ class ModelService:
         return {"status": "ok", "experimental": True, "package_version": __version__, "registered": len(self._records()),
                 "loaded": sorted(k for k, _ in self._loaded)}
 
-    def models(self) -> dict[str, Any]:
-        rows = []
-        for k, rec in self._records().items():
+    def _choose(self, records: Mapping[str, Any], filters: Mapping[str, Any]) -> list[str]:
+        try:
+            chosen = check_filters(filters, records.values())
+        except LabelError as exc:
+            raise ModelServerError(str(exc)) from None
+        return [k for k, rec in records.items() if matches(rec, chosen)]
+
+    def models(self, filters: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        rows, records = [], self._records()
+        for k in self._choose(records, filters or {}):
+            rec = records[k]
             try:
                 note = json.loads((self.root / rec["path"] / "manifest.json").read_text(encoding="utf-8")).get("record") or {}
             except (OSError, ValueError):
                 note = {}
-            rows.append({**self._identity(k, rec), "family": note.get("family", "not recorded"), "fit": note.get("fit", "not recorded"),
-                         "inputs": note.get("inputs", "not recorded"), "known_at": note.get("known_at", "not recorded"),
+            rows.append({**self._identity(k, rec), "labels": labels_of(rec), "members": (rec.get("labels") or {}).get("members"),
+                         "fit": note.get("fit", "not recorded"), "known_at": note.get("known_at", "not recorded"),
                          "results": _headline(rec.get("evaluation")), "loaded": (k, rec["manifest_sha256"]) in self._loaded})
-        return {"experimental": True, "models": rows}
+        return {"experimental": True, "counts": {"registered": len(records), "chosen": len(rows)}, "models": rows}
 
     def _one(self, model_id: str, rec: Mapping[str, Any], stays: Sequence[Mapping[str, Any]], allow_research: bool) -> list[dict[str, Any]]:
         """One result per stay: ``status``, ``risk``, ``inputs_used``, ``values_missing``, ``reason``."""
@@ -308,11 +320,13 @@ class ModelService:
                 ids = list(records)
             elif isinstance(wanted, list) and wanted and all(isinstance(w, str) for w in wanted):
                 ids = list(dict.fromkeys(self._pick(records, w) for w in wanted))
+            elif isinstance(wanted, dict) and wanted:
+                ids = self._choose(records, wanted)
             else:
-                raise ModelServerError('models must be "all" or a list of model ids.')
-            rows = [{**self._identity(k, records[k]), **self._one(k, records[k], [stay], allow)[0]} for k in ids]
+                raise ModelServerError('models must be "all", a list of model ids, or labels such as {"family": ["tree"]}.')
+            rows = [{**self._identity(k, records[k]), "labels": labels_of(records[k]), **self._one(k, records[k], [stay], allow)[0]} for k in ids]
         counts = {s: sum(r["status"] == s for r in rows) for s in ("ok", "missing_inputs", "failed", "not_scored")}
-        return {"request_ref": ref, "experimental": True, "counts": {"registered": len(records), **counts}, "models": rows}
+        return {"request_ref": ref, "experimental": True, "counts": {"registered": len(records), "chosen": len(rows), **counts}, "models": rows}
 
     def score(self, body: Mapping[str, Any]) -> dict[str, Any]:
         _fields(body, {"model_id", "allow_research", "stays"}, {"model_id", "stays"})
@@ -328,7 +342,7 @@ class ModelService:
             raise ModelServerError(f"{k} is not scored: {whole}.", 403)
         if whole.startswith(("load_failed", "score_failed")):
             raise ModelServerError(f"{k} could not score: {whole}. No other model was used.", 500)
-        return {**self._identity(k, records[k]), "experimental": True, "results": rows}
+        return {**self._identity(k, records[k]), "labels": labels_of(records[k]), "experimental": True, "results": rows}
 
     def load(self, body: Mapping[str, Any]) -> dict[str, Any]:
         _fields(body, {"model_id"}, {"model_id"})
@@ -389,7 +403,7 @@ def make_server(service: ModelService, token: str | None = None, *, port: int = 
         raise ModelServerError(f"set ${TOKEN_ENV} to a token of at least {MIN_TOKEN_LENGTH} characters: "
                                "python -c \"import secrets; print(secrets.token_urlsafe(32))\"")
     expected = b"Bearer " + token.encode("ascii")
-    routes = {("GET", "/health"): lambda _: service.health(), ("GET", "/models"): lambda _: service.models(),
+    routes = {("GET", "/health"): lambda _: service.health(), ("GET", "/models"): service.models,
               ("POST", "/score/patient"): service.score_patient, ("POST", "/score"): service.score, ("POST", "/load"): service.load,
               ("POST", "/unload"): service.unload}
 
@@ -419,20 +433,21 @@ def make_server(service: ModelService, token: str | None = None, *, port: int = 
         def _handle(self, method: str) -> None:
             t0, answer = time.perf_counter(), None
             got = self.headers.get_all("Authorization") or []
-            route = routes.get((method, self.path))
+            path, _, query = self.path.partition("?")
+            route = routes.get((method, path)) if not query or path == "/models" else None
             if len(got) != 1 or not hmac.compare_digest(got[0].encode("latin-1", "replace"), expected):
                 code, doc = 401, {"error": "unauthorized"}
             elif route is None:
                 code, doc = 404, {"error": "no such request"}
             else:
                 try:
-                    code, doc = 200, route(self._body() if method == "POST" else None)
+                    code, doc = 200, route(self._body() if method == "POST" else parse_qs(query, keep_blank_values=True))
                     answer = doc
                 except ModelServerError as exc:
                     code, doc = exc.status, {"error": str(exc)}
                 except Exception as exc:  # the text of an unexpected error could hold a value: only its type is given
                     code, doc = 500, {"error": f"internal error: {type(exc).__name__}"}
-            service.write_log(self.path if route is not None else "other", code, time.perf_counter() - t0, answer)
+            service.write_log(path if route is not None else "other", code, time.perf_counter() - t0, answer)
             self._send(code, doc)
 
         def do_GET(self) -> None:
@@ -530,12 +545,13 @@ def build_stay(con: Any, *, person_id: int, admit_date: Any, discharge_date: Any
     return out
 
 
-def score_patient(stay: Mapping[str, Any], *, port: int = 8765, token: str | None = None, models: str | Sequence[str] = "all",
+def score_patient(stay: Mapping[str, Any], *, port: int = 8765, token: str | None = None, models: str | Sequence[str] | Mapping[str, Any] = "all",
                   allow_research: bool = False, request_ref: str | None = None, timeout: float = 600.0) -> dict[str, Any]:
-    """Sends one stay to the server on this computer and returns its answer. Do not use a patient identifier as ``request_ref``."""
+    """Sends one stay to the server on this computer and returns its answer. ``models`` is ``"all"``,
+    a list of ids, or labels such as ``{"family": ["tree", "blend"], "track": "deep"}``. Do not use a patient identifier as ``request_ref``."""
     import http.client
 
-    body = json.dumps({"request_ref": request_ref, "models": models if isinstance(models, str) else list(models), "allow_research": allow_research,
+    body = json.dumps({"request_ref": request_ref, "models": models if isinstance(models, (str, dict)) else list(models), "allow_research": allow_research,
                        "stay": dict(stay)}, allow_nan=False)
     con = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)  # not urllib: it would send the stay to a configured proxy
     try:

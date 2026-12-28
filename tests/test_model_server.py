@@ -162,9 +162,9 @@ def test_one_patient_in_one_object_per_model_out(world):
     assert [m["model_id"] for m in doc["models"]] == list(models) and len(models) == 32
     st = _status(doc)
     assert {k for k, s in st.items() if s != "ok"} == {"broken", "old-champion"}, [m for m in doc["models"] if m["status"] == "failed"]
-    assert doc["counts"] == {"registered": 32, "ok": 30, "missing_inputs": 0, "failed": 1, "not_scored": 1}
+    assert doc["counts"] == {"registered": 32, "chosen": 32, "ok": 30, "missing_inputs": 0, "failed": 1, "not_scored": 1}
     for m in doc["models"]:
-        assert set(m) == {"model_id", "role", "version", "fingerprint", "status", "risk", "inputs_used", "values_missing", "reason"}
+        assert set(m) == {"model_id", "role", "version", "fingerprint", "labels", "status", "risk", "inputs_used", "values_missing", "reason"}
         assert m["role"] == models[m["model_id"]]["status"] and m["fingerprint"] == "sha256:" + models[m["model_id"]]["manifest_sha256"]
         if m["status"] == "ok":
             assert abs(m["risk"] - _direct(world, m["model_id"], world["stay"])) < 1e-6 and m["values_missing"] == 0 and m["reason"] is None
@@ -297,8 +297,8 @@ def test_token_address_and_plain_requests(world, monkeypatch):
     rows = _raw(world, "GET", "/models")[1]["models"]
     assert len(rows) == 32 and "worst" not in json.dumps(rows) and "Site" not in json.dumps(rows)
     seq = next(r for r in rows if r["model_id"] == "T1-main-seq")
-    assert set(seq["results"]) == {"auroc", "brier", "slope"} and seq["inputs"] == ["study features", "encounter fields", "daily events"]
-    assert next(r for r in rows if r["role"] == "champion")["inputs"] == "not recorded"
+    assert set(seq["results"]) == {"auroc", "brier", "slope"} and seq["labels"]["inputs"] == ["study features", "encounter fields", "daily events"]
+    assert next(r for r in rows if r["role"] == "champion")["labels"]["inputs"] == "not labelled"
     assert _raw(world, "POST", "/load", {"model_id": "T1-main-seq"})[1]["check"] == "files and risks"
     assert "T1-main-seq" in _raw(world, "GET", "/health")[1]["loaded"]
     assert _raw(world, "POST", "/unload", {"model_id": "T1-main-seq"})[1] == {"unloaded": 1}

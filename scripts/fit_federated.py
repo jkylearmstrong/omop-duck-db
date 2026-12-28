@@ -39,6 +39,7 @@ from omop_etl.challenger import heldout_report, load_study_frame, temporal_split
 from omop_etl.champion import _dtype  # noqa: E402
 from omop_etl.federated_learning import federated_logistic_regression  # noqa: E402
 from omop_etl.model_bundle import load_model_bundle, write_model_bundle  # noqa: E402
+from omop_etl.model_labels import labels_for, run_origin  # noqa: E402
 from omop_etl.study_report import prepare_model_matrix  # noqa: E402
 
 LICENSE = "UNLICENSED (private: fitted on patient data)"
@@ -116,7 +117,7 @@ def save_network(model, mean, sd, path):
     export_onnx(Scorer(), {"x": torch.zeros((3, len(mean)), dtype=torch.float64)}, path)
 
 
-def fit_and_save(name, X, y, sites, dates, rows, out, a, version):
+def fit_and_save(name, X, y, sites, dates, rows, out, a, version, origin):
     """Fits model ``name`` on ``rows``, writes the bundle to ``out`` and checks that it gives the fitted model's probabilities."""
     order = rows[np.argsort(dates[rows], kind="stable")]
     raw = [X.iloc[order[sites[order] == s]].to_numpy("float64") for s in sorted(set(sites[rows]))]
@@ -143,9 +144,10 @@ def fit_and_save(name, X, y, sites, dates, rows, out, a, version):
             file = Path(tmp) / "fedprox.onnx"
             save_network(model, mean, sd, file)
             comp = {"name": "FedProx network", "kind": "onnx", "file": str(file), "filename": "fedprox.onnx", "input": "named"}
-        record = {"recipe": name, "family": "federated", "params": {k: v for k, v in facts.items() if k != "validation_loss_per_round"}, "inputs": ["study features"],
-                  "known_at": {"study features": "discharge"}, "fit": "all stays" if len(rows) == len(y) else f"stays admitted before {a.cutoff}",
-                  "origin": {"package_version": __version__, "cutoff": a.cutoff}}
+        known = {"study features": "discharge"}
+        record = {"recipe": name, "labels": labels_for(name, known, training="federated"), "params": {k: v for k, v in facts.items() if k != "validation_loss_per_round"},
+                  "seeds": [a.seed], "runtime": ["NumPy" if name == "federated_lr" else "ONNX Runtime"], "inputs": list(known), "known_at": known,
+                  "fit": "all stays" if len(rows) == len(y) else f"stays admitted before {a.cutoff}", "origin": origin}
         write_model_bundle(out, components=[comp], record=record, **kw)
     diff = float(np.max(np.abs(score(out, pd.DataFrame(raw[0][:5000], columns=X.columns)) - expect)))
     if diff > CHECK_TOL:
@@ -176,6 +178,7 @@ def main(argv=None) -> int:
     p.add_argument("--mu", type=float, default=0.01, help="FedProx strength; 0 is FedAvg")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--full", action="store_true", help="also save both models fitted on every stay (not judged: no held-out stays are left)")
+    p.add_argument("--run-label", help="the run's name, sealed into the bundles (default: the name of --out-dir)")
     p.add_argument("--out-dir", required=True, help="private folder for bundles, scores and the summary")
     a = p.parse_args(argv)
     out = Path(a.out_dir)
@@ -189,13 +192,14 @@ def main(argv=None) -> int:
     sites, dates = df["site_anon"].astype(str).to_numpy(), pd.to_datetime(df["admit_date"]).to_numpy()
     summary = {"package_version": __version__, "cutoff": a.cutoff, "n_heldout": int(len(te)), "models": {}}
     keys = [c for c in ("site_anon", "visit_occurrence_id") if c in df.columns]
+    origin = run_origin(a.run_label or out.resolve().name, a.cutoff, X, y, Path(__file__).resolve().parents[1])
     for name in a.models:
         t0 = time.time()
-        prov = fit_and_save(name, X, y, sites, dates, tr, out / name, a, f"1-pre_{a.cutoff}")
+        prov = fit_and_save(name, X, y, sites, dates, tr, out / name, a, f"1-pre_{a.cutoff}", origin)
         prob = score(out / name, X.iloc[te])
         df.iloc[te][keys].reset_index(drop=True).assign(p=prob).to_parquet(out / f"{name}_heldout.parquet")  # row-level: private
         if a.full:
-            fit_and_save(name, X, y, sites, dates, np.arange(len(y)), out / f"{name}_all_stays", a, "1")
+            fit_and_save(name, X, y, sites, dates, np.arange(len(y)), out / f"{name}_all_stays", a, "1", origin)
         summary["models"][name] = {**prov, "heldout": heldout_report(y[te], prob), "seconds": round(time.time() - t0, 1)}
         print(f"{name}: held-out AUROC {summary['models'][name]['heldout']['auroc']:.3f}, {summary['models'][name]['seconds']} s", flush=True)
     (out / "federated_summary.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")

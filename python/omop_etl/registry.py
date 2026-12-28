@@ -41,7 +41,9 @@ from typing import Any, Iterator, Mapping, Sequence
 import numpy as np
 import pandas as pd
 
-__all__ = ["DEFAULT_CRITERIA", "RegistryError", "register", "nominate", "load_registered", "list_models", "champion", "check_promotion", "feature_drift", "promote", "rollback",
+from omop_etl.model_labels import TRACKS, check_filters, check_labels, labels_of, matches
+
+__all__ = ["DEFAULT_CRITERIA", "RegistryError", "register", "set_labels", "nominate", "load_registered", "list_models", "champion", "check_promotion", "feature_drift", "promote", "rollback",
            "verify", "load_registry", "bundle_fingerprint", "verify_copy"]
 
 #: Proposed promotion thresholds (plan of 2026-12-02); the study team sets the final numbers.
@@ -68,6 +70,8 @@ DEFAULT_CRITERIA: dict[str, Any] = {
 REGISTRY_SCHEMA_VERSION = 2  # 2: research status, stored risks of made-up rows
 LOCK_TIMEOUT = 60.0  # seconds to wait for another process that is changing the registry
 RISK_TOLERANCE = 1e-5  # largest accepted difference of a made-up row's risk between two machines
+
+_LABEL_COLUMNS = ("family", "method", "training", "inputs", "available_at", "track", "run")
 
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
@@ -162,8 +166,17 @@ def _not_eligible(record: Mapping[str, Any] | None) -> str | None:
     return None
 
 
+def _own_labels(manifest: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The labels sealed in a bundle, with its run; ``None`` for a bundle from before the labels."""
+    rec = manifest.get("record") or {}
+    if not rec.get("labels"):
+        return None
+    check_labels(rec["labels"])
+    return {**rec["labels"], "run": (rec.get("origin") or {}).get("run")}
+
+
 def _add(root: Path, reg: dict[str, Any], bundle_dir: str | Path, *, model_id: str, by: str, reason: str, evaluation: Mapping[str, Any] | None,
-         status: str) -> dict[str, Any]:
+         status: str, track: str | None = None) -> dict[str, Any]:
     """Copies and records one bundle in ``reg``; the caller holds the lock and saves."""
     from omop_etl.model_bundle import load_model_bundle
 
@@ -171,6 +184,8 @@ def _add(root: Path, reg: dict[str, Any], bundle_dir: str | Path, *, model_id: s
         raise ValueError("model_id: letters, digits, '.', '_' or '-', at most 64 characters.")
     if status not in ("challenger", "research"):
         raise ValueError("status must be 'challenger' or 'research'.")
+    if track not in (None, *TRACKS):
+        raise ValueError(f"track must be one of {TRACKS}.")
     if model_id in reg["models"]:
         raise RegistryError(f"{model_id!r} is already registered.")
     dest, incoming = root / "models" / model_id, root / "models" / f".incoming-{model_id}"
@@ -199,21 +214,21 @@ def _add(root: Path, reg: dict[str, Any], bundle_dir: str | Path, *, model_id: s
     reg["models"][model_id] = {"status": status, "path": f"models/{model_id}", "manifest_sha256": _file_sha(dest / "manifest.json"),
                                "name": manifest.get("name"), "version": manifest.get("version"),
                                "feature_spec_sha256": manifest.get("feature_spec_sha256"), "registered": _now(), "evaluation": evaluation,
-                               "probe_scores": probe}
-    _event(reg, "register", model_id, by, reason, status=status)
+                               "probe_scores": probe, "labels": _own_labels(manifest), "track": track}
+    _event(reg, "register", model_id, by, reason, status=status, track=track)
     return reg["models"][model_id]
 
 
 def register(root: str | Path, bundle_dir: str | Path, *, model_id: str, by: str, reason: str = "",
-             evaluation: Mapping[str, Any] | str | Path | None = None, status: str = "challenger") -> dict[str, Any]:
+             evaluation: Mapping[str, Any] | str | Path | None = None, status: str = "challenger", track: str | None = None) -> dict[str, Any]:
     """Copy ``bundle_dir`` into the registry as ``model_id``, a ``challenger`` or (``status="research"``) a research model. The bundle must
     load with its hashes verified. A bundle whose manifest says that it was fitted on part of the stays, or needs inputs that are not known at
-    discharge, is refused as a challenger."""
+    discharge, is refused as a challenger. ``track`` is ``traditional`` or ``deep`` (:mod:`omop_etl.model_labels`)."""
     root = Path(root)
     ev = json.loads(Path(evaluation).read_text(encoding="utf-8")) if isinstance(evaluation, (str, Path)) else (dict(evaluation) if evaluation else None)
     with _locked(root):
         reg = load_registry(root)
-        rec = _add(root, reg, bundle_dir, model_id=model_id, by=by, reason=reason, evaluation=ev, status=status)
+        rec = _add(root, reg, bundle_dir, model_id=model_id, by=by, reason=reason, evaluation=ev, status=status, track=track)
         _save(root, reg)
     return rec
 
@@ -234,8 +249,9 @@ def check_run(run_dir: str | Path, *, expect: int | None = None) -> dict[str, di
             doc = json.loads((d / f"{n}.json").read_text(encoding="utf-8"))
             if doc.get("model_id") != n or not _ID.match(n):
                 raise ValueError("the evaluation file names another model")
-            load_model_bundle(d / n)
-            found[n] = {"bundle": d / n, "sha": _file_sha(d / n / "manifest.json"),
+            if _own_labels(load_model_bundle(d / n).manifest) is None or doc.get("track") not in TRACKS:
+                raise ValueError("the model has no labels")
+            found[n] = {"bundle": d / n, "sha": _file_sha(d / n / "manifest.json"), "track": doc["track"],
                         "evaluation": {**doc["evaluation"], "max_difference_from_fitted": doc.get("max_difference_from_fitted")}}
         except Exception as exc:  # a damaged file of any kind: listed with the others
             bad.append(f"{n}: {exc}")
@@ -261,7 +277,7 @@ def register_run(root: str | Path, run_dir: str | Path, *, by: str, reason: str 
         try:
             for n, m in found.items():
                 if n not in same:
-                    _add(root, reg, m["bundle"], model_id=n, by=by, reason=reason, evaluation=m["evaluation"], status="research")
+                    _add(root, reg, m["bundle"], model_id=n, by=by, reason=reason, evaluation=m["evaluation"], status="research", track=m["track"])
                     added.append(n)
             if added:
                 _save(root, reg)
@@ -270,6 +286,33 @@ def register_run(root: str | Path, run_dir: str | Path, *, by: str, reason: str 
                 shutil.rmtree(root / "models" / n, ignore_errors=True)
             raise
     return {"registered": added, "already": same}
+
+
+def set_labels(root: str | Path, model_id: str, *, by: str, reason: str, track: str | None = None, labels: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Changes a model's ``track``, or gives ``labels`` (``family``, ``method``, ``training``, ``inputs``, ``available_at``) to a bundle whose
+    file has none; those are marked ``added_later``. Labels in the file cannot be changed. The change is logged, the files are not touched."""
+    root = Path(root)
+    if track is None and labels is None:
+        raise ValueError("give a track or labels.")
+    if track not in (None, *TRACKS):
+        raise ValueError(f"track must be one of {TRACKS}.")
+    with _locked(root):
+        reg = load_registry(root)
+        rec = reg["models"].get(model_id)
+        if rec is None:
+            raise RegistryError(f"{model_id!r} is not registered.")
+        if labels is not None:
+            if set(labels) - {"family", "method", "training", "inputs", "available_at"}:
+                raise ValueError("labels: family, method, training, inputs and available_at.")
+            check_labels(labels)
+            if rec.get("labels") and not rec["labels"].get("added_later"):
+                raise RegistryError(f"{model_id!r} has its labels in its file; they cannot be changed.")
+            rec["labels"] = {**dict(labels), "added_later": True}
+        if track is not None:
+            rec["track"] = track
+        _event(reg, "label", model_id, by, reason, track=rec.get("track"), labels=dict(labels) if labels else None)
+        _save(root, reg)
+    return rec
 
 
 def nominate(root: str | Path, model_id: str, *, by: str, reason: str) -> dict[str, Any]:
@@ -368,11 +411,18 @@ def champion_identity(bundle_dir: str | Path, expected: Mapping[str, Any] | str 
     return {k: fp[k] for k in ("manifest_sha256", "fitted_with_xgboost", "scored_with_xgboost", "check")}
 
 
-def list_models(root: str | Path) -> pd.DataFrame:
-    reg = load_registry(root)
-    rows = [{"model": k, "status": v["status"], "name": v.get("name"), "version": v.get("version"), "registered": v.get("registered")}
-            for k, v in reg["models"].items()]
-    return pd.DataFrame(rows, columns=["model", "status", "name", "version", "registered"])
+def list_models(root: str | Path, **filters: Any) -> pd.DataFrame:
+    """One row per model with its labels. ``filters`` picks by :data:`omop_etl.model_labels.FILTERS`, for example ``family="tree"`` or
+    ``role=["champion", "challenger"]``; an unknown label or value raises."""
+    models = load_registry(root)["models"]
+    chosen = check_filters(filters, models.values())
+    rows = []
+    for k, v in models.items():
+        if matches(v, chosen):
+            lab = labels_of(v)
+            rows.append({"model": k, "status": v["status"], "name": v.get("name"), "version": v.get("version"), "registered": v.get("registered"),
+                         **{c: ", ".join(lab[c]) if isinstance(lab[c], list) else lab[c] for c in _LABEL_COLUMNS}})
+    return pd.DataFrame(rows, columns=["model", "status", "name", "version", "registered", *_LABEL_COLUMNS])
 
 
 def champion(root: str | Path) -> str | None:

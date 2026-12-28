@@ -44,6 +44,13 @@
     called inferred. "Differ in the last digits" is gone, because refits on another device or library version can differ by more.
   - "How every model was judged" names the prediction time, the handling of missing values, the search budget and where the code is.
   - A warning lists package versions in the config's texts that are not the version rendering the report.
+- **Labels for registered models** (Python, experimental: `omop_etl.model_labels`). With 28 models from one run, a registry needs more than an id to find one. Every saved model now carries its
+  family (linear, tree, network, sequence, blend or agent), method, training (pooled or federated), inputs and whether all of them are known at discharge or only after billing, sealed in its file with
+  the run, the code commit and a hash of the study matrix and outcomes it was fitted on. The registry adds the track (traditional or deep), which only sorts models.
+  - `omop-duckdb registry list --family tree --available-at discharge`, `GET /models?family=tree` and `"models": {"family": ["tree"]}` in `POST /score/patient` pick models by label. An unknown label or
+    value is an error, so a typing mistake does not look like an empty registry, and the server says how many of the registered models were chosen.
+  - `registry label` labels a model whose file is older than the labels, marked `added_later`, and changes a track. Each change is logged; labels in a file cannot be changed.
+  - `registry register-run` refuses a model without labels. `run_challenger.py` and `fit_federated.py` have a new option `--run-label`.
 - **Missing-data rule of the model server.** A model that fails, lacks an input or may not score has `risk: null`, its status and the reason, in every request. It is never given the champion's risk, so a
   shadow comparison counts it as missing. There is no fallback setting.
 

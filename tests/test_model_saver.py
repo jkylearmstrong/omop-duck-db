@@ -22,6 +22,7 @@ from omop_etl.chronosite_net import fit_predict_chronosite  # noqa: E402
 from omop_etl.deep_models import make_mlp_fit_predict  # noqa: E402
 from omop_etl.gbm_models import make_gbm_fit_predict  # noqa: E402
 from omop_etl.model_bundle import BundleIntegrityError, load_model_bundle, score_cohort  # noqa: E402
+from omop_etl.model_labels import LabelError  # noqa: E402
 from omop_etl.study_report import study_fit_predict  # noqa: E402
 
 N, F, TR = 700, 9, 500
@@ -62,7 +63,8 @@ def _network(arch, seeds=(1, 2), **kw):
     return caps, np.mean(ps, axis=0)
 
 
-def _saved(tmp_path, part, expected, tol=1e-6):
+def _saved(tmp_path, part, expected, method, tol=1e-6):
+    part.method = method
     b = MS.save_model(tmp_path / "b", [(part, 1.0)], feature_spec=SPEC, name="demo", version="1")
     p, diff = MS.check_saved(b, expected, X[TR:], INPUTS, tol=tol)
     assert diff <= tol and len(p) == N - TR
@@ -74,7 +76,7 @@ def _saved(tmp_path, part, expected, tol=1e-6):
 @pytest.mark.parametrize("arch", ["mlp", "resnet", "tabm", "ft", "seq", "sard", "fused"])
 def test_networks(tmp_path, vocab, arch):
     caps, p = _network(arch)
-    b = _saved(tmp_path, MS.network_part("net", caps, tmp_path, **vocab), p)
+    b = _saved(tmp_path, MS.network_part("net", caps, tmp_path, **vocab), p, arch)
     assert b.needs == {"seq": ["stay_tokens"], "sard": ["history_tokens", "history_days"],
                        "fused": ["stay_tokens", "history_tokens", "history_days"]}.get(arch, [])
     assert b.manifest["bundle_schema_version"] == 2 and "torch" not in json.dumps(b.record).lower()
@@ -92,7 +94,7 @@ def test_networks(tmp_path, vocab, arch):
 @pytest.mark.parametrize("extra", [dict(pretrain_epochs=1), dict(distill=0.15, distill_epochs=1)])
 def test_networks_with_pretraining_or_a_teacher(tmp_path, vocab, extra):
     caps, p = _network("fused", seeds=(3,), **extra)
-    _saved(tmp_path, MS.network_part("net", caps, tmp_path, **vocab), p)
+    _saved(tmp_path, MS.network_part("net", caps, tmp_path, **vocab), p, "fused")
 
 
 def test_captured_networks_hold_no_patient_rows():
@@ -110,7 +112,7 @@ def test_chronosite(tmp_path, vocab, tokens):
         r = fit_predict_chronosite(X[:TR], Y[:TR], SITE[:TR], X[TR:], sites_test=SITE[TR:], epochs=2, random_state=s, device="cpu", capture=caps, **kw)
         assert np.array_equal(plain.probabilities_30d, r.probabilities_30d)
         ps.append(r.probabilities_30d)
-    b = _saved(tmp_path, MS.chronosite_part("chronosite", caps, tmp_path, stay_vocabulary=vocab["stay_vocabulary"]), np.mean(ps, axis=0))
+    b = _saved(tmp_path, MS.chronosite_part("chronosite", caps, tmp_path, stay_vocabulary=vocab["stay_vocabulary"]), np.mean(ps, axis=0), "chronosite")
     assert b.sites == ["A", "B", "C"] and ("stay_tokens" in b.needs) == tokens
     with pytest.raises(ValueError, match="not trained on every site"):
         b.predict_proba(X[TR:], inputs={**INPUTS, "site": np.full(N - TR, "Z")})
@@ -123,7 +125,7 @@ def test_chronosite(tmp_path, vocab, tokens):
 def test_the_studys_own_models(tmp_path, model, config, tol):
     f = study_fit_predict(model, config)
     p = f(X[:TR], Y[:TR], X[TR:])
-    b = _saved(tmp_path, MS.study_part("study", [f.fitted], tmp_path), p, tol=tol)
+    b = _saved(tmp_path, MS.study_part("study", [f.fitted], tmp_path), p, "logistic_regression", tol=tol)
     assert b.needs == [] and b.groups[0]["fill"] is not None
 
 
@@ -135,8 +137,8 @@ def test_a_blend_keeps_each_members_own_steps(tmp_path, vocab):
     lr = study_fit_predict("Logistic Regression", "C=0.1")
     p_l = lr(X[:TR, 3:], Y[:TR], X[TR:, 3:])
     parts = [MS.xgboost_part("xgb", caps_x, tmp_path), MS.network_part("seq", caps_s, tmp_path, **vocab), MS.study_part("lr", [lr.fitted], tmp_path)]
-    for part in parts:
-        part.calibration = dict(CAL)
+    for part, method in zip(parts, ("xgboost", "seq", "logistic_regression")):
+        part.calibration, part.method = dict(CAL), method
     parts[2].columns = NAMES[3:]
     want = 0.5 * prevalence_shift(p_x, 0.1, 0.5) + 0.25 * prevalence_shift(p_s, 0.1, 0.5) + 0.25 * prevalence_shift(p_l, 0.1, 0.5)
     b = MS.save_model(tmp_path / "b", list(zip(parts, (2, 1, 1))), feature_spec=SPEC, name="demo", version="1", record={"fit": "all stays"})
@@ -146,6 +148,10 @@ def test_a_blend_keeps_each_members_own_steps(tmp_path, vocab):
     df = pd.DataFrame(X[TR:], columns=NAMES)
     assert np.allclose(score_cohort(b, df, key_columns=[], inputs=INPUTS)["prob"], p) and np.allclose(score_cohort(b, df, key_columns=[], X_seq=INPUTS["stay_tokens"])["prob"], p)
     assert b.record["runtime"] == ["NumPy", "ONNX Runtime", "XGBoost"] and b.record["known_at"] == {"study features": "discharge", "daily events": "discharge"}
+    assert b.record["labels"]["family"] == "blend" and [(m["name"], m["weight"], m["family"]) for m in b.record["labels"]["members"]] == [("xgb", 0.5, "tree"), ("seq", 0.25, "sequence"), ("lr", 0.25, "linear")]
+    parts[0].method = ""
+    with pytest.raises(LabelError, match="must be one of"):  # a model without labels is not saved
+        MS.save_model(tmp_path / "c", [(parts[0], 1.0)], feature_spec=SPEC, name="demo", version="1")
     with pytest.raises(MS.ModelSaveError, match="differs from the fitted model"):
         MS.check_saved(b, want + 0.01, X[TR:], INPUTS)
     with pytest.raises(MS.ModelSaveError, match="already saved"):

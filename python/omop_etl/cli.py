@@ -261,13 +261,21 @@ def create_parser() -> argparse.ArgumentParser:
     rta.add_argument("--capacity", action="append", default=[], metavar="TIER=PER_PERIOD", help="Cases per period a tier's team can handle.")
     rta.add_argument("--periods", type=int, default=1, help="Days/weeks covered by the scores (for the capacity check).")
 
-    rg = subparsers.add_parser("registry", help="Champion-challenger model registry: register, register-run, nominate, check, promote, rollback, list, verify, fingerprint, verify-copy.")
+    rg = subparsers.add_parser("registry", help="Champion-challenger model registry: register, register-run, label, nominate, check, promote, rollback, list, verify, fingerprint, verify-copy.")
     rg_sub = rg.add_subparsers(dest="registry_command", required=True)
     rgr = rg_sub.add_parser("register", help="Copy a model bundle into the registry as a challenger, or for research.")
     rgr.add_argument("--registry", required=True); rgr.add_argument("--bundle", required=True); rgr.add_argument("--id", required=True)
     rgr.add_argument("--by", required=True); rgr.add_argument("--reason", default="")
     rgr.add_argument("--evaluation", help="JSON file with the model's evaluation record (benchmark metrics, hashes).")
     rgr.add_argument("--status", choices=["challenger", "research"], default="challenger", help="A research model can be scored but never promoted.")
+    rgr.add_argument("--track", choices=["traditional", "deep"], help="Which body of work the model belongs to.")
+    rgk = rg_sub.add_parser("label", help="Set a model's track, or label a model whose file has no labels (logged).")
+    rgk.add_argument("--registry", required=True); rgk.add_argument("--id", required=True); rgk.add_argument("--by", required=True)
+    rgk.add_argument("--reason", required=True); rgk.add_argument("--track", choices=["traditional", "deep"])
+    rgk.add_argument("--method", help="For example xgboost; the family follows from it.")
+    rgk.add_argument("--training", choices=["pooled", "federated"], default="pooled")
+    rgk.add_argument("--inputs", nargs="+", help='For example "study features" "encounter fields".')
+    rgk.add_argument("--available-at", choices=["discharge", "billing"], help="When the last of its inputs is known.")
     rgu = rg_sub.add_parser("register-run", help="Register every model a run saved (run_challenger.py --save-models) for research, all or none.")
     rgu.add_argument("--registry"); rgu.add_argument("--dir", required=True); rgu.add_argument("--by"); rgu.add_argument("--reason", default="")
     rgu.add_argument("--expect", type=int, help="Number of models the run must hold.")
@@ -290,6 +298,8 @@ def create_parser() -> argparse.ArgumentParser:
     rgb.add_argument("--registry", required=True); rgb.add_argument("--by", required=True); rgb.add_argument("--reason", required=True)
     rgl = rg_sub.add_parser("list", help="Registered models and their status.")
     rgl.add_argument("--registry", required=True)
+    for _f in ("role", "family", "method", "training", "inputs", "available-at", "track", "run"):
+        rgl.add_argument(f"--{_f}", nargs="+", help="Only models with one of these values.")
     rgv = rg_sub.add_parser("verify", help="Re-check every registered bundle; exit 1 if any fails.")
     rgv.add_argument("--registry", required=True)
 
@@ -740,11 +750,12 @@ def handle_export(args: argparse.Namespace) -> int:
 
 
 def handle_registry(args: argparse.Namespace) -> int:
+    from omop_etl import model_labels as ML
     from omop_etl import registry as R
 
     cmd = args.registry_command
     if cmd == "register":
-        rec = R.register(args.registry, args.bundle, model_id=args.id, by=args.by, reason=args.reason, evaluation=args.evaluation, status=args.status)
+        rec = R.register(args.registry, args.bundle, model_id=args.id, by=args.by, reason=args.reason, evaluation=args.evaluation, status=args.status, track=args.track)
         print(f"registered {args.id} as {rec['status']}")
         return 0
     if cmd == "register-run":
@@ -793,7 +804,25 @@ def handle_registry(args: argparse.Namespace) -> int:
         print(f"{reg['champion']} is the champion again")
         return 0
     if cmd == "list":
-        print(R.list_models(args.registry).to_string(index=False))
+        try:
+            table = R.list_models(args.registry, **{f: getattr(args, f) for f in ML.FILTERS if getattr(args, f)})
+        except ML.LabelError as exc:
+            print(f"registry list: {exc}", file=sys.stderr)
+            return 2
+        print(table.to_string(index=False))
+        return 0
+    if cmd == "label":
+        given = [args.method, args.inputs, args.available_at]
+        try:
+            if any(given) and not all(given):
+                raise ML.LabelError("labels need --method, --inputs and --available-at together.")
+            labels = {"family": ML.METHODS.get(args.method), "method": args.method, "training": args.training, "inputs": args.inputs,
+                      "available_at": args.available_at} if all(given) else None
+            R.set_labels(args.registry, args.id, by=args.by, reason=args.reason, track=args.track, labels=labels)
+        except (R.RegistryError, ValueError) as exc:
+            print(f"registry label: {exc}", file=sys.stderr)
+            return 2
+        print(f"{args.id} labelled")
         return 0
     if cmd == "fingerprint":
         fp = R.bundle_fingerprint(args.bundle)
