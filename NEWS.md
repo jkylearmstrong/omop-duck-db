@@ -51,6 +51,8 @@
     value is an error, so a typing mistake does not look like an empty registry, and the server says how many of the registered models were chosen.
   - `registry label` labels a model whose file is older than the labels, marked `added_later`, and changes a track. Each change is logged; labels in a file cannot be changed.
   - `registry register-run` refuses a model without labels. `run_challenger.py` and `fit_federated.py` have a new option `--run-label`.
+- **Missing-data rule of the model server.** A model that fails, lacks an input or may not score has `risk: null`, its status and the reason, in every request. It is never given the champion's risk, so a
+  shadow comparison counts it as missing. There is no fallback setting.
 
 # omopduckdb 0.53.1
 

@@ -228,6 +228,38 @@ def test_research_models_need_permission_and_failures_have_no_substitute(world):
     assert _raw(world, "POST", "/score", {"model_id": "nobody", "stays": [world["stay"]]})[0] == 404
 
 
+def test_a_failed_model_is_missing_and_never_scored_by_the_champion(world, monkeypatch):
+    """The missing-data rule of shadow comparisons."""
+    before = {m["model_id"]: m for m in _ask(world, world["stay"])["models"]}
+    real = S._Model.risks
+
+    def breaks(*names):
+        gone = [world["service"]._loaded[k] for k in world["service"]._loaded if k[0] in names]
+        assert len(gone) == len(names)
+
+        def risks(self, rows):
+            if any(self is m for m in gone):
+                raise RuntimeError(MARK)
+            return real(self, rows)
+
+        monkeypatch.setattr(S._Model, "risks", risks)
+
+    for names in (("T1-main-seq", "challenger"), ("champion-now",)):  # models under comparison, then the champion itself
+        breaks(*names)
+        doc = _ask(world, world["stay"])
+        assert doc["counts"]["ok"] == 30 - len(names) and doc["counts"]["failed"] == 1 + len(names) and MARK not in json.dumps(doc)
+        for m in doc["models"]:
+            if m["model_id"] in names:
+                assert m["status"] == "failed" and m["risk"] is None and m["reason"] == "score_failed: RuntimeError"
+                assert (m["role"], m["fingerprint"]) == (before[m["model_id"]]["role"], before[m["model_id"]]["fingerprint"])
+            else:
+                assert m["status"] == before[m["model_id"]]["status"] and m["risk"] == before[m["model_id"]]["risk"]
+        code, err = _raw(world, "POST", "/score", {"model_id": names[0], "allow_research": True, "stays": [world["stay"]]})
+        assert code == 500 and set(err) == {"error"} and "No other model was used" in err["error"]
+    code, err = _raw(world, "POST", "/score", {"model_id": "champion", "stays": [world["stay"]]})
+    assert code == 500 and set(err) == {"error"}  # the champion fails: no challenger steps in
+
+
 def test_promotion_and_rollback_apply_to_the_next_request(world):
     ask = lambda: _raw(world, "POST", "/score", {"model_id": "champion", "stays": [world["stay"]]})[1]["model_id"]  # noqa: E731
     assert ask() == "champion-now"
