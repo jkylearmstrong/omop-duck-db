@@ -699,6 +699,8 @@ def comparison_facts(ledger: pd.DataFrame, *, config: Mapping[str, Any] | None =
         "champion_id": cfg.get("champion_id", "champion v1"),
         "champion_auroc": _r3(led["champion_auroc"].dropna().median()) if led["champion_auroc"].notna().any() else None,
         "n_models": int(len(led)), "n_passed": int(len(passing)),
+        "n_this_run": int(_in_this_run(led, cfg.get("label")).sum()), "n_combinations": int(led["family"].isin(["blend", "stacker"]).sum()),
+        "n_model_input_pairs": int(len(led[["arch", "inputs"]].drop_duplicates())),
         "best_passing": None if best is None else {"model_id": best["model_id"], "auroc": _r3(best["auroc"]), "auroc_delta": _r3(best["auroc_delta"]),
                                                    "auroc_delta_lo95": _r3(best["auroc_delta_lo95"]), "auroc_delta_hi95": _r3(best["auroc_delta_hi95"])},
         "best_alone_by_family": by_family,
@@ -759,6 +761,59 @@ def check_findings(findings: Sequence[str], facts: Mapping[str, Any], *, allowed
     return bad
 
 
+def _tuning_budget(tune: Mapping[str, Mapping[str, Any]]) -> str:
+    n = sorted({len(t.get("trials") or []) for t in tune.values()} - {0})
+    return "" if not n else f" Search budget: {n[0] if len(n) == 1 else f'{n[0]} to {n[-1]}'} trials per tuned network (table A1 of the appendix); the other models have no recorded search."
+
+
+def _feature_set_text(led: pd.DataFrame) -> str:
+    n = led["feature_set_hash"].dropna().astype(str).replace("", np.nan).nunique() if "feature_set_hash" in led else 0
+    return f" The ledger names the feature set of a result by its hash where the record holds one ({n} different)." if n else ""
+
+
+def _in_this_run(led: pd.DataFrame, label: Any) -> pd.Series:
+    """Rows fitted for this report: their run is named after the report's label (``C531``, ``C531_discharge``)."""
+    lab = str(label or "").strip()
+    runs = led["run"].fillna("").astype(str)
+    return (runs == lab) | runs.str.startswith(f"{lab}_") if lab else pd.Series(False, index=led.index)
+
+
+def _may_use_billing_codes(model_id: Any, inputs: Any, display_name: Any = None) -> bool:
+    return "encounter fields" in str(inputs or "") and not _fitted_without_billing_codes(model_id, display_name)
+
+
+def _other_versions(texts: Iterable[Any], version: str) -> list[str]:
+    """Package versions (x.y.z) that a person wrote into the config's texts and that are not the version rendering the report."""
+    found = {v for t in texts for v in re.findall(r"(?<![\w.])\d+\.\d+\.\d+(?![\w.]*\d)", str(t))}
+    return sorted(found - {str(version)})
+
+
+#: O/E limits of the promotion gate for the worst site (``group_oe_range`` in :mod:`omop_etl.registry`)
+_SITE_OE_LIMITS = (0.80, 1.25)
+
+#: the names ``run_challenger.py --loso`` gives its rows
+_LOSO_NAMES: dict[str, str] = {
+    "champion_config": "Comparator's settings, refitted without the site",
+    "champion_saw_site": "Comparator itself, fitted with the site (for reference)",
+    "mean_of": "Equal mean of the networks and trees fitted here",
+}
+
+
+def _loso_name(model: Any, name_map: Mapping[str, str]) -> str:
+    m = str(model)
+    return name_map.get(m) or _LOSO_NAMES.get(m) or ARCH_DISPLAY_NAMES.get(m, m)
+
+
+def _hidden_groups(recs: Mapping[str, Mapping[str, Any]], show: Sequence[str]) -> tuple[int | None, str]:
+    """The fewest events and non-events a patient group needs to be shown, and how many groups are not, from the first record with both."""
+    for m in show:
+        c = (recs.get(m) or {}).get("curves") or {}
+        if c.get("subgroups"):
+            hidden = [f"{b['hidden']} for {_SUBGROUP_LABELS.get(k, k)}" for k, b in c["subgroups"].items() if b.get("hidden")]
+            return c.get("min_group_events"), ", ".join(hidden)
+    return None, ""
+
+
 def _short_names(ids: Sequence[str], name_map: Mapping[str, str]) -> dict[str, str]:
     """Names for running text: the display name without its trailing brackets, as long as that still tells the models apart."""
     full = {m: name_map.get(str(m), str(m)) for m in ids}
@@ -783,7 +838,7 @@ def _outside_index_stay(inputs: Any) -> list[str]:
     return out
 
 
-def _summary_bullets(f: Mapping[str, Any], led: pd.DataFrame, names: Mapping[str, str]) -> list[str]:
+def _summary_bullets(f: Mapping[str, Any], led: pd.DataFrame, names: Mapping[str, str], name_map: Mapping[str, str] | None = None) -> list[str]:
     """What was asked and what was found, in at most five sentences. The models named in advance come before the best of all models,
     which was picked after the results were known."""
     row = {r["model_id"]: r for r in led.to_dict(orient="records")}
@@ -816,10 +871,12 @@ def _summary_bullets(f: Mapping[str, Any], led: pd.DataFrame, names: Mapping[str
     b = f.get("best_passing")
     if b and b["model_id"] not in (f.get("primary_comparisons") or []):
         why = _outside_index_stay(row[b["model_id"]]["inputs"])
-        out.append(f"The highest AUROC among the {f['n_passed']} of {f['n_models']} models that passed the gate is {b['auroc']:.3f}, from {disp(b['model_id'])}. It was picked "
+        if _may_use_billing_codes(b["model_id"], row[b["model_id"]]["inputs"], (name_map or {}).get(b["model_id"])):
+            why.append("may use billing codes (DRG) that are assigned after discharge")
+        out.append(f"The highest AUROC among the {f['n_passed']} of {f['n_models']} results that passed the gate is {b['auroc']:.3f}, from {disp(b['model_id'])}. It was picked "
                    "after the results were known, so expect less on new stays." + (f" It also {', and '.join(why)}." if why else ""))
     else:
-        out.append(f"{f['n_passed']} of {f['n_models']} models passed the promotion gate.")
+        out.append(f"{f['n_passed']} of {f['n_models']} results passed the promotion gate.")
     return out
 
 
@@ -900,6 +957,18 @@ def _question_sections(f: Mapping[str, Any], led: pd.DataFrame, recs: Mapping[st
         ans = f"Of the stays {who} flags, {100 * float(x['PPV']):.1f}% were followed by a readmission"
         ans += f", against {100 * float(x['Comparator PPV']):.1f}% for {champ}." if x["Comparator PPV"] != "" else "."
         section("What changes if the 10% of stays with the highest risk are flagged?", ans, ("table", top10))
+    nb = tables.get("D11")
+    nb = nb[nb["Model"].isin([disp(m) for m in head])] if nb is not None and len(nb) else pd.DataFrame()
+    if len(nb):
+        deltas = (curves(lead).get("net_benefit_delta") or {}).get("rows") or [] if lead else []
+        ans = None
+        if deltas:
+            each = "; ".join(f"{1000 * x['delta']:+.1f} at a threshold of {100 * x['threshold']:.0f}% ({1000 * x['delta_lo']:.1f} to {1000 * x['delta_hi']:.1f})" for x in deltas
+                             if None not in (_num(x.get("delta")), _num(x.get("delta_lo")), _num(x.get("delta_hi"))))
+            ans = f"Net benefit of {say(lead)} per 1,000 stays, against {champ}: {each}." if each else None
+        section("Is that worth acting on?", ans, ("p", "Net benefit counts the readmissions caught and subtracts the false alarms, weighted by the risk at which a stay would be flagged. "
+                                                  "It holds no cost of the follow-up, no staff limit and no estimate of how many readmissions the follow-up prevents, so a gain here does not show "
+                                                  "that a change of model pays off."), ("table", nb))
     # 5. sites and groups
     sr = curves(with_curves).get("site_range") or {} if with_curves else {}
     ans = None
@@ -907,9 +976,21 @@ def _question_sections(f: Mapping[str, Any], led: pd.DataFrame, recs: Mapping[st
         ans = f"Over the sites, the AUROC of {say(with_curves)} runs from {sr['auroc_range'][0]:.3f} to {sr['auroc_range'][1]:.3f}"
         ans += f" and observed / expected from {sr['oe_range'][0]:.2f} to {sr['oe_range'][1]:.2f}." if sr.get("oe_range") and None not in sr["oe_range"] else "."
     items = [loso] if isinstance(loso, Mapping) else list(loso or [])
-    t5 = pd.DataFrame([{"Fitted without the site it is judged on": disp(i.get("model", "comparator")), "Mean AUROC": _f(i.get("mean_auroc")), "Worst site": _f(i.get("worst_auroc")),
+    t5 = pd.DataFrame([{"Leave-one-site-out check": _loso_name(i.get("model", "comparator"), name_map), "Mean AUROC": _f(i.get("mean_auroc")), "Worst site": _f(i.get("worst_auroc")),
                         "O/E range": " to ".join(_f(v, 2) for v in i.get("oe_range") or [] if v is not None)} for i in items])
-    section("Does it hold at every site and in every patient group?", ans, ("table", t5) if len(t5) else None, fig("F6"))
+    lo_oe, hi_oe = _SITE_OE_LIMITS
+    unseen = [i for i in items if str(i.get("model")) != "champion_saw_site" and len([v for v in i.get("oe_range") or [] if v is not None]) == 2]
+    off = [_loso_name(i.get("model", "comparator"), name_map) for i in unseen if i["oe_range"][0] < lo_oe or i["oe_range"][1] > hi_oe]
+    warn = None
+    if off:
+        warn = (f"At a site the model was not fitted on, observed / expected left the range {lo_oe:.2f} to {hi_oe:.2f} for {len(off)} of {len(unseen)} models ({'; '.join(off)}). "
+                "Their risk values must not be used at a new site before they are checked, and if needed recalibrated, on that site's own stays.")
+    min_ev, hidden = _hidden_groups(recs, [m for m in [lead, *head] if m])
+    groups = None
+    if "F6" in figs and min_ev:
+        groups = (f"A patient group is shown only with at least {min_ev} readmissions and {min_ev} stays without one" + (f"; groups not shown: {hidden}" if hidden else "")
+                  + ". Observed / expected per group is in table D6 of the appendix. The run records hold no group sizes and no intervals per group, so small differences between groups say little.")
+    section("Does it hold at every site and in every patient group?", ans, ("table", t5) if len(t5) else None, ("p", warn) if warn else None, fig("F6"), ("p", groups) if groups else None)
     # 6. drivers
     d13 = tables["D13"]
     ans = None
@@ -932,12 +1013,35 @@ def _headline_table(led: pd.DataFrame, head: Sequence[str], recs: Mapping[str, M
              "PPV, top 10% flagged": _f(champ.get("ppv_top10")), "O/E": _f(champ.get("oe_ratio"), 2), "Gate": "", "Named in advance": ""}]
     by_id = {r["model_id"]: r for r in led.to_dict(orient="records")}
     prim = facts.get("primary_comparisons") or []
+    here = dict(zip(led["model_id"], _in_this_run(led, facts.get("label"))))
     for m in head:
         r = by_id[m]
-        rows.append({"Model": name_map.get(m, m), "Information used": _labelled_inputs(r["inputs"]).replace("manuscript features", "study features"), "AUROC": _f(r["auroc"]),
+        used = _labelled_inputs(r["inputs"]).replace("manuscript features", "study features")
+        if _may_use_billing_codes(m, r["inputs"], name_map.get(m)):
+            used = used.replace("encounter fields", "encounter fields (may include the DRG, a billing code)")
+        rows.append({"Model": name_map.get(m, m), "Information used": used, "AUROC": _f(r["auroc"]),
                      "Gain (95% CI)": _ci(r["auroc_delta"], r["auroc_delta_lo95"], r["auroc_delta_hi95"]), "PPV, top 10% flagged": _f(r["ppv_top10"]), "O/E": _f(r["oe"], 2),
-                     "Gate": {True: "pass", False: "fail"}.get(r["gate_passed"], "not judged"), "Named in advance": "yes" if m in prim else "no"})
-    return pd.DataFrame(rows)
+                     "Gate": {True: "pass", False: "fail"}.get(r["gate_passed"], "not judged"), "Named in advance": "yes" if m in prim else "no", "Fitted": "for this report" if here[m] else "earlier"})
+    t = pd.DataFrame(rows).fillna("")
+    return t if any(here.values()) else t.drop(columns=["Fitted"], errors="ignore")
+
+
+def _provenance_section(led: pd.DataFrame, facts: Mapping[str, Any], label: str) -> list[Block]:
+    """How many results there are, what one of them is, and which were fitted for this report."""
+    here = _in_this_run(led, facts.get("label"))
+    n, n_here = len(led), int(here.sum())
+    rows = []
+    for name, g in ((f"Fitted for this report (run names start with {facts.get('label')})", led[here]), ("Stored results of earlier runs", led[~here])):
+        if len(g):
+            champ = sorted({f"{float(x):.3f}" for x in g["champion_auroc"].dropna()})
+            rows.append({"Where the results come from": name, "Results": len(g), "Passed the gate": int((g["gate_passed"] == True).sum()),  # noqa: E712
+                         "Comparator AUROC": ", ".join(champ)})
+    answer = f"{n} results were judged on one hold-out" + (f": {n_here} were fitted for this report and {n - n_here} are stored results of earlier runs." if n_here else ".")
+    text = (f"One result is one model scored once on the held-out stays: a single fit, an average over seeds, or a blend. It counts uses of the hold-out, not different models: "
+            f"a recipe that was fitted again in another run counts again. The {n} results hold {facts['n_model_input_pairs']} different pairs of model type and recorded inputs; "
+            f"{facts['n_combinations']} results are blends or stackers. Models fitted without one site are not counted here, and neither is any use of the hold-out that left no "
+            f"record in this report. Every result, with its run, is in tables/D1a_leaderboard_all{'_' + label if label else ''}.csv.")
+    return [("h2", "How many models are compared, and where do the results come from?"), ("answer", answer), ("p", text), ("table", pd.DataFrame(rows))]
 
 
 GLOSSARY: tuple[tuple[str, str], ...] = (
@@ -1191,13 +1295,13 @@ def _transport_table(recs: Mapping[str, Mapping[str, Any]], show: Sequence[str],
     loso_items = [loso] if isinstance(loso, Mapping) else list(loso or [])
     for item in loso_items:
         m_raw = str(item.get("model", "Comparator"))
-        m_disp = name_map.get(m_raw, m_raw)
+        m_disp = _loso_name(m_raw, name_map)
         oe_txt = ""
         if item.get("oe_range"):
             oe_txt = " to ".join(_f(x, 2) for x in item["oe_range"] if x is not None)
         elif item.get("mean_oe") is not None:
             oe_txt = f"mean {_f(item.get('mean_oe'), 2)}"
-        rows.append({"Model": f"LOSO Arena: {m_disp}", "Worst-site AUROC drop vs comparator": "",
+        rows.append({"Model": f"Leave-one-site-out: {m_disp}", "Worst-site AUROC drop vs comparator": "",
                      "AUROC range over sites": f"mean {_f(item.get('mean_auroc'))}, worst {_f(item.get('worst_auroc'))}",
                      "O/E range over sites": oe_txt, "Sites judged": str(item.get("sites_judged", ""))})
     return pd.DataFrame(rows, columns=["Model", "Worst-site AUROC drop vs comparator", "AUROC range over sites", "O/E range over sites", "Sites judged"])
@@ -1404,7 +1508,7 @@ def _figures(led: pd.DataFrame, recs: Mapping[str, Mapping[str, Any]], focus: Se
 
     # F1 forest plot
     f1 = led_o[led_o["auroc_delta"].notna()]
-    f1_filtered = False
+    f1_filtered, n_f1 = False, len(f1)
     if len(f1) > 20:
         f1 = f1[f1["model_id"].isin(set(forest))]
         f1_filtered = True
@@ -1428,10 +1532,12 @@ def _figures(led: pd.DataFrame, recs: Mapping[str, Mapping[str, Any]], focus: Se
         xlabel = "AUROC gain vs comparator (95% CI); filled = gate passed"
         if f1_filtered:
             xlabel += " (selected models; full ledger in D1a)"
+        chosen = (f"{len(f1)} of {n_f1} results, selected: named in advance, registered, the best that passed the gate, and the best of each family. " if f1_filtered else "")
         ax.set_xlabel(xlabel, fontsize=8, color=_INK2)
         _style(ax)
         _legend_below(ax)
-        out.append(("F1. AUROC gain over the comparator, by family (a point without a line: no interval was recorded)", _save_fig(fig, fig_dir / f"F1_forest{sfx}.png")))
+        out.append((f"F1. AUROC gain over the comparator, by family. {chosen}Filled marker: gate passed. A point without a line: its older run record holds no full interval",
+                    _save_fig(fig, fig_dir / f"F1_forest{sfx}.png")))
 
     def per_model(kind: str):
         for mid in focus:
@@ -1763,6 +1869,11 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
     if bad and strict_findings:
         raise ValueError(f"numbers in the report text that the facts file does not hold: {bad}")
 
+    old = _other_versions([cfg.get("title", ""), *(t for _, t in section_texts)], __version__)
+    if old:
+        warnings.warn(f"The config's texts name other package versions than the one rendering this report ({__version__}): {old}. Check that each is meant.",
+                      UserWarning, stacklevel=2)
+
     extra_attr_ids = list((cfg.get("attribution") or {}).keys()) + list((ledger.attrs.get("tune") or {}).keys())
     name_map = build_display_names(led, overrides=cfg.get("display_names"), extra_ids=extra_attr_ids)
     facts["display_names"] = {k: v for k, v in name_map.items() if k != "comparator"}
@@ -1837,10 +1948,16 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
               f"({format(facts['n_heldout'], ',') if isinstance(facts['n_heldout'], int) else 'not the same number in every run'} held-out stays).",
               f"Each model is compared with {facts['champion_id']}, the manuscript's XGBoost refitted before the cutoff, on the same stays (paired bootstrap).",
               "A model that uses inputs outside the manuscript's feature definition is labelled with them in every table and figure.",
-              "Networks were tuned only on a late pre-cutoff slice, never on the held-out stays; several seeds are averaged where stated.",
-              "The gate criteria are in table D2 of the appendix; a change of threshold shows there."]
-        caveats = [f"{facts['n_models']} models were compared on one hold-out, and the best was picked after seeing the results: "
-                   f"only the primary comparisons named in advance are confirmatory."]
+              "The risks are meant for the moment of discharge from the index stay. Diagnoses and procedures come from coded records, and coding can be finished after discharge; "
+              "this report sets apart only the DRG as a billing-time input.",
+              "Missing values: the study's models, the comparator and the package's networks get the median of the training stays; the boosted trees with early stopping read them as missing. "
+              "Models scored outside the package follow their own rules.",
+              "Networks were tuned only on a late pre-cutoff slice, never on the held-out stays; several seeds are averaged where stated." + _tuning_budget(ledger.attrs.get("tune", {})),
+              "The gate criteria are in table D2 of the appendix; a change of threshold shows there.",
+              f"Code: https://github.com/jkylearmstrong/omop-duck-db (this report: version {facts['package_version']}). The patient data are not public." + _feature_set_text(led)]
+        caveats = [f"{facts['n_models']} results were compared on one hold-out, and the best was picked after seeing the results: "
+                   "only the comparisons named in advance were not picked from the results shown here. Naming them does not undo earlier use of the same hold-out: if a recipe "
+                   "had already been judged on these stays, its gain can still be too high. Only stays that no decision has used can confirm it."]
         if any("prior-visit history" in str(x) for x in led["inputs"]):
             caveats.append("Models with prior-visit history see visits before admission: they break the manuscript's index-stay-only rule (decision C4).")
         if any("encounter fields" in str(x) for x in led["inputs"]):
@@ -1848,14 +1965,21 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
                            "without it (named no-DRG or discharge-only) can be used at discharge.")
         plats = sorted({str(p).split(" ")[0] for p in led["platform"].dropna()})
         if len(plats) > 1:
-            caveats.append(f"Models were fitted on different devices ({', '.join(plats)}); GPU and CPU results differ in the last digits.")
+            caveats.append(f"Models were fitted on different devices ({', '.join(plats)}). The same recipe can give a different model on another device or library version, so small differences "
+                           "between runs on different devices say little.")
         if facts["inferred_columns"]:
-            caveats.append(f"Some ledger columns were inferred, not recorded (older run records): {', '.join(facts['inferred_columns'])}.")
+            marks = led["inferred"].fillna("").astype(str).map(lambda v: {c.strip() for c in v.split(",")})
+            words = {"family": "model family", "inputs": "inputs", "tuned": "whether it was tuned"}
+            guessed = [f"{w} ({n})" for c, w in words.items() if (n := int(marks.map(lambda v, c=c: c in v).sum()))]
+            absent = [f"{w} ({n})" for c, w in (("auroc_lo95", "AUROC interval"), ("auroc_delta_hi95", "upper bound of the gain"), ("platform", "device"))
+                      if (n := int(led[c].isna().sum()))]
+            caveats.append(f"Older run records hold less. Number of the {len(led)} results concerned:" + (f" read from the run's or model's name instead of a record: {', '.join(guessed)}." if guessed else "")
+                           + (f" {'N' if guessed else 'n'}ot recorded: {', '.join(absent)}." if absent else ""))
         if len(champ_aucs) > 1:
             groups = list(_comparator_groups(led).items())
             others = "; ".join(f"{c:.3f} in {', '.join(runs)}" for c, runs in groups[1:])
             caveats.append(f"The comparator did not score the same in every run: AUROC {groups[0][0]:.3f} in most, but {others}. A gain or gate result from those runs "
-                           "cannot be compared with the others.")
+                           f"cannot be compared with the others. The comparator's own scores lie {max(groups)[0] - min(groups)[0]:.3f} apart, so a gain of that size or less is no evidence of a better model.")
         if len(champ_bundles) > 1:
             caveats.append(bundle_text)
         if not isinstance(facts["n_heldout"], int):
@@ -1884,7 +2008,7 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
         short = _short_names(["comparator", *head], name_map)
 
         # the report: decision first, then one question per section
-        blocks: list[Block] = [("h1", title), ("note", banner_text), ("p", made), ("h2", "Summary"), ("ul", _summary_bullets(facts, led, short)),
+        blocks: list[Block] = [("h1", title), ("note", banner_text), ("p", made), ("h2", "Summary"), ("ul", _summary_bullets(facts, led, short, name_map)),
                                ("table", _headline_table(led, head, recs, facts, name_map))]
         if rec_block:
             blocks += [("h2", str(rec_block.get("title", "Recommendation"))), *(("p", str(p)) for p in rec_block.get("paragraphs", []))]
@@ -1892,7 +2016,8 @@ def render_model_comparison_report(ledger: pd.DataFrame, out_dir: str | Path, *,
             blocks += [("h2", "Executive Narrative"), *(("p", p) for p in exec_list)]
         if cfg.get("findings"):
             blocks += [("h2", "Findings"), ("ul", [str(x) for x in cfg["findings"]])]
-        blocks += _question_sections(facts, led, recs, head, {"D4": clean["D4_architecture_vs_inputs"], "D8": clean["D8_capacity"], "D13": d13}, by_fig, cfg.get("loso"), name_map, short)
+        blocks += _question_sections(facts, led, recs, head, {"D4": clean["D4_architecture_vs_inputs"], "D8": clean["D8_capacity"], "D11": clean["D11_net_benefit"], "D13": d13}, by_fig, cfg.get("loso"), name_map, short)
+        blocks += _provenance_section(led, facts, label)
         blocks += [("h2", "Caveats"), ("ul", caveats), ("h2", "Status"), ("ul", status or ["no registry given"]),
                    ("h2", "How every model was judged"), ("ul", t2), ("h2", "Words used in this report"), ("ul", [f"{k}: {v}" for k, v in GLOSSARY]),
                    ("p", f"Every table, the other figures and the guide to the models and inputs are in {appendix}.html.")]
