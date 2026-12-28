@@ -2,6 +2,16 @@
 
 - **Security fixes in the Docker image.** The runtime stage of `Dockerfile` now runs `apt-get upgrade`, so Ubuntu packages that come with the `rocker/r-ver` base image are updated at build time,
   and the image's Python environment gets the current `pip` and `setuptools` instead of the older ones that CPython and the PyTorch index supply. Package code is unchanged.
+- **Deep-model report: clearer about what was compared** (`scripts/render_deep_report.py`, Python; not the manuscript), after an outside review. No model, metric or gate changes; the facts file gets three counts.
+  - A new section says what one result is, how many different pairs of model type and inputs there are, and how many results were fitted for this report and how many are stored. The first table marks each row.
+  - The first page marks models that may use billing codes (DRG).
+  - Net benefit against the comparator is in the short report. Before, it was only in the appendix.
+  - Leave-one-site-out rows have names in words, and the report says when observed / expected left 0.80 to 1.25 at a site a model had not seen.
+  - The subgroup figure states the minimum number of events and how many groups are not shown. The forest plot's caption states how its models were chosen.
+  - Caveats: "confirmatory" is gone, because naming a comparison in advance does not undo earlier use of the same hold-out. Values that are missing in old records are counted, and no longer
+    called inferred. "Differ in the last digits" is gone, because refits on another device or library version can differ by more.
+  - "How every model was judged" names the prediction time, the handling of missing values, the search budget and where the code is.
+  - A warning lists package versions in the config's texts that are not the version rendering the report.
 
 # omopduckdb 0.53.1
 

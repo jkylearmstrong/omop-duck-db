@@ -775,3 +775,71 @@ def test_importance_of_another_model_is_not_passed_off_as_the_best_one(records):
     body = lambda t: _text(M._question_sections(facts, led, {}, ["R1/seq", "R1/mlp"], {**tables, "D13": t}, {}, None, {}, {}))
     assert "No such analysis was recorded for R1/seq. R1/mlp loses most when these are scrambled: labs, stay." in body(d13)
     assert "No such analysis" not in body(d13.assign(Model="R1/seq"))
+
+
+def _many(records, label="R1"):
+    """More than 20 rows: R1 counts as fitted for this report, the rest as stored results."""
+    led = M.collect_results([f"R1={records / 'R1'}", f"R2={records / 'R2'}"])
+    more = pd.concat([led] + [led.assign(model_id=led["model_id"] + f"_dup{i}", run="OLD") for i in range(4)], ignore_index=True)
+    more.attrs.update(led.attrs)
+    return more
+
+
+def test_report_says_what_a_result_is_and_which_were_fitted_for_it(records, tmp_path):
+    out = M.render_model_comparison_report(_many(records), tmp_path / "prov", config=CONFIG, label="R1")
+    md = out["md"].read_text(encoding="utf-8")
+    assert "30 results were judged on one hold-out: 3 were fitted for this report and 27 are stored results" in md
+    assert "Naming them does not undo earlier use of the same hold-out" in md and "are confirmatory" not in md
+    assert "of 30 results, selected: named in advance" in md  # the caption of F1, not only its axis
+    head = md.split("## Do the new models")[0]
+    assert "| Fitted |" in head and "| earlier |" in head
+    facts = json.loads(out["facts"].read_text(encoding="utf-8"))
+    assert (facts["n_this_run"], facts["n_models"]) == (3, 30)
+    assert M._in_this_run(pd.DataFrame({"run": ["C53", "C531", "C531_x", "C5312"]}), "C531").tolist() == [False, True, True, False]
+    assert not M._in_this_run(pd.DataFrame({"run": ["C531", None]}), "").any()
+
+
+def test_short_report_holds_net_benefit_and_the_rule_for_hidden_groups(records, tmp_path):
+    led = M.collect_results([f"R1={records / 'R1'}", f"R2={records / 'R2'}"])
+    md = M.render_model_comparison_report(led, tmp_path / "nb", config=CONFIG, label="NB")["md"].read_text(encoding="utf-8")
+    block = md.split("## Is that worth acting on?", 1)[1].split("## ", 1)[0]
+    x = led.attrs["records"]["R2/blend_seq"]["curves"]["net_benefit_delta"]["rows"][0]
+    assert f"{1000 * x['delta']:+.1f} at a threshold of 10% ({1000 * x['delta_lo']:.1f} to {1000 * x['delta_hi']:.1f})" in block
+    assert "does not show that a change of model pays off" in block and "Comparator net benefit" in block
+    assert "at least 30 readmissions and 30 stays without one; groups not shown: 1 for race" in md
+    assert "Fitted |" not in md.split("## Do the new models")[0]  # no run carries the label, so nothing is claimed
+
+
+def test_left_out_sites_are_named_in_words_and_poor_calibration_is_said(records, tmp_path):
+    led = M.collect_results([f"R1={records / 'R1'}", f"R2={records / 'R2'}"])
+    rows = [{"model": m, "mean_auroc": 0.7, "worst_auroc": 0.66, "oe_range": oe}
+            for m, oe in (("champion_config", [0.94, 1.44]), ("xgboost", [0.9, 1.1]), ("champion_saw_site", [0.5, 2.0]))]
+    md = M.render_model_comparison_report(led, tmp_path / "loso", config={**CONFIG, "loso": rows}, label="L", figures=False)["md"].read_text(encoding="utf-8")
+    assert "for 1 of 2 models (Comparator's settings, refitted without the site)" in md
+    assert "Comparator itself, fitted with the site (for reference)" in md and "champion_saw_site" not in md
+    fine = M.render_model_comparison_report(led, tmp_path / "ok", config={**CONFIG, "loso": rows[1:]}, label="K", figures=False)["md"].read_text(encoding="utf-8")
+    assert "left the range" not in fine
+
+
+def test_billing_codes_are_marked_on_the_first_page(records):
+    led = M.collect_results([f"R1={records / 'R1'}"])
+    led["inputs"] = "manuscript features; encounter fields"
+    led["gate_passed"] = led["model_id"] == "R1/seq"
+    facts = M.comparison_facts(led, config={"primary_comparisons": ["R1/mlp"]})
+    names = {"R1/mlp": "MLP (Discharge-Only)", "R1/seq": "Seq"}
+    t = M._headline_table(led, ["R1/mlp", "R1/seq"], {}, facts, names).set_index("Model")["Information used"]
+    assert "DRG" not in t["MLP (Discharge-Only)"] and "may include the DRG" in t["Seq"]
+    assert "may use billing codes (DRG)" in M._summary_bullets(facts, led, names, names)[-1]
+
+
+def test_caveats_count_the_rows_and_other_package_versions_warn(records, tmp_path):
+    led = M.collect_results([f"R1={records / 'R1'}", f"R2={records / 'R2'}"])
+    led.loc[led.index[:2], "inferred"] = "family, inputs"
+    led.loc[led.index[:2], ["auroc_lo95", "auroc_delta_hi95", "platform"]] = None
+    with pytest.warns(UserWarning, match=r"name other package versions.*0\.0\.7"):
+        out = M.render_model_comparison_report(led, tmp_path / "cav", config={"recommendation": {"paragraphs": ["The 0.0.7 re-run."]}, "allowed_numbers": ["0.0.7"]},
+                                               label="CV", figures=False)
+    md = out["md"].read_text(encoding="utf-8")
+    assert "model family (2), inputs (2)" in md and "Not recorded: AUROC interval (2), upper bound of the gain (2), device (2)" in md
+    assert "Search budget: 2 trials per tuned network" in md
+    assert M._other_versions(["0.53.1 and 0.53.0, AUROC 0.713, 2021-08-01, 1.2.3.4"], "0.53.1") == ["0.53.0"]
