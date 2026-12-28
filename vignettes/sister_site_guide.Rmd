@@ -395,6 +395,10 @@ last = result.history[-1]
 print(last.round_num, round(last.val_loss, 3), round(last.val_auroc, 3))   # too few rounds leave it untrained: check the loss has settled
 ```
 
+To fit both kinds on a whole study run and save them as model bundles, use `scripts/fit_federated.py`. To repeat every model of the study's
+comparison on your own stays, use `scripts/refit_models.sh`. The repository holds these recipes and the pooled results. It does not hold models fitted on
+patient data: ask the hub for those, under an agreement.
+
 Pass `manifests={"Site A": manifest_a, ...}` to have the versions and options compared before training, as in section 5. To ask whether a
 model travels to a site it has not seen, use `evaluate_loso_transport()` (R and Python).
 

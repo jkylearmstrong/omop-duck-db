@@ -1,6 +1,7 @@
 # omopduckdb 0.53.1
 
-A small release after 0.53.0: a deep-model report that can be read, and a script that drafts two optional manuscript sentences. Cohort, features, models, manuscript
+A small release after 0.53.0: a deep-model report that can be read, scripts that refit and save the study's deep and federated models, and one that drafts two optional
+manuscript sentences. Cohort, features, models, manuscript
 template and database build are unchanged. `FEATURE_RULES_VERSION` stays 0.53.0, so features saved by 0.53.0 can be reused and no database needs a rebuild.
 
 ## Diabetes rule in this release
@@ -31,6 +32,10 @@ The study run leaves out patients whose only sign is metformin with prediabetes 
   - The automatic narrative text is gone, because its fixed sentences did not always fit the numbers. `executive_narrative` in the config is still printed.
 - **Two optional manuscript sentences from a run's own tables** (`scripts/suggest_manuscript_notes.py`). It drafts `bmi_by_age_note` and `discharge_limitation_note` for the
   `--manuscript-params` file and leaves out a statement that the table does not support. A manuscript changes only if the study team adds the notes to its file.
+- **Federated models of a study, fitted and saved** (`scripts/fit_federated.py`, Python, experimental). Fits a ridge logistic regression from site sums and a small FedProx
+  network on the study's own features, checks both against the temporal hold-out and saves them as model bundles. All sites run in one process; nothing moves between hospitals.
+- **One script refits every model with a settled recipe** (`scripts/refit_models.sh`): the discharge-time models, ChronoSite-Net, the study's four models, the networks on the
+  study's features and the two federated models, with the settings of the published comparison. The fitted models stay private; another site can run it on its own stays.
 
 # omopduckdb 0.53.0
 
