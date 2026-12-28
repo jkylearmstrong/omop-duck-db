@@ -219,7 +219,7 @@ check_run_privacy <- function(dir, names) {
   hits <- data.frame(file = character(), name_number = integer(), where = character(), stringsAsFactors = FALSE)
   add <- function(f, i, w) if (length(i)) hits <<- rbind(hits, data.frame(file = f, name_number = as.integer(i), where = w, stringsAsFactors = FALSE))
   not_scanned <- character()
-  text_ext <- c(.text_ext, "log", "yaml", "yml", "sql", "py", "r", "qmd", "rmd", "xml", "typ")
+  text_ext <- c(.text_ext, "jsonl", "log", "yaml", "yml", "sql", "py", "r", "qmd", "rmd", "xml", "typ")
   zip_ext <- c("xlsx", "xlsm", "docx", "pptx", "zip")
   entries <- list.files(dir, recursive = TRUE, include.dirs = TRUE, all.files = FALSE)
   for (f in entries) {
