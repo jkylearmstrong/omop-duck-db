@@ -65,6 +65,8 @@
 - `scripts/run_challenger.py --archs grud --daily-values <folder>` fits GRU-D. Until now the network existed in the package but no script could build its input. `scripts/extract_daily_values.py`
   (`omop_etl.daily_values`) writes it: the last lab or vital value per concept and day, from admission to discharge. The choice of concepts, their centre and their scale use only the stays before the cutoff.
 - The model server takes `daily_values`, one `{concept id: value}` object per day, and `build_stay` reads it from the database.
+- **Missing-data rule of the model server.** A model that fails, lacks an input or may not score has `risk: null`, its status and the reason, in every request. It is never given the champion's risk, so a
+  shadow comparison counts it as missing. There is no fallback setting.
 
 # omopduckdb 0.53.1
 

@@ -228,11 +228,11 @@ def _e(v: Any) -> str:
 
 def _table(head: Sequence[str], rows: Iterable[Sequence[Any]], numbers: Sequence[int] = ()) -> str:
     """``rows`` hold text; a cell that is already HTML comes as a ``("html", text)`` pair."""
-    def cell(i, v):
-        return f"<td{' class=n' if i in numbers else ''}>{v[1] if isinstance(v, tuple) else _e(v)}</td>"
+    def line(tag, cells):
+        return "<tr>" + "".join(f"<{tag}{' class=n' if i in numbers else ''}>{v[1] if isinstance(v, tuple) else _e(v)}</{tag}>" for i, v in enumerate(cells)) + "</tr>"
 
-    body = "".join("<tr>" + "".join(cell(i, v) for i, v in enumerate(r)) + "</tr>" for r in rows)
-    return f"<div class=wide><table><thead><tr>{''.join(f"<th{' class=n' if i in numbers else ''}>{_e(h)}</th>" for i, h in enumerate(head))}</tr></thead><tbody>{body}</tbody></table></div>"
+    body = "".join(line("td", r) for r in rows)
+    return f"<div class=wide><table><thead>{line('th', head)}</thead><tbody>{body}</tbody></table></div>"
 
 
 def _page(title: str, body: str) -> str:
