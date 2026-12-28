@@ -50,8 +50,6 @@ def test_tabm_scorer_and_xgboost_capture_reproduce_the_fits_with_nan(cohort, tmp
     assert np.max(np.abs(booster.predict(xgb.DMatrix(A[600:])) - p_x)) < 1e-6 and xc[0]["best_iteration"] < 60
     with pytest.raises(bb.BlendBundleError, match="tabm"):
         bb.export_tabm_scorer([{"arch": "seq"}], tmp_path / "x.ts", n_features=A.shape[1])
-    with pytest.raises(ValueError, match="xgboost"):
-        gm.make_gbm_fit_predict("lightgbm", capture=[])
     with pytest.raises(bb.BlendBundleError, match="vocabulary"):
         bb.compose_components_bundle(tmp_path / "b", [{"name": "s", "kind": "torchscript", "file": str(path), "filename": "s.ts", "weight": 1,
                                                        "input": "dense_tokens", "token_shape": [4, 5]}], {"features": [{"name": "a"}]})

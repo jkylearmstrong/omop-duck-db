@@ -8,6 +8,7 @@ Fitted model                    File
 ==============================  =================================================================================
 every network, ChronoSite-Net   one ONNX file with all seeds, their imputation and scaling (:func:`network_part`, :func:`chronosite_part`)
 XGBoost                         its own JSON format (:func:`xgboost_part`, :func:`study_part`)
+LightGBM, CatBoost              their own text formats (:func:`gbm_part`); scoring needs the library
 random forest                   ONNX (:func:`study_part`)
 HistGBM                         plain tables of splits: ONNX stores splits in single precision, which changed risks by up to 0.02
 logistic regression             coefficients
@@ -31,7 +32,7 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
-__all__ = ["ModelSaveError", "SavedPart", "export_onnx", "network_part", "chronosite_part", "xgboost_part", "study_part", "bundle_part", "save_model", "check_saved", "known_at", "bundle_matrix", "RunSaver"]
+__all__ = ["ModelSaveError", "SavedPart", "export_onnx", "network_part", "chronosite_part", "xgboost_part", "gbm_part", "study_part", "bundle_part", "save_model", "check_saved", "known_at", "bundle_matrix", "RunSaver"]
 
 UNK = 4
 _BILLING = re.compile(r"^(mdc|drg)_")  # assigned when the stay is billed, after discharge
@@ -126,18 +127,20 @@ def _vocabulary(files: dict[str, str], option: str, filename: str, source: str |
 
 
 def network_part(name: str, captures: Sequence[Mapping[str, Any]], folder: str | Path, *, stay_vocabulary: str | Path | None = None,
-                 history_vocabulary: str | Path | None = None) -> SavedPart:
-    """The networks captured by :func:`omop_etl.deep_models.make_mlp_fit_predict` (one per seed) as one ONNX file that takes raw features."""
+                 history_vocabulary: str | Path | None = None, daily_values: Mapping[str, Any] | None = None) -> SavedPart:
+    """The networks captured by :func:`omop_etl.deep_models.make_mlp_fit_predict` (one per seed) as one ONNX file that takes raw features.
+    ``daily_values`` (GRU-D): ``concepts``, ``shape`` (days, concepts) and ``scale`` (:func:`omop_etl.daily_values.value_scale`) of its input; the file
+    takes the values as recorded."""
     torch = _torch()
     nn = torch.nn
     if not captures or any("net" not in c for c in captures):
         raise ModelSaveError(f"{name}: no captured networks.")
     arch, cfg = captures[0]["arch"], captures[0]["config"]
-    if arch == "grud":
-        raise ModelSaveError("GRU-D networks cannot be saved yet.")
     if any(c["arch"] != arch for c in captures):
         raise ModelSaveError(f"{name}: the captured networks are not all of one kind.")
     has_seq, has_hist = cfg["vocab"] is not None, cfg["history_vocab"] is not None
+    if arch == "grud":
+        return _grud_part(name, captures, Path(folder), daily_values)
 
     class Member(nn.Module):
         def __init__(self, c: Mapping[str, Any]):
@@ -204,6 +207,60 @@ def network_part(name: str, captures: Sequence[Mapping[str, Any]], folder: str |
     comp = {"name": f"{arch} ({len(captures)} seed(s))", "kind": "onnx", "file": str(path), "filename": path.name, "weight": 1.0, "input": "named",
             "needs": [k for k in example if k != "x"], **options}
     return SavedPart(name, [comp], runtime="ONNX Runtime", files=files)
+
+
+def _grud_part(name: str, captures: Sequence[Mapping[str, Any]], folder: Path, daily: Mapping[str, Any] | None) -> SavedPart:
+    from omop_etl.daily_values import CLIP
+
+    torch = _torch()
+    nn = torch.nn
+    if not daily:
+        raise ModelSaveError(f"{name}: GRU-D needs the concepts, shape and scale of its daily values.")
+    days, k = (int(v) for v in daily["shape"])
+    if k != len(daily["concepts"]) or any(len(c["net"].grud.x_mean) != k for c in captures):
+        raise ModelSaveError(f"{name}: the daily values do not have the networks' concepts.")
+
+    class Member(nn.Module):
+        def __init__(self, c: Mapping[str, Any]):
+            super().__init__()
+            self.net = _plain(c["net"])
+            self.register_buffer("keep", torch.as_tensor(np.flatnonzero(c["keep"]), dtype=torch.int64))
+            for b in ("med", "mu", "sd"):
+                self.register_buffer(b, torch.as_tensor(np.asarray(c[b], dtype="float64")))
+
+        def forward(self, x, values, measured):
+            """As ``_GRUDEnc.forward`` in :mod:`omop_etl.deep_models`, with the time since the last value worked out here."""
+            g, xk = self.net.grud, x.index_select(1, self.keep)
+            z = ((torch.where(torch.isnan(xk), self.med, xk) - self.mu) / self.sd).to(torch.float32)
+            h = torch.zeros_like(values[:, 0, :1]).expand(-1, g.out_dim)
+            last, since = torch.zeros_like(values[:, 0]) + g.x_mean, torch.zeros_like(values[:, 0])
+            for t in range(days):
+                if t:
+                    since = (since + 1.0) * (1.0 - measured[:, t - 1]) + measured[:, t - 1]
+                v, m = values[:, t], measured[:, t]
+                last = torch.where(m > 0.5, v, last)
+                fade_x, fade_h = (torch.exp(-torch.clamp(f(since), min=0.0)) for f in (g.decay_x, g.decay_h))
+                h = g.cell(torch.cat([m * v + (1.0 - m) * (fade_x * last + (1.0 - fade_x) * g.x_mean), m], dim=-1), h * fade_h)
+            return torch.sigmoid(self.net.head(torch.cat([self.net.dense(z), h], dim=1))).mean(1)
+
+    class Mean(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.members = nn.ModuleList([Member(c) for c in captures])
+            for b in ("mean", "sd"):
+                self.register_buffer(b, torch.as_tensor(np.asarray(daily["scale"][b], dtype="float64")))
+
+        def forward(self, x, daily_values):
+            gone = torch.isnan(daily_values)
+            v = torch.clamp((torch.where(gone, self.mean, daily_values) - self.mean) / self.sd, -CLIP, CLIP).to(torch.float32)
+            m = 1.0 - gone.to(torch.float32)
+            return torch.stack([f(x, v * m, m).to(torch.float64) for f in self.members]).mean(0)
+
+    path = folder / f"{name}.onnx"
+    export_onnx(Mean(), {"x": torch.zeros((3, len(captures[0]["keep"])), dtype=torch.float64), "daily_values": torch.zeros((3, days, k), dtype=torch.float64)}, path)
+    comp = {"name": f"grud ({len(captures)} seed(s))", "kind": "onnx", "file": str(path), "filename": path.name, "weight": 1.0, "input": "named", "needs": ["daily_values"],
+            "concepts": [int(c) for c in daily["concepts"]], "value_shape": [days, k], "value_scale": {b: [float(v) for v in daily["scale"][b]] for b in ("mean", "sd")}}
+    return SavedPart(name, [comp], runtime="ONNX Runtime")
 
 
 def chronosite_part(name: str, captures: Sequence[Mapping[str, Any]], folder: str | Path, *, stay_vocabulary: str | Path | None = None) -> SavedPart:
@@ -276,6 +333,21 @@ def xgboost_part(name: str, captures: Sequence[Mapping[str, Any]], folder: str |
     files = export_xgboost_components(captures, folder, prefix=name)
     return SavedPart(name, [{"name": f"XGBoost, seed {c['random_state']}", "kind": "xgboost_json", "file": str(f), "filename": f.name, "weight": 1.0}
                             for c, f in zip(captures, files)], runtime="XGBoost")
+
+
+def gbm_part(name: str, captures: Sequence[Mapping[str, Any]], folder: str | Path) -> SavedPart:
+    """Early-stopped LightGBM or CatBoost models captured by :func:`omop_etl.gbm_models.make_gbm_fit_predict` (one per seed), each in its library's own
+    text format. They handle missing values."""
+    kinds = {c.get("kind") for c in captures}
+    if kinds not in ({"lightgbm"}, {"catboost"}):
+        raise ModelSaveError(f"{name}: no captured LightGBM or CatBoost models.")
+    light, comps = kinds == {"lightgbm"}, []
+    for c in captures:
+        path = Path(folder) / f"{name}_seed{c['random_state']}.{'txt' if light else 'json'}"
+        path.write_bytes(c["model_text"].encode("utf-8") if light else c["model_json"])
+        comps.append({"name": f"{'LightGBM' if light else 'CatBoost'}, seed {c['random_state']}", "kind": "lightgbm_text" if light else "catboost_json",
+                      "file": str(path), "filename": path.name, "weight": 1.0})
+    return SavedPart(name, comps, runtime="LightGBM" if light else "CatBoost")
 
 
 def _forest_onnx(model: Any, n_features: int, path: Path) -> None:
@@ -387,7 +459,7 @@ def known_at(feature_spec: Mapping[str, Any], needs: Sequence[str] = ()) -> dict
         out["encounter fields"] = "billing" if any(_BILLING.match(n) for n in fields) else "discharge"
     if len(fields) < len(extra):
         out["procedure groups"] = "discharge"
-    for need, label in (("stay_tokens", "daily events"), ("history_tokens", "earlier visits"), ("site", "site")):
+    for need, label in (("stay_tokens", "daily events"), ("history_tokens", "earlier visits"), ("site", "site"), ("daily_values", "daily values")):
         if need in needs:
             out[label] = "discharge"
     return out
@@ -460,12 +532,9 @@ class RunSaver:
     file does not give the fitted model's risks, does not stop the run: it is kept in ``failed``, its folder is removed, and the script ends
     with an error, so the run cannot be registered as complete."""
 
-    #: archs without a file format yet
-    UNSAVED = ("lightgbm", "catboost")
-
     def __init__(self, folder: str | Path, prefix: str, *, X: Any, train_rows: np.ndarray, rows: np.ndarray, extra_columns: Sequence[str] = (),
                  inputs: Mapping[str, Any] | None = None, stay_vocabulary: str | Path | None = None, history_vocabulary: str | Path | None = None,
-                 record: Mapping[str, Any] | None = None, champion_bundle: str | Path | None = None, tol: float = 1e-5):
+                 daily_values: Mapping[str, Any] | None = None, record: Mapping[str, Any] | None = None, champion_bundle: str | Path | None = None, tol: float = 1e-5):
         from omop_etl.champion import _dtype
 
         self.folder, self.prefix, self.tol, self.record = Path(folder), prefix, tol, dict(record or {})
@@ -476,7 +545,7 @@ class RunSaver:
                                    "missing_share": round(float(miss[c]), 6), **({"source": "extra"} if c in extra else {})} for c in X.columns]}
         self.X = X.iloc[rows].to_numpy("float64")
         self.inputs = {k: np.asarray(v)[rows] for k, v in (inputs or {}).items() if v is not None}
-        self.vocabularies = {"stay_vocabulary": stay_vocabulary, "history_vocabulary": history_vocabulary}
+        self.vocabularies = {"stay_vocabulary": stay_vocabulary, "history_vocabulary": history_vocabulary, "daily_values": daily_values}
         self.champion_bundle = champion_bundle
         self.parts: dict[str, SavedPart] = {}
         self.failed: dict[str, str] = {}
@@ -494,7 +563,7 @@ class RunSaver:
         print(f"NOT SAVED {self.model_id(name)}: {self.failed[name]}", flush=True)
 
     def add(self, name: str, kind: str, captures: Sequence[Mapping[str, Any]], rates: tuple[float, float]) -> None:
-        """Turns a fitted model into files. ``kind``: ``network``, ``chronosite``, ``xgboost`` or ``study``; ``rates`` from
+        """Turns a fitted model into files. ``kind``: ``network``, ``chronosite``, ``xgboost``, ``gbm`` or ``study``; ``rates`` from
         :func:`omop_etl.challenger.fit_temporal_challenger`."""
         from omop_etl.model_labels import labels_for
 
@@ -505,6 +574,8 @@ class RunSaver:
                 part = chronosite_part(name, captures, self._tmp.name, stay_vocabulary=self.vocabularies["stay_vocabulary"])
             elif kind == "xgboost":
                 part = xgboost_part(name, captures, self._tmp.name)
+            elif kind == "gbm":
+                part = gbm_part(name, captures, self._tmp.name)
             else:
                 part = study_part(name, captures, self._tmp.name)
             train, balanced = (float(np.log(v / (1.0 - v))) for v in rates)

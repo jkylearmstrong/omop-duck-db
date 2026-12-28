@@ -51,9 +51,9 @@ TREE_ARCHS = ("lightgbm", "catboost", "xgboost")
 NET_ARCHS = ("mlp", "resnet", "ft", "tabm", "seq", "sard", "fused", "grud", "chronosite", "chronosite_tokens")
 
 
-def model_inputs(*, extra_columns: Sequence[str] = (), tokens: bool = False, history: bool = False) -> list[str]:
+def model_inputs(*, extra_columns: Sequence[str] = (), tokens: bool = False, history: bool = False, daily_values: bool = False) -> list[str]:
     """The input sets of a model: always the manuscript features, plus encounter fields (extra columns not named ``proc_grp_*``),
-    procedure groups (``proc_grp_*``), intra-stay tokens and prior-visit history."""
+    procedure groups (``proc_grp_*``), intra-stay tokens, prior-visit history and daily lab and vital values."""
     extra = [str(c) for c in extra_columns]
     out = ["manuscript features"]
     if any(not c.startswith("proc_grp_") for c in extra):
@@ -64,6 +64,8 @@ def model_inputs(*, extra_columns: Sequence[str] = (), tokens: bool = False, his
         out.append("intra-stay tokens")
     if history:
         out.append("prior-visit history")
+    if daily_values:
+        out.append("daily lab and vital values")
     return out
 
 

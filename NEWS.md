@@ -60,6 +60,11 @@
   - `omop-duckdb model-responses copy` writes a copy for reviewers elsewhere and sends nothing. It leaves out the site, the time, every link to the stay and agents' texts, shows ages over 89 as 90, and searches
     the rest for dates, names, numbers that identify a person and a list of names that the user gives. One finding stops the copy. The check cannot promise that a free text names nobody.
 - `POST /score/patient` also returns `response_id`, and `ms` and `details` per model; `POST /score` takes `request_refs`.
+- **LightGBM, CatBoost and GRU-D can be saved** (Python, experimental), so a run can register them like its other models. LightGBM and CatBoost use their libraries' own text formats, which hold no code, and need the
+  library to score (extra `gbm`). GRU-D is one ONNX file. `make_gbm_fit_predict(capture=)` now works for all three tree libraries.
+- `scripts/run_challenger.py --archs grud --daily-values <folder>` fits GRU-D. Until now the network existed in the package but no script could build its input. `scripts/extract_daily_values.py`
+  (`omop_etl.daily_values`) writes it: the last lab or vital value per concept and day, from admission to discharge. The choice of concepts, their centre and their scale use only the stays before the cutoff.
+- The model server takes `daily_values`, one `{concept id: value}` object per day, and `build_stay` reads it from the database.
 
 # omopduckdb 0.53.1
 

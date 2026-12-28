@@ -290,6 +290,9 @@ def _stay_page(r: Mapping[str, Any], name: str) -> str:
     if "daily_events" in s:
         rows = [(f"Day {i}", "; ".join(d) or "no events") for i, d in enumerate(s["daily_events"], 1)]
         out.append(f"<details><summary>Events per day of the stay</summary>{_table(['Day', 'Events'], rows)}</details>")
+    if "daily_values" in s:
+        rows = [(f"Day {i}", c, "" if v is None else f"{v:g}") for i, d in enumerate(s["daily_values"], 1) for c, v in d.items()]
+        out.append(f"<details><summary>Lab and vital values per day ({len(rows)})</summary>{_table(['Day', 'OMOP concept', 'Value'], rows)}</details>")
     if "earlier_visits" in s:
         rows = [(v["days_before"], "; ".join(v["events"])) for v in s["earlier_visits"]]
         out.append(f"<details><summary>Earlier visits ({len(rows)})</summary>{_table(['Days before admission', 'Events'], rows, (0,))}</details>")
@@ -412,6 +415,9 @@ def find_identifiers(stay: Mapping[str, Any], names: Sequence[str], stay_ids: It
         check(_CONCEPT_ID.sub("", e), "daily events")
     for e in (e for v in s.get("earlier_visits") or [] for e in v["events"]):
         check(_CONCEPT_ID.sub("", e), "earlier visits")
+    for v in (v for d in s.get("daily_values") or [] for v in d.values()):  # their names are public OMOP codes
+        for _, text in _texts(v, ""):
+            check(text, "daily values")
     for m in stay["models"]:
         for k in ("model_id", "version", "labels"):  # they name the model: a version may hold the run's cutoff date
             for _, text in _texts(m.get(k), k):

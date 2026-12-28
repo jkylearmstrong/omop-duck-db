@@ -12,9 +12,10 @@ sub-sampling of rows and columns. Missing values are passed through (both librar
 
 from __future__ import annotations
 
-from typing import Callable
-
+import tempfile
 import time
+from pathlib import Path
+from typing import Callable
 
 import numpy as np
 
@@ -29,11 +30,9 @@ def make_gbm_fit_predict(kind: str = "lightgbm", *, n_estimators: int = 1000, le
     """A ``fit_predict`` for ``kind`` ``"lightgbm"``, ``"catboost"`` or ``"xgboost"`` (the champion's library with the same early stopping and
     sub-sampling, to tell a library effect from a settings effect). Seeded; the best-validation iteration predicts ``x_test``.
 
-    ``capture`` (0.49.0, ``kind="xgboost"`` only): a list to which each call appends ``{"kind": "xgboost", "model_json": bytes,
-    "best_iteration", "random_state"}``, the booster cut at its best iteration, which predicts like the fitted model on raw features
-    (missing values passed through, as in training). :mod:`omop_etl.blend_bundle` writes it as an ``xgboost_json`` component."""
-    if capture is not None and kind != "xgboost":
-        raise ValueError("capture is only supported for kind='xgboost'.")
+    ``capture``: a list to which each call appends ``{"kind", "best_iteration", "random_state"}`` and the model cut at its best iteration, which
+    predicts like the fitted model on raw features (missing values passed through, as in training): ``model_json`` (XGBoost and CatBoost, bytes of
+    the library's own JSON format) or ``model_text`` (LightGBM's text format). :mod:`omop_etl.model_saver` writes it into a bundle."""
     if kind not in ("lightgbm", "catboost", "xgboost"):
         raise ValueError("kind must be 'lightgbm', 'catboost' or 'xgboost'.")
 
@@ -54,6 +53,9 @@ def make_gbm_fit_predict(kind: str = "lightgbm", *, n_estimators: int = 1000, le
                                    n_jobs=num_threads or -1, verbose=-1)
             m.fit(xtr[tr], ytr[tr], eval_set=[(xtr[va], ytr[va])], eval_metric="binary_logloss",
                   callbacks=[lgb.early_stopping(early_stopping_rounds, verbose=False)])
+            if capture is not None:
+                capture.append({"kind": "lightgbm", "model_text": m.booster_.model_to_string(num_iteration=m.best_iteration_),
+                                "best_iteration": int(m.best_iteration_ or 0), "random_state": random_state})
         elif kind == "xgboost":
             try:
                 import xgboost as xgb
@@ -76,6 +78,11 @@ def make_gbm_fit_predict(kind: str = "lightgbm", *, n_estimators: int = 1000, le
                                       rsm=colsample, random_seed=random_state, thread_count=num_threads or -1, verbose=False,
                                       allow_writing_files=False, bootstrap_type="Bernoulli", early_stopping_rounds=early_stopping_rounds)
             m.fit(xtr[tr], ytr[tr], eval_set=(xtr[va], ytr[va]), use_best_model=True)
+            if capture is not None:
+                with tempfile.TemporaryDirectory() as tmp:
+                    m.save_model(f"{tmp}/model.json", format="json")
+                    capture.append({"kind": "catboost", "model_json": Path(f"{tmp}/model.json").read_bytes(), "best_iteration": int(m.get_best_iteration() or 0),
+                                    "random_state": random_state})
         t_score = time.time()
         p = m.predict_proba(xte)[:, 1]
         # 0.50.0: timing and the fitted model of the last call (TreeSHAP in omop_etl.run_record.tree_shap_summary)
