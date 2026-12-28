@@ -8,6 +8,9 @@
   - The forest plot shows selected models when there are more than 20, and the curve figures at most four models and the comparator. Before, colours repeated.
   - **Corrected labels.** Input sets of old run records left out networks and extra features, so the v3 blend counted as a model on the study features only, and the text gave too
     high a best AUROC for those features. The registry table left out encounter fields. No model's own numbers change.
+  - The table on model type against information has a row for models fitted without billing codes (DRG), and its sentence quotes that gain. A model counts there only if its
+    run, its name or the config's `display_names` says no-DRG or discharge-only. Before, the best scores quoted came from models that need a code assigned after discharge.
+  - When the analysis of what the predictions rest on is missing for the leading model, the report says so before it describes another model.
   - The automatic narrative text is gone, because its fixed sentences did not always fit the numbers. `executive_narrative` in the config is still printed.
 - **Two optional manuscript sentences from a run's own tables** (`scripts/suggest_manuscript_notes.py`). It drafts `bmi_by_age_note` and `discharge_limitation_note` for the
   `--manuscript-params` file and leaves out a statement that the table does not support. A manuscript changes only if the study team adds the notes to its file.

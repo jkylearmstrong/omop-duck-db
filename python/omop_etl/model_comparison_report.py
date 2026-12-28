@@ -632,6 +632,13 @@ def _apply_registry(ledger: pd.DataFrame, registry: pd.DataFrame | None, ids: Ma
     return led
 
 
+def _fitted_without_billing_codes(model_id: Any, display_name: Any = None) -> bool:
+    """Whether a model with extra inputs says that it was fitted without the DRG, which is assigned at billing: in its run or model name,
+    or in the name the config gives it (no-DRG, discharge-only). A model that does not say so counts as fitted with it."""
+    text = re.sub(r"[^a-z]+", " ", f"{model_id} {display_name or ''}".lower())
+    return bool(re.search(r"\b(no ?drg|discharge)\b", text))
+
+
 def comparison_facts(ledger: pd.DataFrame, *, config: Mapping[str, Any] | None = None, registry: pd.DataFrame | None = None,
                      package_version: str | None = None, generated: str | None = None) -> dict[str, Any]:
     """The numbers the report's text quotes (spec section 4, facts file). Aggregate only."""
@@ -662,6 +669,7 @@ def comparison_facts(ledger: pd.DataFrame, *, config: Mapping[str, Any] | None =
     primaries = [m for m in cfg.get("primary_comparisons", []) if m in set(led["model_id"])]
     ins_low = led["inputs"].fillna("").astype(str).str.lower()
     has_extra_ef = ins_low.str.contains("encounter fields|procedure groups|extra inputs", regex=True)
+    at_discharge = has_extra_ef & led["model_id"].map(lambda m: _fitted_without_billing_codes(m, (cfg.get("display_names") or {}).get(m)))
     has_tok_hist = ins_low.str.contains("intra-stay tokens") | ins_low.str.contains("prior-visit history")
     base_only = ~has_extra_ef & ~has_tok_hist
 
@@ -678,6 +686,9 @@ def comparison_facts(ledger: pd.DataFrame, *, config: Mapping[str, Any] | None =
         "expanded_trees_max_auroc": _max_auc(has_extra_ef & led["family"].isin(["trees_extra_inputs"])),
         "expanded_deep_max_auroc": _max_auc(has_extra_ef & (led["family"] == "deep_extra_inputs")),
         "expanded_blend_max_auroc": _max_auc(has_extra_ef & led["family"].isin(["blend", "stacker"])),
+        "discharge_trees_max_auroc": _max_auc(at_discharge & (led["family"] == "trees_extra_inputs")),
+        "discharge_deep_max_auroc": _max_auc(at_discharge & (led["family"] == "deep_extra_inputs")),
+        "discharge_blend_max_auroc": _max_auc(at_discharge & led["family"].isin(["blend", "stacker"])),
     }
     facts = {
         "banner": BANNER, "generated": generated or _dt.date.today().isoformat(), "package_version": package_version or __version__,
@@ -847,22 +858,31 @@ def _question_sections(f: Mapping[str, Any], led: pd.DataFrame, recs: Mapping[st
                 f"{verdict}: {say(lead)} changes the AUROC by {d:+.3f}." if d is not None else None, ("p", pairs.strip()), fig("F1"))
     # 2. architecture or inputs
     prog = f.get("progression") or {}
+    known = any(prog.get(f"discharge_{k}_max_auroc") is not None for k in ("trees", "deep", "blend"))
+    extra = "+ encounter fields and procedure groups"
     grid = [("Study features only", "base_trees_max_auroc", "base_deep_max_auroc", "base_blend_max_auroc"),
             ("+ daily events of the stay, or earlier visits", None, "tokens_or_history_alone_max_auroc", "tokens_or_history_blend_max_auroc"),
-            ("+ encounter fields and procedure groups", "expanded_trees_max_auroc", "expanded_deep_max_auroc", "expanded_blend_max_auroc")]
+            (f"{extra}, known at discharge", "discharge_trees_max_auroc", "discharge_deep_max_auroc", "discharge_blend_max_auroc"),
+            (f"{extra}, with or without billing codes (DRG)", "expanded_trees_max_auroc", "expanded_deep_max_auroc", "expanded_blend_max_auroc")]
     cells = [[lab, *("" if k is None else _f(prog.get(k)) for k in keys)] for lab, *keys in grid]
     t2 = pd.DataFrame([c for c in cells if any(c[1:])], columns=["Information used", "Trees", "Networks", "Blends"])
-    bt, bd, et = (prog.get(k) for k in ("base_trees_max_auroc", "base_deep_max_auroc", "expanded_trees_max_auroc"))
+    bt, bd, et, dt = (prog.get(k) for k in ("base_trees_max_auroc", "base_deep_max_auroc", "expanded_trees_max_auroc", "discharge_trees_max_auroc"))
     parts = []
     if bt is not None and bd is not None:
         d = round(bd - bt, 3)
         parts.append(f"on the study features alone, the best network {'scores the same as' if d == 0 else f'is {abs(d):.3f} ' + ('above' if d > 0 else 'below')} the best tree model")
-    if bt is not None and et is not None:
-        parts.append(f"giving the trees encounter fields and procedure groups changes their best AUROC by {et - bt:+.3f}")
+    if bt is not None and dt is not None:
+        billing = f" ({et - bt:+.3f} if billing codes are allowed)" if et is not None and round(et - dt, 3) else ""
+        parts.append(f"giving the trees the encounter fields and procedure groups known at discharge changes their best AUROC by {dt - bt:+.3f}{billing}")
+    elif bt is not None and et is not None:
+        parts.append(f"giving the trees encounter fields and procedure groups, which can include billing codes, changes their best AUROC by {et - bt:+.3f}")
     ans = "; ".join(parts)
     section("Does the gain come from the type of model or from more information?", ans[:1].upper() + ans[1:] + "." if ans else None,
             ("table", t2) if len(t2) else None,
-            ("p", "Each cell is the highest AUROC of its group, picked after the results were known.") if len(t2) else None,
+            ("p", "Each cell is the highest AUROC of its group, picked after the results were known." + (
+                " The DRG is assigned at billing, after discharge, so a score in the last row may not be reachable at discharge"
+                + ("." if known else "; no model in this report is named as fitted without it.") if prog.get("expanded_trees_max_auroc") is not None
+                or prog.get("expanded_deep_max_auroc") is not None or prog.get("expanded_blend_max_auroc") is not None else "")) if len(t2) else None,
             ("table", tables["D4"]) if len(tables["D4"]) else None)
     # 3. calibration
     r = row.get(lead) if lead else None
@@ -894,10 +914,13 @@ def _question_sections(f: Mapping[str, Any], led: pd.DataFrame, recs: Mapping[st
     d13 = tables["D13"]
     ans = None
     if len(d13):
-        m = disp(lead) if lead and disp(lead) in set(d13["Model"]) else d13["Model"].iloc[0]
+        own = bool(lead) and disp(lead) in set(d13["Model"])
+        m = disp(lead) if own else d13["Model"].iloc[0]
         g = d13[(d13["Model"] == m) & (d13["Method"] == "permutation")].sort_values("_drop", ascending=False)["Feature group"].tolist()[:3]
         m = next((say(i) for i in head if disp(i) == m), m)
         ans = f"{m} loses most when these are scrambled: {', '.join(g)}." if g else None
+        if ans and lead and not own:
+            ans = f"No such analysis was recorded for {say(lead)}. " + ans
     section("What do the predictions rest on?", ans, fig("F9"))
     return out
 

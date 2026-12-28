@@ -731,3 +731,47 @@ def test_curve_figures_draw_at_most_four_models_and_the_comparator(records, tmp_
 
 def test_one_sided_intervals_say_which_bound():
     assert M._ci(0.012, 0.009, None) == "0.012 (lower bound 0.009)" and M._ci(0.012, 0.009, 0.02) == "0.012 (0.009 to 0.020)" and M._ci(0.012, None, None) == "0.012"
+
+
+@pytest.mark.parametrize("model, name, known", [("ablation_nodrg_trees_451f/xgboost", None, True), ("D16_discharge/tabm", None, True), ("D08_main/tabm", None, False),
+                                                ("D08_main/tabm", "TabM (450f, Discharge-Only)", True), ("trees_ef464/xgboost", "XGBoost (464f, +DRG)", False)])
+def test_a_model_counts_as_known_at_discharge_only_if_it_says_so(model, name, known):
+    assert M._fitted_without_billing_codes(model, name) is known
+
+
+def _text(blocks):
+    return "\n".join(str(b) if not isinstance(b[1], pd.DataFrame) else b[1].to_csv(index=False) for b in blocks)
+
+
+def test_information_table_separates_scores_known_at_discharge_from_billing_codes(records):
+    led = M.collect_results([f"R1={records / 'R1'}", f"R2={records / 'R2'}"])
+    tree = led[led["model_id"] == "R1/xgboost"].iloc[0].copy()
+    extra = {"family": "trees_extra_inputs", "inputs": "manuscript features; encounter fields; procedure groups"}
+    rows = []
+    for mid, auroc in (("Z_ef464/xgboost", 0.725), ("Z_nodrg/xgboost", 0.723)):
+        r = tree.copy()
+        r["model_id"], r["run"], r["auroc"], r["family"], r["inputs"] = mid, mid.split("/")[0], auroc, extra["family"], extra["inputs"]
+        rows.append(r)
+    base = led.assign(auroc=led["auroc"].where(led["model_id"] != "R1/xgboost", 0.717))
+    base = base[~base["model_id"].isin(["R2/study_xgb"])]
+    empty = {k: pd.DataFrame(columns=c) for k, c in {"D4": ["Model"], "D8": ["Share flagged", "PPV", "Model"], "D13": ["Model"]}.items()}
+
+    def body(ledger):
+        return _text(M._question_sections(M.comparison_facts(ledger), ledger, {}, ["R1/xgboost"], empty, {}, None, {}, {}))
+
+    both = body(pd.concat([base, pd.DataFrame(rows)], ignore_index=True))
+    assert "known at discharge changes their best AUROC by +0.006 (+0.008 if billing codes are allowed)" in both
+    assert '"+ encounter fields and procedure groups, known at discharge",0.723' in both and "DRG),0.725" in both.replace('"', "")
+    drg = body(pd.concat([base, pd.DataFrame(rows[:1])], ignore_index=True))
+    assert "which can include billing codes, changes their best AUROC by +0.008" in drg and "known at discharge" not in drg and "no model in this report is named" in drg
+    assert "DRG" not in body(base)
+
+
+def test_importance_of_another_model_is_not_passed_off_as_the_best_one(records):
+    led = M.collect_results([f"R1={records / 'R1'}"])
+    d13 = pd.DataFrame({"Model": ["R1/mlp"] * 2, "Method": ["permutation"] * 2, "Feature group": ["labs", "stay"], "_drop": [0.03, 0.01]})
+    tables = {"D4": pd.DataFrame(), "D8": pd.DataFrame(columns=["Share flagged", "PPV", "Model"]), "D13": d13}
+    facts = M.comparison_facts(led, config={"primary_comparisons": ["R1/seq"]})
+    body = lambda t: _text(M._question_sections(facts, led, {}, ["R1/seq", "R1/mlp"], {**tables, "D13": t}, {}, None, {}, {}))
+    assert "No such analysis was recorded for R1/seq. R1/mlp loses most when these are scrambled: labs, stay." in body(d13)
+    assert "No such analysis" not in body(d13.assign(Model="R1/seq"))
