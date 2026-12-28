@@ -18,7 +18,9 @@ import pandas as pd
 BILLING = r"^(mdc|drg)_"
 LEAVE_OUT = re.compile(r"^(mdc|drg)_|race|ethnic|hispanic|^sdi|^ruca|site|zip|county|date|year", re.I)
 GAP = re.compile(r"(?<!principal_dx)_missing$")
-AGE, PRIOR = ("age_at_index", "age"), ("prior_ip_count", "prior_ip_visits_365d", "prior_ip_visits")
+AGE = ("age_at_index", "age")
+# prepare_model_matrix drops prior_ip_count when it repeats readmission_count_twelve_months, which counts the same stays
+PRIOR, STAY = ("prior_ip_count", "readmission_count_twelve_months"), ("index_los_days", "los_days")
 
 
 class Stays(NamedTuple):
@@ -47,7 +49,7 @@ def study_general(X: pd.DataFrame, stay: np.ndarray | None) -> tuple[Callable[[s
     """The three anonymized versions of the study's inputs, with cut points from the fitting stays."""
     A = X.iloc[:split(len(X))[0]]
     age, prior = first(X, AGE), first(X, PRIOR)
-    use = [c for c in X if not LEAVE_OUT.search(c) and not GAP.search(c) and c not in (age, prior, "female", "male", "sex_unknown")]
+    use = [c for c in X if not LEAVE_OUT.search(c) and not GAP.search(c) and c not in (age, prior, *STAY, "female", "male", "sex_unknown")]
     yes_no = {c for c in use if set(A[c].dropna().unique()) <= {0.0, 1.0}}
     flags, numbers = [c for c in use if c in yes_no], [c for c in use if c not in yes_no]
     share = A[flags].mean()
@@ -89,7 +91,7 @@ def study(a: argparse.Namespace) -> Stays:
     if bad:
         raise SystemExit("billing codes are among the inputs. Nothing was computed.")
     stay = None
-    for c in ("index_los_days", "los_days"):
+    for c in STAY:
         if c in df:
             stay = df[c].to_numpy(float)
             break
@@ -100,7 +102,7 @@ def study(a: argparse.Namespace) -> Stays:
         raise SystemExit("some stays have no length. Nothing was computed.")
     patient = pd.factorize(pd.MultiIndex.from_frame(df[["site_anon", "person_id"]].astype(str)))[0]
     general, quasi = study_general(X, stay)
-    hide = ["stay"] if stay is not None and not any(c in X for c in ("index_los_days", "los_days")) else []
+    hide = ["stay"] if stay is not None and not any(c in X for c in STAY) else []
     return Stays(X, y.to_numpy(), patient, general, quasi, hide, f"Study stays before {a.cutoff}: {len(X):,}, {X.shape[1]} inputs. The {len(held):,} held-out stays are not used.")
 
 

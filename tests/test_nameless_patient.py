@@ -267,6 +267,21 @@ def test_study_stays_are_early_ordered_and_without_billing_codes(run):
     assert {"spec_a", "elix_chf", "tobacco_Never user", "lab_x"} <= set(d.general("fine"))
 
 
+def test_prior_stays_and_length_under_the_study_names(run, tmp_path):
+    """The study frame holds the count of earlier stays twice, the model matrix once, under the other name; it also keeps the length of stay."""
+    _, args, df = run
+    d = tmp_path / "real"
+    d.mkdir()
+    real = df.assign(readmission_count_twelve_months=df["prior_ip_count"], index_los_days=(df["discharge_date"] - df["admit_date"]).dt.days)
+    for site, g in real.groupby("site_source"):
+        g.to_parquet(d / f"features_{site.replace(' ', '')}.parquet")
+    s = load(["--private-dir", str(d), *args[2:]])
+    G = s.general("fine")
+    assert "prior_ip_count" not in s.X and s.hide == [] and s.quasi == ["age", "sex", "prior", "stay"]
+    assert (G["prior"] == s.X["readmission_count_twelve_months"].clip(upper=3)).all()
+    assert not {"readmission_count_twelve_months", "index_los_days"} & set(G)
+
+
 def test_the_same_person_number_at_two_sites_is_two_patients(run, tmp_path):
     _, args, df = run
     d = load(args)
