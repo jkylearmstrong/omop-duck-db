@@ -1,4 +1,23 @@
-# omopduckdb (development version)
+# omopduckdb 0.54.0
+
+Every model of a study run can now be saved, registered with labels and scored by a local model server, which can keep a private record of each response. This part is Python and
+experimental, outside the 1.0.0 API. Cohort, features, study models, manuscript template and database build are unchanged. `FEATURE_RULES_VERSION` stays 0.53.0, so features saved by
+0.53.0 or 0.53.1 can be reused and no database needs a rebuild. Read before an upgrade: a model registry changed by this version has schema 2, and older releases should not change it;
+the `deep` extra now needs `torch<2.16`; and a network file that is not TorchScript or ONNX is refused.
+
+## Diabetes rule in this release
+
+Who counts as having diabetes when `require_diabetes` is on, as in the study run. Any one criterion is enough:
+
+- **Diagnosis:** a condition below "Diabetes mellitus" or "Complication due to diabetes mellitus" in the vocabulary, without diabetes coded in
+  pregnancy, or a source code in ICD-9 249 / 250 or ICD-10 E08 to E13. Unchanged since 0.53.0.
+- **Medication:** `diabetes_drug_rule = "names"`, ten drug names in the source text, and `diabetes_drug_records = "all"`, any drug record. Unchanged.
+- **HbA1c:** 6.5 % or more, on or before admission. Unchanged.
+
+The study run leaves out patients whose only sign is metformin with prediabetes or PCOS, also with a high HbA1c
+(`metformin_only_keep_hba1c = FALSE`). Unchanged. The code-list, prescriptions-only and pregnancy options stay off unless asked for.
+
+## Changes
 
 - **Security fixes in the Docker image.** The runtime stage of `Dockerfile` now runs `apt-get upgrade`, so Ubuntu packages that come with the `rocker/r-ver` base image are updated at build time,
   and the image's Python environment gets the current `pip` and `setuptools` instead of the older ones that CPython and the PyTorch index supply. Package code is unchanged.
