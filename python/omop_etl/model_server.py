@@ -26,6 +26,7 @@ to the champion asks for the champion, and the answer then says so. ``POST /scor
 
 Privacy: it listens on localhost only, always needs the token, blocks outgoing connections of its Python code (a library written in another
 language could bypass that: add a firewall rule), and logs totals only. Neither the log nor an error message holds a value of a request.
+Only with ``--records <folder>`` does it keep each stay with every model's response, in a private folder (:mod:`omop_etl.model_records`).
 
 It is not a tool for language models: patients' risks would enter a model's conversation.
 """
@@ -206,15 +207,21 @@ def _headline(evaluation: Any) -> dict[str, float] | None:
 
 
 class ModelService:
-    """What the server answers, without HTTP. ``log`` is a file for one JSON line of totals per request."""
+    """What the server answers, without HTTP. ``log`` is a file for one JSON line of totals per request; ``records`` is a private folder for
+    each stay's input and responses (:class:`omop_etl.model_records.ModelRecords`)."""
 
-    def __init__(self, registry: str | Path, *, log: str | Path | None = None):
+    def __init__(self, registry: str | Path, *, log: str | Path | None = None, records: str | Path | None = None):
+        from omop_etl.model_records import ModelRecords, RecordError
         from omop_etl.registry import load_registry
 
         self.root, self.log_path = Path(registry), Path(log) if log else None
         if not (self.root / "registry.json").is_file():
             raise ModelServerError("there is no registry.json in this folder.")
         load_registry(self.root)
+        try:
+            self.records = ModelRecords(records) if records else None
+        except RecordError as exc:
+            raise ModelServerError(str(exc)) from None
         self._loaded: dict[tuple[str, str], _Model] = {}
         self._lock = threading.RLock()  # one request at a time: models use all cores
         self._log_lock = threading.Lock()
@@ -276,9 +283,10 @@ class ModelService:
         return {"experimental": True, "counts": {"registered": len(records), "chosen": len(rows)}, "models": rows}
 
     def _one(self, model_id: str, rec: Mapping[str, Any], stays: Sequence[Mapping[str, Any]], allow_research: bool) -> list[dict[str, Any]]:
-        """One result per stay: ``status``, ``risk``, ``inputs_used``, ``values_missing``, ``reason``."""
+        """One result per stay: ``status``, ``risk``, ``inputs_used``, ``values_missing``, ``reason``, and ``details`` (what an agent read and
+        said; ``None`` for every other model)."""
         def result(status, reason=None, risk=None, used=(), missing=None):
-            return {"status": status, "risk": risk, "inputs_used": list(used), "values_missing": missing, "reason": reason}
+            return {"status": status, "risk": risk, "inputs_used": list(used), "values_missing": missing, "reason": reason, "details": None}
 
         if rec["status"] not in ("champion", "challenger", "research"):
             return [result("not_scored", str(rec["status"]))] * len(stays)
@@ -308,6 +316,17 @@ class ModelService:
                     out[i] = result("failed", f"score_failed: {type(exc).__name__}")
         return out
 
+    def _record(self, request: str, stays: Sequence[Any], answers: Sequence[Sequence[Mapping[str, Any]]], refs: Sequence[str | None]) -> list[str | None]:
+        """The number of each stay in the record. An answer that cannot be recorded is not given."""
+        from omop_etl.model_records import RecordError
+
+        if self.records is None:
+            return [None] * len(stays)
+        try:
+            return list(self.records.write(request, stays, answers, refs))
+        except RecordError as exc:
+            raise ModelServerError(f"{exc} No answer is given without a record.", 500) from None
+
     def score_patient(self, body: Mapping[str, Any]) -> dict[str, Any]:
         _fields(body, {"request_ref", "models", "allow_research", "stay"}, {"stay"})
         ref, allow, wanted = body.get("request_ref"), _flag(body, "allow_research"), body.get("models", "all")
@@ -324,14 +343,22 @@ class ModelService:
                 ids = self._choose(records, wanted)
             else:
                 raise ModelServerError('models must be "all", a list of model ids, or labels such as {"family": ["tree"]}.')
-            rows = [{**self._identity(k, records[k]), "labels": labels_of(records[k]), **self._one(k, records[k], [stay], allow)[0]} for k in ids]
+            rows = []
+            for k in ids:
+                t0 = time.perf_counter()
+                answer = self._one(k, records[k], [stay], allow)[0]
+                rows.append({**self._identity(k, records[k]), "labels": labels_of(records[k]), **answer, "ms": round(1000 * (time.perf_counter() - t0))})
+            number = self._record("/score/patient", [body["stay"]], [rows], [ref])[0]
         counts = {s: sum(r["status"] == s for r in rows) for s in ("ok", "missing_inputs", "failed", "not_scored")}
-        return {"request_ref": ref, "experimental": True, "counts": {"registered": len(records), "chosen": len(rows), **counts}, "models": rows}
+        return {"request_ref": ref, "response_id": number, "experimental": True, "counts": {"registered": len(records), "chosen": len(rows), **counts}, "models": rows}
 
     def score(self, body: Mapping[str, Any]) -> dict[str, Any]:
-        _fields(body, {"model_id", "allow_research", "stays"}, {"model_id", "stays"})
+        _fields(body, {"model_id", "allow_research", "stays", "request_refs"}, {"model_id", "stays"})
         if not isinstance(body["model_id"], str) or not isinstance(body["stays"], list) or not 1 <= len(body["stays"]) <= MAX_STAYS:
             raise ModelServerError(f"model_id must be a text, and stays a list of 1 to {MAX_STAYS} stays.")
+        refs = body.get("request_refs") or [None] * len(body["stays"])
+        if not isinstance(refs, list) or len(refs) != len(body["stays"]) or not all(r is None or (isinstance(r, str) and len(r) <= 100) for r in refs):
+            raise ModelServerError("request_refs must be a list with one text of at most 100 characters per stay.")
         allow, stays = _flag(body, "allow_research"), [_check_stay(s) for s in body["stays"]]
         with self._lock:
             records = self._records()
@@ -342,7 +369,9 @@ class ModelService:
             raise ModelServerError(f"{k} is not scored: {whole}.", 403)
         if whole.startswith(("load_failed", "score_failed")):
             raise ModelServerError(f"{k} could not score: {whole}. No other model was used.", 500)
-        return {**self._identity(k, records[k]), "labels": labels_of(records[k]), "experimental": True, "results": rows}
+        who = {**self._identity(k, records[k]), "labels": labels_of(records[k])}
+        numbers = self._record("/score", body["stays"], [[{**who, **row}] for row in rows], refs)
+        return {**who, "experimental": True, "results": [{"response_id": n, **row} for n, row in zip(numbers, rows)]}
 
     def load(self, body: Mapping[str, Any]) -> dict[str, Any]:
         _fields(body, {"model_id"}, {"model_id"})
@@ -494,11 +523,12 @@ def block_outgoing_connections() -> None:
     _blocking = True
 
 
-def serve(registry: str | Path, *, port: int = 8765, log: str | Path | None = None) -> None:
+def serve(registry: str | Path, *, port: int = 8765, log: str | Path | None = None, records: str | Path | None = None) -> None:
     """Runs the server until it is interrupted (``omop-duckdb model-server``)."""
-    server = make_server(ModelService(registry, log=log), port=port)
+    server = make_server(ModelService(registry, log=log, records=records), port=port)
     block_outgoing_connections()
     print(f"model server (experimental) on http://127.0.0.1:{server.server_port}; token from ${TOKEN_ENV}; Ctrl+C stops it", flush=True)
+    print("each stay and every response are recorded in the private folder" if records else "responses are not recorded", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -546,10 +576,19 @@ def build_stay(con: Any, *, person_id: int, admit_date: Any, discharge_date: Any
 
 
 def score_patient(stay: Mapping[str, Any], *, port: int = 8765, token: str | None = None, models: str | Sequence[str] | Mapping[str, Any] = "all",
-                  allow_research: bool = False, request_ref: str | None = None, timeout: float = 600.0) -> dict[str, Any]:
+                  allow_research: bool = False, request_ref: str | None = None, timeout: float = 600.0,
+                  key: Any = None, stay_id: Any = None) -> dict[str, Any]:
     """Sends one stay to the server on this computer and returns its answer. ``models`` is ``"all"``,
-    a list of ids, or labels such as ``{"family": ["tree", "blend"], "track": "deep"}``. Do not use a patient identifier as ``request_ref``."""
+    a list of ids, or labels such as ``{"family": ["tree", "blend"], "track": "deep"}``. Do not use a patient identifier as ``request_ref``.
+
+    To find the responses again in the server's record, give ``key`` (a :class:`omop_etl.model_records.StayKey`) and ``stay_id``: the link is
+    saved in the key file here, and the server gets a random number only."""
     import http.client
+
+    if (key is None) != (stay_id is None) or (key is not None and request_ref is not None):
+        raise ValueError("give key and stay_id together, and no request_ref with them.")
+    if key is not None:
+        request_ref = key.new(stay_id)
 
     body = json.dumps({"request_ref": request_ref, "models": models if isinstance(models, (str, dict)) else list(models), "allow_research": allow_research,
                        "stay": dict(stay)}, allow_nan=False)

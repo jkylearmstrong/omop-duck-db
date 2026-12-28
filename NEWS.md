@@ -51,6 +51,15 @@
     value is an error, so a typing mistake does not look like an empty registry, and the server says how many of the registered models were chosen.
   - `registry label` labels a model whose file is older than the labels, marked `added_later`, and changes a track. Each change is logged; labels in a file cannot be changed.
   - `registry register-run` refuses a model without labels. `run_challenger.py` and `fit_federated.py` have a new option `--run-label`.
+- **A private record of each patient's model responses** (Python, experimental: `omop_etl.model_records`). A later review needs to see what every model answered for one patient, and an agent's answer cannot be
+  repeated exactly, so it has to be kept. `omop-duckdb model-server --records <private folder>` (or `$OMOP_MODEL_RECORDS`; off by default) stores each stay's exact input and every model's response, failures
+  included, in one SQLite file. Agents can add what they read, their raw answer and their tool calls (`details`, empty for all other models). An answer that cannot be recorded is not given.
+  - The server knows a stay by a random number only. `score_patient(key=, stay_id=)` keeps the link to the stay in a separate file of the client. A folder inside a git repository is refused, and the server's
+    log still holds totals only.
+  - `omop-duckdb model-responses page` writes a readable page per stay, an index and a table for clinical reviewers; `delete` removes stays for good.
+  - `omop-duckdb model-responses copy` writes a copy for reviewers elsewhere and sends nothing. It leaves out the site, the time, every link to the stay and agents' texts, shows ages over 89 as 90, and searches
+    the rest for dates, names, numbers that identify a person and a list of names that the user gives. One finding stops the copy. The check cannot promise that a free text names nobody.
+- `POST /score/patient` also returns `response_id`, and `ms` and `details` per model; `POST /score` takes `request_refs`.
 - **Missing-data rule of the model server.** A model that fails, lacks an input or may not score has `risk: null`, its status and the reason, in every request. It is never given the champion's risk, so a
   shadow comparison counts it as missing. There is no fallback setting.
 
