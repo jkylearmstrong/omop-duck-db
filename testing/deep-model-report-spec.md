@@ -265,3 +265,13 @@ Readers found the first version hard to read: every table was in one document, m
 - The automatic narrative is gone: its sentences were fixed text that did not always fit the numbers. `executive_narrative` in the config is still printed.
 - Input sets of old records are read from their extra column names, the model's name, or the registered bundle's feature spec. Before, the v3 blend counted
   as a model on the study features only, which raised the best AUROC reported for those features.
+
+## 11. After the outside review of 2026-12-28
+
+- **One result** is one model scored once on the held-out stays (a single fit, a seed average, or a blend). The report counts results, not different models, and says how many were
+  fitted for it: those whose run name is the label or starts with `<label>_`. Name the runs of a new render that way.
+- **Named in advance** in the config means chosen before this report's results. It does not mean that the hold-out had never judged the recipe. Name a comparison only if it was
+  written down before the first run that scored it, and keep the others as headline models.
+- **Texts in the config are not generated.** Check version numbers, run labels and counts in `title`, `banner`, `recommendation`, `findings` and `next_steps` at every render. The generator only
+  warns about package versions that are not its own.
+- **Still not in the run records:** group sizes, events and intervals per patient group; the spread over seeds; attribution when a run used `--no-attribution` (as `refit_models.sh` does).

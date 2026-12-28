@@ -12,28 +12,38 @@
   - The risks a model gives to 64 made-up rows are stored at registration, and `registry verify` repeats them. Models that read daily events are now checked too; before, only
     their files were.
   - A registry written by this version has schema 2. Earlier registries open as before. Older releases do not check the number, so do not change a schema 2 registry with them.
-* `omop_etl.model_saver` (experimental) saves every kind of readmission model of a challenger run as a bundle: the networks and ChronoSite-Net
+- `omop_etl.model_saver` (experimental) saves every kind of readmission model of a challenger run as a bundle: the networks and ChronoSite-Net
   as ONNX with raw features as input (seeds, imputation and scaling are inside the file), the random forest as ONNX, HistGBM as plain tables of
   splits, because ONNX stores splits in single precision and that changed risks by up to 0.02 on made-up data. Until now only XGBoost and one
   blend could be saved, so a run kept just the scores of its other models. Each file is compared with the fitted model, in a batch and one stay at a time.
-* Bundle schema 2: groups with their own calibration, columns and fill values, several named inputs (daily events, earlier visits, site) and a
+- Bundle schema 2: groups with their own calibration, columns and fill values, several named inputs (daily events, earlier visits, site) and a
   `record` of what the model reads and when that is known. Schema 1 bundles load and score as before; bundles that use nothing new are still
   written as schema 1. A bundle newer than the package is refused. Extra `onnx-export` now includes `onnxscript`, and the DGX image installs it.
-* `make_mlp_fit_predict(capture=)` also returns the network, without the training rows it holds while fitting; `fit_predict_chronosite` has the
+- `make_mlp_fit_predict(capture=)` also returns the network, without the training rows it holds while fitting; `fit_predict_chronosite` has the
   same option. Probabilities are unchanged.
-* `scripts/run_challenger.py --save-models DIR` saves every model it judges, blends included, and judges the held-out stays from the saved file, so
+- `scripts/run_challenger.py --save-models DIR` saves every model it judges, blends included, and judges the held-out stays from the saved file, so
   the model that can be registered is the one in the report. A file that differs from the fitted model by more than 1e-5 is reported and ends
   the script with an error after the other models are done. `--external NAME=` also takes a bundle folder. `scripts/refit_models.sh` saves all 28
   models this way (new setting `LABEL`) and checks that they are complete.
-* `omop-duckdb registry register-run` registers all models of such a run for research, all or none; a repeated call adds nothing. They were fitted
+- `omop-duckdb registry register-run` registers all models of such a run for research, all or none; a repeated call adds nothing. They were fitted
   on the stays before the cutoff, so they cannot be nominated or promoted.
-* The FedProx network of `scripts/fit_federated.py` is written as ONNX instead of TorchScript.
-* `omop-duckdb model-server` (`omop_etl.model_server`, experimental, outside the 1.0.0 API) serves the registry's models on the local computer. One
+- The FedProx network of `scripts/fit_federated.py` is written as ONNX instead of TorchScript.
+- `omop-duckdb model-server` (`omop_etl.model_server`, experimental, outside the 1.0.0 API) serves the registry's models on the local computer. One
   stay sent to `POST /score/patient` gives one object per registered model: risk, id, role, version and fingerprint, or the reason why it did not
   score. A model that lacks an input, fails or is retired is never left out or replaced by another. The answer holds risks only, no tier or flag;
   research models need `allow_research`. It listens on localhost only, always needs a token, blocks outgoing connections of its Python code and logs
   totals without any value of a request. `build_stay` reads daily events and earlier visits from an OMOP database with the code that built the
   training data; the feature row still comes from the study's feature step.
+- **Deep-model report: clearer about what was compared** (`scripts/render_deep_report.py`, Python; not the manuscript), after an outside review. No model, metric or gate changes; the facts file gets three counts.
+  - A new section says what one result is, how many different pairs of model type and inputs there are, and how many results were fitted for this report and how many are stored. The first table marks each row.
+  - The first page marks models that may use billing codes (DRG).
+  - Net benefit against the comparator is in the short report. Before, it was only in the appendix.
+  - Leave-one-site-out rows have names in words, and the report says when observed / expected left 0.80 to 1.25 at a site a model had not seen.
+  - The subgroup figure states the minimum number of events and how many groups are not shown. The forest plot's caption states how its models were chosen.
+  - Caveats: "confirmatory" is gone, because naming a comparison in advance does not undo earlier use of the same hold-out. Values that are missing in old records are counted, and no longer
+    called inferred. "Differ in the last digits" is gone, because refits on another device or library version can differ by more.
+  - "How every model was judged" names the prediction time, the handling of missing values, the search budget and where the code is.
+  - A warning lists package versions in the config's texts that are not the version rendering the report.
 
 # omopduckdb 0.53.1
 
