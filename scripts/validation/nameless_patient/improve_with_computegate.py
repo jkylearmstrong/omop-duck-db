@@ -129,8 +129,12 @@ def main(argv=None) -> int:
     for i in range(1, a.rounds + 1):
         if len(right(key, answers)) == a.n:
             break
+        told = score_report(key, answers)
+        if all(g["answers"].get(g["expected"]) == g["cases"] for g in told["groups"]):
+            lines.append(f"Stopped: every wrong answer is in a group of fewer than {MIN_CASES} patients, which is not reported. Use a larger --n")
+            break
         report = share / f"report-{i}.json"
-        report.write_text(json.dumps(score_report(key, answers), indent=1), encoding="utf-8")
+        report.write_text(json.dumps(told, indent=1), encoding="utf-8")
         text = propose(command, current, report, a.model, 5 * a.timeout)
         if text is None:
             lines.append(f"Practice patients, proposal {i}: none that could be used")

@@ -34,12 +34,13 @@ else:
 """
 
 
-def run(tmp_path, proposal, *more):
+def run(tmp_path, proposal, *more, n=80):
     script = tmp_path / "gate.py"
     script.write_text(STAND_IN.replace("PROPOSAL", repr(proposal)))
     command = f'"{Path(sys.executable).as_posix()}" "{script.as_posix()}"'
-    code = iw.main(["--out", str(tmp_path / "o"), "--model", "m", "--computegate", command, "--n", "80", "--workers", "8", *more])
-    asked = [json.loads(x) for x in (tmp_path / "log.jsonl").read_text().splitlines()]
+    code = iw.main(["--out", str(tmp_path / "o"), "--model", "m", "--computegate", command, "--n", str(n), "--workers", "8", *more])
+    log = tmp_path / "log.jsonl"
+    asked = [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
     return code, (tmp_path / "o" / "share" / "improvement.md").read_text(encoding="utf-8"), asked
 
 
@@ -76,6 +77,11 @@ def test_small_groups_are_left_out():
     key = {str(i): {"concepts": ["a"] * (1 if i < 10 else 2), "route": "alone"} for i in range(21)}
     answers = {c: {"route": None, "raw": ""} for c in key}
     assert iw.score_report(key, answers) == {"format": 1, "groups": [{"group": "2 conditions", "expected": "alone", "cases": 11, "answers": {"unreadable": 11}}]}
+
+
+def test_too_few_patients_to_report_the_errors_is_said(tmp_path):
+    code, text, asked = run(tmp_path, "exactly two", n=20)
+    assert code == 1 and not asked and "Use a larger --n" in text
 
 
 def test_the_gain_must_be_more_than_chance():
