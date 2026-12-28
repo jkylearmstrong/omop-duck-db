@@ -12,6 +12,15 @@
   - The risks a model gives to 64 made-up rows are stored at registration, and `registry verify` repeats them. Models that read daily events are now checked too; before, only
     their files were.
   - A registry written by this version has schema 2. Earlier registries open as before. Older releases do not check the number, so do not change a schema 2 registry with them.
+* `omop_etl.model_saver` (experimental) saves every kind of readmission model of a challenger run as a bundle: the networks and ChronoSite-Net
+  as ONNX with raw features as input (seeds, imputation and scaling are inside the file), the random forest as ONNX, HistGBM as plain tables of
+  splits, because ONNX stores splits in single precision and that changed risks by up to 0.02 on made-up data. Until now only XGBoost and one
+  blend could be saved, so a run kept just the scores of its other models. Each file is compared with the fitted model, in a batch and one stay at a time.
+* Bundle schema 2: groups with their own calibration, columns and fill values, several named inputs (daily events, earlier visits, site) and a
+  `record` of what the model reads and when that is known. Schema 1 bundles load and score as before; bundles that use nothing new are still
+  written as schema 1. A bundle newer than the package is refused. Extra `onnx-export` now includes `onnxscript`, and the DGX image installs it.
+* `make_mlp_fit_predict(capture=)` also returns the network, without the training rows it holds while fitting; `fit_predict_chronosite` has the
+  same option. Probabilities are unchanged.
 
 # omopduckdb 0.53.1
 

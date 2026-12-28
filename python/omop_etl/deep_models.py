@@ -160,7 +160,7 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
 
     ``capture`` (0.47.0): a list to which each call appends what a bundle needs to rebuild the fitted network without the training data:
     ``state`` (the weights, on the CPU, without the per-stay token buffers), ``keep`` (the columns kept), ``med`` / ``mu`` / ``sd`` (the
-    imputation and scaling fitted on the training rows) and ``config``. Probabilities are unchanged; see :mod:`omop_etl.blend_bundle`."""
+    imputation and scaling fitted on the training rows), ``config`` and ``net``, the network itself on the CPU without those buffers. Probabilities are unchanged; see :mod:`omop_etl.blend_bundle`."""
     if arch not in ARCHS:
         raise ValueError("arch must be one of " + ", ".join(repr(a) for a in ARCHS) + ".")
     if arch in ("seq", "sard") and (tokens is None or np.asarray(tokens).ndim != 3):
@@ -223,7 +223,10 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
             return out, m
 
         def forward(self, rows):
-            out, m = self.states(self.tok[rows].long())                  # (B, days, d_model)
+            return self.encode(self.tok[rows].long())
+
+        def encode(self, t):
+            out, m = self.states(t)                                      # (B, days, d_model)
             valid = m.any(2).unsqueeze(-1).to(out.dtype)
             return (out * valid).sum(1) / valid.sum(1).clamp(min=1)
 
@@ -245,12 +248,14 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
             self.out_dim = d * int(npools)
 
         def forward(self, rows):
-            t = self.tok[rows].long()                                    # (B, visits, concepts)
-            m = t != 3
+            return self.encode(self.tok[rows].long(), self.age[rows])
+
+        def encode(self, t, age):
+            m = t != 3                                                   # (B, visits, concepts)
             valid = m.any(2)                                             # (B, visits)
-            v = self.norm((self.emb(t) * m.unsqueeze(-1)).sum(2) + self.age_emb(self.age[rows]))
-            pad = ~valid
-            pad[:, 0] = False                                            # a stay with no history keeps one (zeroed) slot, no NaN
+            v = self.norm((self.emb(t) * m.unsqueeze(-1)).sum(2) + self.age_emb(age))
+            # a stay with no history keeps one (zeroed) slot, no NaN
+            pad = torch.cat([torch.zeros_like(valid[:, :1]), ~valid[:, 1:]], dim=1)
             z = self.enc(v, src_key_padding_mask=pad)
             w = self.pool(z).masked_fill(~valid.unsqueeze(-1), -1e4).softmax(dim=1)   # (B, visits, npools)
             return torch.einsum("bvp,bvd->bpd", w, z).flatten(1) * valid.any(1, keepdim=True).to(z.dtype)
@@ -343,7 +348,7 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
 
         def forward(self, x):
             t = x.unsqueeze(-1) * self.w[None] + self.b[None]               # (B, features, d_token)
-            z = self.enc(torch.cat([self.cls.expand(len(x), -1, -1), t], dim=1))
+            z = self.enc(torch.cat([self.cls.expand(x.shape[0], -1, -1), t], dim=1))
             return self.out(z[:, 0])
 
     class _TabM(nn.Module):
@@ -492,15 +497,20 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
             net.load_state_dict(best_state)
         net.eval()
         if capture is not None:
-            seq_enc = getattr(net, "seq", None)
+            seq_enc, hist_enc = getattr(net, "seq", None), getattr(net, "hist", None)
             capture.append({"arch": arch, "state": {kk: t.detach().cpu().clone() for kk, t in net.state_dict().items()
                                                     if not kk.endswith((".tok", ".age", ".x_obs", ".m_obs", ".dt"))},
                             "keep": keep.copy(), "med": med.copy(), "mu": mu.copy(), "sd": sd.copy(), "random_state": random_state,
                             "config": {"hidden": [int(h) for h in hidden], "d_token": int(d_token), "d_model": int(d_model), "dropout": float(dropout),
+                                       "history_vocab": int(hist_enc.emb.num_embeddings) if hist_enc is not None else None,
+                                       "history_shape": [int(v) for v in hist_arr.shape[1:]] if hist_arr is not None else None,
                                        "vocab": int(seq_enc.vocab) if seq_enc is not None else None,
                                        "with_mask": bool(seq_enc is not None and seq_enc.mask_id is not None),
                                        "days": int(seq_arr.shape[1]) if seq_arr is not None else None,
                                        "tokens_per_day": int(seq_arr.shape[2]) if seq_arr is not None else None}})
+            captured = capture[-1]
+        else:
+            captured = None
         out = []
         t_score = time.time()
         with torch.no_grad():
@@ -508,6 +518,12 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
                 out.append(_prob(_logits(net, torch.from_numpy(xte[i:i + 8192]).to(dev))).cpu().numpy())
         if dev.type == "cuda":
             torch.cuda.synchronize()
+        if captured is not None:  # the network itself, without the per-stay arrays it was trained on (they are patient rows)
+            for enc, names in ((getattr(net, "seq", None), ("tok",)), (getattr(net, "hist", None), ("tok", "age")),
+                               (getattr(net, "grud", None), ("x_obs", "m_obs", "dt"))):
+                for b_name in names if enc is not None else ():
+                    delattr(enc, b_name)
+            captured["net"] = net.cpu()
         # 0.50.0: fit and scoring time of the last call (scoring = the forward passes over x_test, after preprocessing)
         fit_predict.timing = {"fit_seconds": round(t_score - t_fit, 3), "score_seconds": round(time.time() - t_score, 4), "n_scored": int(len(xte))}
         return np.concatenate(out).astype("float64") if out else np.zeros(0)

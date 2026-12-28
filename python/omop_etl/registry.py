@@ -247,7 +247,7 @@ def _probe_scores(bundle: Any, rows: int = 64) -> list[float]:
     X = fill + (4.0 * rng.random((rows, len(fill))) - 2.0) * np.maximum(1.0, np.abs(fill))
     if bundle.feature_spec.get("missing") == "native":
         X[rng.random(X.shape) < 0.2] = np.nan
-    return [round(float(v), 9) for v in bundle.predict_proba(X, **bundle.made_up_inputs(rows))]
+    return [round(float(v), 9) for v in bundle.predict_proba(X, inputs=bundle.made_up_inputs(rows))]
 
 
 def bundle_fingerprint(bundle_dir: str | Path) -> dict[str, Any]:

@@ -136,6 +136,6 @@ def test_a_model_that_reads_daily_events_gets_made_up_events(tmp_path):
     assert len(set(fp["probe_scores"])) > 32
     assert R.verify_copy(tmp_path / "b", fp)["check"] == "files and risks"
     assert R.verify_copy(tmp_path / "b", {**fp, "probe_scores": None})["check"] == "files only"  # a fingerprint of an earlier version
-    tok = load_model_bundle(tmp_path / "b").made_up_inputs(10)["X_seq"]
+    tok = load_model_bundle(tmp_path / "b").made_up_inputs(10)["stay_tokens"]
     assert tok.shape == (10, 4, 5) and (tok[0] == 3).all() and tok.max() < 20
     assert sha256_file(tmp_path / "b" / "manifest.json") == fp["manifest_sha256"]

@@ -1157,7 +1157,8 @@ def study_fit_predict(model: str, config: str, random_state: int = 42, *, allow_
         p = m.predict_proba(transform(xte))[:, 1]
         # 0.50.0: timing and the fitted model of the last call (TreeSHAP / linear attribution in omop_etl.run_record)
         fit_predict.timing = {"fit_seconds": round(t_score - t_fit, 3), "score_seconds": round(time.time() - t_score, 4), "n_scored": int(len(xte))}
-        fit_predict.fitted = {"model": m, "transform": transform, "kind": model}
+        fit_predict.fitted = {"model": m, "transform": transform, "kind": model, "fill": np.asarray(imp.statistics_, dtype="float64"),
+                              "mean": None if sc is None else sc.mean_, "scale": None if sc is None else sc.scale_}
         return p
 
     fit_predict.timing = fit_predict.fitted = None
