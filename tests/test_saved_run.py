@@ -97,7 +97,7 @@ def test_a_model_that_cannot_be_saved_is_reported_and_the_run_goes_on(run, tmp_p
     assert {p.name for p in (tmp_path / "models").iterdir()} == {"part-study_lr", "part-study_lr.json"}
     assert (tmp_path / "part" / "study_hgb_report.json").is_file()  # still judged, from the fitted model
     with pytest.raises(SystemExit):
-        run_challenger.main([*args, "--archs", "catboost"])
+        run_challenger.main([*args, "--archs", "grud"])  # needs --daily-values
     with pytest.raises(SystemExit, match="only scores were given"):
         pd.DataFrame({"visit_occurrence_id": run.frame["visit_occurrence_id"], "site_anon": run.frame["site_anon"], "p": 0.1}).to_parquet(tmp_path / "s.parquet")
         run_challenger.main([*args, "--archs", "--external", f"x={tmp_path / 's.parquet'}"])

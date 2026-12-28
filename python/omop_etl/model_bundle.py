@@ -30,7 +30,9 @@ Bundle schema 2 (written by :mod:`omop_etl.model_saver`; a bundle without these 
   are averaged first (one per seed), then the group's calibration is applied, then the groups are blended. ``columns`` names the features a
   group reads (default all) and ``fill`` its own values for missing ones.
 * An ``onnx`` component with ``"input": "named"`` takes ``x`` (float64, raw features) and the inputs in its ``needs``: ``stay_tokens``,
-  ``history_tokens`` with ``history_days``, ``site`` (labels, of which only the listed ``sites`` are known).
+  ``history_tokens`` with ``history_days``, ``site`` (labels, of which only the listed ``sites`` are known), ``daily_values`` (lab and vital values as
+  recorded, days by ``concepts``, NaN where nothing was measured).
+* ``lightgbm_text`` and ``catboost_json`` components are the libraries' own text formats and need ``lightgbm`` or ``catboost`` to score.
 * ``tree_tables`` components (``*.json``) are plain tables of splits, scored in double precision with NumPy (HistGBM).
 * ``manifest.json`` may hold a ``record``: recipe, stays fitted on, what it reads and when that is known, which run it comes from,
   and the ``labels`` of :mod:`omop_etl.model_labels`.
@@ -57,15 +59,16 @@ __all__ = ["BundleIntegrityError", "ModelBundle", "load_model_bundle", "score_co
            "sha256_file", "DEFAULT_RISK_TIERS", "export_to_onnx"]
 
 BUNDLE_SCHEMA_VERSION = 2  # the newest this package reads; bundles that use nothing new are still written as 1
-EXTRA_INPUTS = ("stay_tokens", "history_tokens", "history_days", "site")
+EXTRA_INPUTS = ("stay_tokens", "history_tokens", "history_days", "site", "daily_values")
 DEFAULT_RISK_TIERS = [{"name": "low", "min": 0.0}, {"name": "moderate", "min": 0.10}, {"name": "high", "min": 0.25}]
 _FORBIDDEN_SUFFIXES = (".pkl", ".pickle", ".joblib", ".skops", ".dill", ".npy", ".npz")
 _KIND_SUFFIX = {"logistic": (".json",), "xgboost_json": (".json", ".ubj"), "onnx": (".onnx",),
-                "tree_tables": (".json",), "torchscript": (".ts", ".torchscript", ".pt"),
+                "tree_tables": (".json",), "lightgbm_text": (".txt",), "catboost_json": (".json",), "torchscript": (".ts", ".torchscript", ".pt"),
                 "deep_residual": (".pt", ".ts", ".onnx", ".json")}
 
 
-_COMPONENT_OPTIONS = ("output", "calibration", "input", "token_shape", "vocabulary", "needs", "history_shape", "history_vocabulary", "sites", "group")
+_COMPONENT_OPTIONS = ("output", "calibration", "input", "token_shape", "vocabulary", "needs", "history_shape", "history_vocabulary", "sites", "group",
+                      "concepts", "value_shape", "value_scale")
 
 
 class BundleIntegrityError(RuntimeError):
@@ -169,9 +172,9 @@ class _Component:
                 if not set(labels) <= set(known):
                     raise ValueError(f"component {self.name!r} was not trained on every site given.")
                 v = [known[s] for s in labels]
-            arr = np.asarray(v, dtype="int64")
+            arr = np.asarray(v, dtype="float64" if n == "daily_values" else "int64")
             tail = {"stay_tokens": self.options.get("token_shape"), "history_tokens": self.options.get("history_shape"),
-                    "history_days": (self.options.get("history_shape") or [])[:1], "site": []}[n]
+                    "history_days": (self.options.get("history_shape") or [])[:1], "site": [], "daily_values": self.options.get("value_shape")}[n]
             if arr.shape != (len(X), *tail):
                 raise ValueError(f"component {self.name!r}: {n} must have the shape {(len(X), *tail)}; got {arr.shape}.")
             feed[n] = arr
@@ -230,6 +233,22 @@ class _Component:
             if self._model is None:
                 self._model = load_xgboost_model(self.path)
             return np.asarray(self._model.predict(xgb.DMatrix(X, feature_names=None)), dtype="float64")
+        if self.kind == "lightgbm_text":
+            try:
+                import lightgbm as lgb
+            except ImportError as exc:
+                raise ImportError("lightgbm is required for 'lightgbm_text' components: pip install 'omop-duck-db[gbm]'") from exc
+            if self._model is None:
+                self._model = lgb.Booster(model_str=self.path.read_text(encoding="utf-8"))
+            return np.asarray(self._model.predict(np.asarray(X, dtype="float64")), dtype="float64")
+        if self.kind == "catboost_json":
+            try:
+                import catboost as cb
+            except ImportError as exc:
+                raise ImportError("catboost is required for 'catboost_json' components: pip install 'omop-duck-db[gbm]'") from exc
+            if self._model is None:
+                self._model = cb.CatBoostClassifier().load_model(str(self.path), format="json")
+            return np.asarray(self._model.predict_proba(np.asarray(X, dtype="float64")), dtype="float64")[:, 1]
         if self.kind == "onnx":
             sess = self._onnx_session()
             outs = sess.run(None, {sess.get_inputs()[0].name: X.astype("float32")})
@@ -365,6 +384,19 @@ class ModelBundle:
         lists = [list(c.options["sites"]) for c in self.components if "site" in c.needs]
         return [s for s in lists[0] if all(s in o for o in lists)] if lists else None
 
+    @property
+    def value_shape(self) -> tuple[int, int] | None:
+        v = self._option("daily_values", "value_shape")
+        return tuple(int(x) for x in v) if v else None  # type: ignore[return-value]
+
+    @property
+    def concepts(self) -> list[int] | None:
+        """The measurement concepts of the daily values, in the model's order."""
+        lists = [[int(c) for c in x.options["concepts"]] for x in self.components if "daily_values" in x.needs]
+        if any(x != lists[0] for x in lists):
+            raise BundleIntegrityError("components read the daily values of different concepts.")
+        return lists[0] if lists else None
+
     def made_up_inputs(self, rows: int, seed: int = 1) -> dict[str, np.ndarray]:
         """Made-up values of the inputs in :attr:`needs`, for checks without patient data."""
         rng, out = np.random.default_rng(seed), {}
@@ -382,6 +414,12 @@ class ModelBundle:
             out["history_days"] = np.where((out["history_tokens"] != 3).any(axis=2), rng.integers(0, 700, size=(rows, self.history_shape[0])), 0)
         if self.sites is not None:
             out["site"] = np.array(self.sites, dtype=object)[rng.integers(0, len(self.sites), size=rows)]
+        if "daily_values" in self.needs:
+            scale = self._option("daily_values", "value_scale")
+            v = np.asarray(scale["mean"]) + np.asarray(scale["sd"]) * rng.normal(size=(rows, *self.value_shape))
+            v[rng.random(v.shape) < 0.5] = np.nan
+            v[0] = np.nan  # a stay without any value
+            out["daily_values"] = np.round(v, 6)
         return out
 
     def predict_proba(self, X: np.ndarray, X_seq: np.ndarray | None = None, inputs: Mapping[str, Any] | None = None) -> np.ndarray:
@@ -496,7 +534,7 @@ def load_model_bundle(path: str | Path, *, verify: bool = True) -> ModelBundle:
             if kind != "onnx" or not set(needs) <= set(EXTRA_INPUTS):
                 raise BundleIntegrityError(f"component {f!r}: 'named' inputs need an 'onnx' component and inputs of {EXTRA_INPUTS}.")
             for need, keys in (("stay_tokens", ("vocabulary", "token_shape")), ("history_tokens", ("history_vocabulary", "history_shape")),
-                               ("site", ("sites",))):
+                               ("site", ("sites",)), ("daily_values", ("concepts", "value_shape", "value_scale"))):
                 if need in needs and not all(c.get(k) for k in keys):
                     raise BundleIntegrityError(f"component {f!r} reads {need} but does not give {' and '.join(keys)}.")
             for k in ("vocabulary", "history_vocabulary"):
@@ -640,7 +678,7 @@ def write_model_bundle(
     hashes = {c["file"]: sha256_file(out / c["file"]) for c in blend_comps}
     hashes.update({f: sha256_file(out / f) for f in extras})
     hashes["blend.json"] = sha256_file(out / "blend.json")
-    new = bool(groups or record or any(c["kind"] == "tree_tables" or c.get("input") == "named" for c in blend_comps))
+    new = bool(groups or record or any(c["kind"] in ("tree_tables", "lightgbm_text", "catboost_json") or c.get("input") == "named" for c in blend_comps))
     manifest = {
         "bundle_schema_version": 2 if new else 1, "name": name, "version": version,
         "created": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),

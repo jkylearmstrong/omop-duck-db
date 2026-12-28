@@ -56,11 +56,11 @@ TOKEN_ENV = "OMOP_MODEL_SERVER_TOKEN"
 MIN_TOKEN_LENGTH = 32
 MAX_BODY = 64 * 1024 * 1024
 MAX_STAYS = 10_000
-GROUPS = ("features", "encounter_fields", "daily_events", "earlier_visits", "site")
+GROUPS = ("features", "encounter_fields", "daily_events", "earlier_visits", "site", "daily_values")
 _PAD, _UNK, _SPECIALS = 3, 4, 5
 #: a stay with at least this many different events, more than half of them unknown to the model, is not scored
 MIN_EVENTS_FOR_UNKNOWN_CHECK, MAX_UNKNOWN_SHARE = 10, 0.5
-_NEEDS = {"stay_tokens": "daily_events", "history_tokens": "earlier_visits", "history_days": "earlier_visits", "site": "site"}
+_NEEDS = {"stay_tokens": "daily_events", "history_tokens": "earlier_visits", "history_days": "earlier_visits", "site": "site", "daily_values": "daily_values"}
 
 
 class ModelServerError(RuntimeError):
@@ -87,7 +87,7 @@ def _number(v: Any) -> float:
             return float(v)
     except OverflowError:
         pass
-    raise ModelServerError("features and encounter_fields must map names to numbers, true, false or null.")
+    raise ModelServerError("features, encounter_fields and the days of daily_values must map names to numbers, true, false or null.")
 
 
 def _check_stay(stay: Any) -> dict[str, Any]:
@@ -113,6 +113,11 @@ def _check_stay(stay: Any) -> dict[str, Any]:
         if not (isinstance(v, list) and all(isinstance(x, dict) and set(x) == {"days_before", "events"} and texts(x["events"])
                                             and type(x["days_before"]) is int and 0 <= x["days_before"] <= 40_000 for x in v)):
             raise ModelServerError("earlier_visits must be a list of {days_before: whole number, events: [texts]}.")
+    if "daily_values" in stay:
+        v = stay["daily_values"]
+        if not (isinstance(v, list) and all(isinstance(d, dict) and all(c.isascii() and c.isdigit() for c in d) for d in v)):
+            raise ModelServerError("daily_values must be a list with one object per day, from admission: {concept id: value}.")
+        out["daily_values"] = [{int(c): _number(x) for c, x in d.items()} for d in v]
     if "site" in stay and not isinstance(stay["site"], str):
         raise ModelServerError("site must be a text.")
     return out
@@ -145,6 +150,17 @@ def _visit_tokens(visits: Sequence[Mapping[str, Any]], shape: tuple[int, int], i
         tokens[i, : len(row[: shape[1]])] = row[: shape[1]]
         before[i] = days
     return tokens, before
+
+
+def _day_values(days: Sequence[Mapping[int, float]], shape: tuple[int, int], concepts: Sequence[int]) -> np.ndarray:
+    """As :func:`omop_etl.daily_values.extract_daily_values`: the first days, the model's concepts, NaN where nothing was measured."""
+    given = {c for d in days for c, v in d.items() if not math.isnan(v)}
+    if given and not given & set(concepts):
+        raise _Refused("no_known_daily_value: the model knows none of the measured concepts")
+    out = np.full(shape, np.nan)
+    for i, d in enumerate(days[: shape[0]]):
+        out[i] = [d.get(c, math.nan) for c in concepts]
+    return out
 
 
 def _vocabulary(path: Path | None) -> dict[str, int]:
@@ -184,6 +200,8 @@ class _Model:
             more["stay_tokens"] = _day_tokens(stay["daily_events"], self.bundle.token_shape, self.stay_ids)
         if "history_tokens" in self.bundle.needs:
             more["history_tokens"], more["history_days"] = _visit_tokens(stay["earlier_visits"], self.bundle.history_shape, self.visit_ids)
+        if "daily_values" in self.bundle.needs:
+            more["daily_values"] = _day_values(stay["daily_values"], self.bundle.value_shape, self.bundle.concepts)
         if "site" in self.uses:
             more["site"] = stay["site"]
         return x, more
@@ -544,12 +562,13 @@ def build_stay(con: Any, *, person_id: int, admit_date: Any, discharge_date: Any
                encounter_fields: Mapping[str, Any] | None = None, site: str | None = None, lookback_days: int = 365, max_days: int = 14,
                history_domains: Sequence[str] = ("condition", "drug")) -> dict[str, Any]:
     """The ``stay`` of a request, for one patient of an OMOP DuckDB database. ``features`` (and ``encounter_fields``) is the stay's row of the
-    modelling matrix (:func:`omop_etl.study_report.prepare_model_matrix`); daily events and earlier visits are read here with the code that
-    built the training data. Leave ``encounter_fields`` out for a patient who was just discharged and whose fields are not complete yet."""
+    modelling matrix (:func:`omop_etl.study_report.prepare_model_matrix`); daily events, daily values and earlier visits are read here with the
+    code that built the training data. Leave ``encounter_fields`` out for a patient who was just discharged and whose fields are not complete yet."""
     import tempfile
 
     import pandas as pd
 
+    from omop_etl.daily_values import stay_daily_values
     from omop_etl.deep_dataset import extract_intra_stay_tokens
     from omop_etl.ml_features import extract_sard_visit_tensors
 
@@ -557,7 +576,9 @@ def build_stay(con: Any, *, person_id: int, admit_date: Any, discharge_date: Any
         return {str(k): None if pd.isna(v) else float(v) for k, v in dict(row).items()}
 
     # wide limits: the server applies each model's own
-    stay = extract_intra_stay_tokens(con, pd.DataFrame({"person_id": [person_id], "index_date": [admit_date], "discharge_date": [discharge_date]}),
+    this = pd.DataFrame({"person_id": [person_id], "index_date": [admit_date], "discharge_date": [discharge_date]})
+    measured = stay_daily_values(con, this, max_days=max_days)
+    stay = extract_intra_stay_tokens(con, this,
                                      max_days=max_days, max_tokens_per_day=2000)
     words, days = list(stay["tokenizer"].concept_list), stay["intra_tensor"][0]
     with tempfile.TemporaryDirectory() as tmp:
@@ -567,7 +588,9 @@ def build_stay(con: Any, *, person_id: int, admit_date: Any, discharge_date: Any
     names, visits, before = list(past["tokenizer"].concept_list), past["concept_tensor"][0], past["visit_days_before_index"][0]
     out: dict[str, Any] = {"features": plain(features), "daily_events": [[words[t] for t in d if t != _PAD] for d in days],
                            "earlier_visits": [{"days_before": max(0, int(b)), "events": [names[t] for t in v if t != _PAD]}
-                                              for v, b in zip(visits, before) if (v != _PAD).any()]}
+                                              for v, b in zip(visits, before) if (v != _PAD).any()],
+                           "daily_values": [{str(int(c)): float(x) for c, x in zip(d["concept_id"], d["value"])}
+                                            for d in (measured[measured["day"] == i] for i in range(max_days))]}
     if encounter_fields is not None:
         out["encounter_fields"] = plain(encounter_fields)
     if site is not None:

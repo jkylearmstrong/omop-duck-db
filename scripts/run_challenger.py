@@ -92,6 +92,7 @@ SPACES = {
              "weight_decay": [1e-5, 1e-4, 1e-3], "distill": [0.0, 0.15], "distill_epochs": [0, 2]},
     "fused": {"d_token": [16, 32], "d_model": [32, 64], "n_layers": [1, 2], "n_heads": [2, 4], "dropout": [0.1, 0.2, 0.3], "lr": (_LOG, 1e-4, 1e-3),
               "weight_decay": [1e-5, 1e-4], "distill": [0.0, 0.15], "distill_epochs": [0, 2], "pretrain_epochs": [0, 2]},
+    "grud": {"d_model": [32, 64, 128], "dropout": [0.1, 0.2, 0.3], "lr": (_LOG, 3e-4, 3e-3), "weight_decay": [1e-5, 1e-4]},
 }
 
 
@@ -120,12 +121,13 @@ def main(argv=None) -> int:
     p.add_argument("--benchmark", help="Study_benchmark_manifest.json: refuse a frame whose feature hash or size differs")
     p.add_argument("--cutoff", default="2021-08-01", help="stays admitted on or after this date are held out")
     p.add_argument("--archs", nargs="*", default=["mlp", "resnet"],
-                   choices=["mlp", "resnet", "ft", "tabm", "seq", "sard", "fused", "lightgbm", "catboost", "xgboost", "chronosite",
+                   choices=["mlp", "resnet", "ft", "tabm", "seq", "sard", "fused", "grud", "lightgbm", "catboost", "xgboost", "chronosite",
                             "chronosite_tokens"] + list(STUDY_ARCHS),
                    help="study_lr, study_rf, study_hgb and study_xgb are the manuscript's own models (logistic regression, random forest, HistGBM, "
                         "XGBoost) in the configuration the study's grid search selected (--study-select; needs --benchmark), refitted on the "
                         "pre-cutoff stays (0.47.0); ft is the FT-Transformer (DeepPLP-style); tabm is TabM-mini; seq (deep arm B) needs --tokens; sard (deep arm C, a labelled "
                         "extra arm using prior visits) needs --history; fused needs --tokens and/or --history (with --history it is an arm C model); "
+                        "grud is GRU-D on the lab and vital values per day (needs --daily-values); "
                         "lightgbm and catboost are the shallow fairness-control baselines; chronosite and chronosite_tokens (needs --tokens) are "
                         "ChronoSite-Net with its own default settings (only --epochs, --seeds and --device apply; --tune skips it). Give no arch with --external to judge outside scores only")
     p.add_argument("--study-select", choices=["f1", "auc", "fixed"], default="f1",
@@ -140,6 +142,7 @@ def main(argv=None) -> int:
     p.add_argument("--history", help="folder written by extract_history.py (history_tokens.npz): the prior-visit history of arch sard")
     p.add_argument("--n-layers", type=int, default=2); p.add_argument("--n-heads", type=int, default=2)
     p.add_argument("--tokens", help="folder written by extract_intra_stay.py (intra_stay_tokens.npz): the intra-stay tokens of arch seq")
+    p.add_argument("--daily-values", help="folder written by extract_daily_values.py (daily_values.npz): the lab and vital values per day of arch grud")
     p.add_argument("--d-token", type=int, default=32); p.add_argument("--d-model", type=int, default=64)
     p.add_argument("--weight-decay", type=float, default=1e-4); p.add_argument("--patience", type=int, default=5)
     p.add_argument("--k", type=int, default=8, help="TabM ensemble members")
@@ -199,9 +202,6 @@ def main(argv=None) -> int:
     if a.save_models:
         from omop_etl.model_saver import RunSaver, _torch
 
-        no = sorted(set(a.archs) & set(RunSaver.UNSAVED))
-        if no:
-            p.error(f"--save-models: {', '.join(no)} cannot be saved yet")
         _torch()  # stop now, not after the fits, when the packages that write the files are missing
     out = Path(a.out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -253,6 +253,18 @@ def main(argv=None) -> int:
         print(f"prior-visit history aligned: {hist.shape[1]} visits x {hist.shape[2]} concepts; {100 * missing:.2f}% of stays without an entry "
               f"(arm C sees visits before admission: report it apart from the index-stay-only arms)")
 
+    values = value_note = value_arrays = None
+    if "grud" in a.archs:
+        from omop_etl.daily_values import align_daily_values, load_daily_values, scale_values, value_scale
+
+        if not a.daily_values:
+            p.error("--archs grud needs --daily-values")
+        table = load_daily_values(a.daily_values)
+        values, missing = align_daily_values(df, table)
+        value_note = {"concepts": table["concepts"], "shape": list(values.shape[1:]), "scale": value_scale(values[tr])}  # centre and scale: pre-cutoff stays only
+        value_arrays = dict(zip(("obs", "obs_mask"), scale_values(values, value_note["scale"])))
+        print(f"daily values aligned: {values.shape[1]} days x {values.shape[2]} concepts; {100 * missing:.2f}% of stays without an entry")
+
     from omop_etl import run_record as RR
 
     months = pd.to_datetime(df.iloc[te]["admit_date"]).to_numpy() if "admit_date" in df.columns else None
@@ -260,7 +272,7 @@ def main(argv=None) -> int:
 
     def arch_inputs(arch):
         return RR.model_inputs(extra_columns=extra_cols, tokens=(arch in ("seq", "chronosite_tokens") or (arch == "fused" and bool(a.tokens))),
-                               history=(arch == "sard" or (arch == "fused" and bool(a.history))))
+                               history=(arch == "sard" or (arch == "fused" and bool(a.history))), daily_values=arch == "grud")
 
     saver = None
     if a.save_models:
@@ -268,11 +280,11 @@ def main(argv=None) -> int:
 
         prefix = a.save_prefix or out.resolve().name
         saver = RunSaver(a.save_models, prefix, X=Xd, train_rows=tr, rows=te, extra_columns=extra_cols, tol=a.save_tolerance,
-                         inputs={"stay_tokens": tokens, "history_tokens": hist, "history_days": hist_days,
+                         inputs={"stay_tokens": tokens, "history_tokens": hist, "history_days": hist_days, "daily_values": values,
                                  "site": df["site_anon"].astype(str).to_numpy() if "site_anon" in df.columns else None},
                          stay_vocabulary=Path(a.tokens) / "intra_stay_vocabulary.json" if a.tokens else None,
                          history_vocabulary=Path(a.history) / "history_vocabulary.json" if a.history else None, champion_bundle=a.champion_bundle,
-                         record={"fit": f"stays admitted before {a.cutoff}",
+                         daily_values=value_note, record={"fit": f"stays admitted before {a.cutoff}",
                                  "origin": {**run_origin(a.run_label or prefix.split("-")[0], a.cutoff, Xd, yd, Path(__file__).resolve().parents[1]),
                                             "champion_manifest_sha256": champ_id.get("manifest_sha256")}})
 
@@ -379,7 +391,7 @@ def main(argv=None) -> int:
                         prm["pretrain_epochs"] = 0
                     arrays = arrays_override if arrays_override is not None else {
                         "seq": dict(tokens=tokens), "sard": dict(tokens=hist, visit_days=hist_days),
-                        "fused": dict(tokens=tokens, history=hist, history_days=hist_days)}.get(arch, {})
+                        "fused": dict(tokens=tokens, history=hist, history_days=hist_days), "grud": value_arrays}.get(arch, {})
                     f = make_mlp_fit_predict(arch=arch, device=a.device, random_state=s, num_threads=a.num_threads, capture=capture, **arrays, **prm)
                 ps.append(f(xtr, ytr, xte))
                 fitted.append(getattr(f, "fitted", None))
@@ -447,7 +459,7 @@ def main(argv=None) -> int:
                 champion_shap = []
         return champion_shap or []
 
-    row_archs = ("seq", "sard", "fused") + CHRONOSITE_ARCHS
+    row_archs = ("seq", "sard", "fused", "grud") + CHRONOSITE_ARCHS
     fitted_params: dict = {}
     for arch in a.archs:
         params = dict(base_params)
@@ -493,7 +505,7 @@ def main(argv=None) -> int:
         scored[arch] = res
         ins = arch_inputs(arch)
         if saver is not None:
-            kind = "study" if arch in STUDY_ARCHS else "chronosite" if arch in CHRONOSITE_ARCHS else "xgboost" if arch == "xgboost" else "network"
+            kind = "study" if arch in STUDY_ARCHS else "chronosite" if arch in CHRONOSITE_ARCHS else "xgboost" if arch == "xgboost" else "gbm" if arch in RR.TREE_ARCHS else "network"
             saver.add(arch, kind, fp.fitted if kind == "study" else captured, res["rates"])
             captured.clear()
             from_file = saver.save(arch, {arch: 1.0}, res["scores"]["p_challenger"].to_numpy(), seeds=a.seeds,
