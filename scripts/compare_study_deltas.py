@@ -86,7 +86,9 @@ def main(argv=None):
     summary = delta_summary(cells)
     print("\n" + "=" * 30 + " DELTA SUMMARY " + "=" * 30)
     if summary.empty:
-        print("All sheets and cells matched identically (0 differing cells).")
+        print("No differences" + (" beyond the tolerance" if a.tolerant else "") + " in the cells both workbooks have (0 differing cells).")
+        if len(rows):
+            print(f"{len(rows):,} row(s) are in only one workbook: see {delta_rows_path.name}.")
     else:
         print(f"{len(cells):,} differing cells across {summary.shape[0]} sheet(s) (not the total number of cells compared).")
         print(summary.to_string(index=False))
