@@ -218,6 +218,60 @@ def register(root: str | Path, bundle_dir: str | Path, *, model_id: str, by: str
     return rec
 
 
+def check_run(run_dir: str | Path, *, expect: int | None = None) -> dict[str, dict[str, Any]]:
+    """The models that ``scripts/run_challenger.py --save-models`` left in ``run_dir``: ``{model_id: {"bundle", "evaluation", "sha"}}``. Every
+    bundle must load with its hashes verified and have its evaluation file beside it, and with ``expect`` there must be exactly that many;
+    otherwise :class:`RegistryError` lists everything that is wrong."""
+    from omop_etl.model_bundle import load_model_bundle
+
+    d = Path(run_dir)
+    folders = {p.name for p in d.iterdir() if p.is_dir() and not p.name.startswith(".")} if d.is_dir() else set()
+    notes = {p.stem for p in d.glob("*.json")} if d.is_dir() else set()
+    bad = [f"{n}: no evaluation file, so its check did not finish" for n in sorted(folders - notes)] + [f"{n}: no bundle" for n in sorted(notes - folders)]
+    found: dict[str, dict[str, Any]] = {}
+    for n in sorted(folders & notes):
+        try:
+            doc = json.loads((d / f"{n}.json").read_text(encoding="utf-8"))
+            if doc.get("model_id") != n or not _ID.match(n):
+                raise ValueError("the evaluation file names another model")
+            load_model_bundle(d / n)
+            found[n] = {"bundle": d / n, "sha": _file_sha(d / n / "manifest.json"),
+                        "evaluation": {**doc["evaluation"], "max_difference_from_fitted": doc.get("max_difference_from_fitted")}}
+        except Exception as exc:  # a damaged file of any kind: listed with the others
+            bad.append(f"{n}: {exc}")
+    if expect is not None and len(folders | notes) != expect:
+        bad.append(f"{len(folders | notes)} models found, {expect} expected")
+    if bad or not found:
+        raise RegistryError("this run cannot be registered: " + ("; ".join(bad) or "it holds no saved model") + ".")
+    return found
+
+
+def register_run(root: str | Path, run_dir: str | Path, *, by: str, reason: str = "", expect: int | None = None) -> dict[str, list[str]]:
+    """Registers every model of a run for research, all or none. Returns ``{"registered": [...], "already": [...]}``: a model that is
+    registered with the same files is left alone, so a repeated call adds nothing; the same id with other files is an error."""
+    found = check_run(run_dir, expect=expect)
+    root = Path(root)
+    with _locked(root):
+        reg = load_registry(root)
+        same = [n for n, m in found.items() if n in reg["models"] and reg["models"][n]["manifest_sha256"] == m["sha"]]
+        other = [n for n in found if n in reg["models"] and n not in same]
+        if other:
+            raise RegistryError(f"already registered with other files: {', '.join(other)}. Nothing was registered.")
+        added: list[str] = []
+        try:
+            for n, m in found.items():
+                if n not in same:
+                    _add(root, reg, m["bundle"], model_id=n, by=by, reason=reason, evaluation=m["evaluation"], status="research")
+                    added.append(n)
+            if added:
+                _save(root, reg)
+        except BaseException:
+            for n in added:  # copied a moment ago under this lock and not in registry.json
+                shutil.rmtree(root / "models" / n, ignore_errors=True)
+            raise
+    return {"registered": added, "already": same}
+
+
 def nominate(root: str | Path, model_id: str, *, by: str, reason: str) -> dict[str, Any]:
     """Make a research model a challenger. Its manifest must say that it was fitted on all stays and that all its inputs are known at discharge."""
     root = Path(root)

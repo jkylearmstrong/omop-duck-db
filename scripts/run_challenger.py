@@ -154,8 +154,8 @@ def main(argv=None) -> int:
     p.add_argument("--tune-val-share", type=float, default=0.15)
     p.add_argument("--tune-seed", type=int, default=2026)
     p.add_argument("--external", action="append", default=[], metavar="NAME=PATH",
-                   help="parquet of held-out probabilities made elsewhere (columns site_anon, visit_occurrence_id or person_id, and p): judged "
-                        "against the champion like a network (repeatable)")
+                   help="parquet of held-out probabilities made elsewhere (columns site_anon, visit_occurrence_id or person_id, and p), or the folder "
+                        "of a model bundle that reads the study's features, which is scored here: judged against the champion like a network (repeatable)")
     p.add_argument("--extra-features", nargs="+", help="one or more folders (or parquets) written by extract_encounter_fields.py / extract_procedure_groups.py: columns joined to "
                    "the study features by site and visit, for every arch (0.47.0; the champion comparator keeps its own features)")
     p.add_argument("--blend", action="store_true",
@@ -179,6 +179,10 @@ def main(argv=None) -> int:
                    help="skip the grouped permutation importance (<name>_attribution.json); it costs one extra scoring pass per feature group")
     p.add_argument("--shap-sample", type=int, default=2000, help="held-out stays (seeded sample) for TreeSHAP of tree models and of the champion")
     p.add_argument("--no-pairwise", dest="pairwise", action="store_false", help="skip pairwise.json (paired AUROC differences between the fitted archs)")
+    p.add_argument("--save-models", metavar="DIR", help="also save every judged model there as a bundle (<prefix>-<name>/ and <prefix>-<name>.json), for "
+                   "'omop-duckdb registry register-run'. The held-out stays are then scored from the saved file. Private: weights fitted on patient data")
+    p.add_argument("--save-prefix", help="start of the saved models' ids (default: the name of --out-dir); use the run's label, ids must be new in the registry")
+    p.add_argument("--save-tolerance", type=float, default=1e-5, help="largest accepted difference between a saved file's risks and the fitted model's")
     p.add_argument("--out-dir", required=True, help="private folder for the row-level scores and the reports")
     a = p.parse_args(argv)
 
@@ -191,6 +195,13 @@ def main(argv=None) -> int:
         p.error("--mean-of takes two or more of the --archs")
     if a.loso and not (a.archs and a.benchmark):
         p.error("--loso needs at least one arch, and --benchmark for the champion's configuration")
+    if a.save_models:
+        from omop_etl.model_saver import RunSaver, _torch
+
+        no = sorted(set(a.archs) & set(RunSaver.UNSAVED))
+        if no:
+            p.error(f"--save-models: {', '.join(no)} cannot be saved yet")
+        _torch()  # stop now, not after the fits, when the packages that write the files are missing
     out = Path(a.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
@@ -250,6 +261,16 @@ def main(argv=None) -> int:
         return RR.model_inputs(extra_columns=extra_cols, tokens=(arch in ("seq", "chronosite_tokens") or (arch == "fused" and bool(a.tokens))),
                                history=(arch == "sard" or (arch == "fused" and bool(a.history))))
 
+    saver = None
+    if a.save_models:
+        saver = RunSaver(a.save_models, a.save_prefix or out.resolve().name, X=Xd, train_rows=tr, rows=te, extra_columns=extra_cols, tol=a.save_tolerance,
+                         inputs={"stay_tokens": tokens, "history_tokens": hist, "history_days": hist_days,
+                                 "site": df["site_anon"].astype(str).to_numpy() if "site_anon" in df.columns else None},
+                         stay_vocabulary=Path(a.tokens) / "intra_stay_vocabulary.json" if a.tokens else None,
+                         history_vocabulary=Path(a.history) / "history_vocabulary.json" if a.history else None, champion_bundle=a.champion_bundle,
+                         record={"fit": f"stays admitted before {a.cutoff}", "origin": {"package_version": __version__, "cutoff": a.cutoff,
+                                                                                         "champion_manifest_sha256": champ_id.get("manifest_sha256")}})
+
     def judge(name, sc, p_new, rep, prov, seconds, *, inputs, family, tuned=False, tune_trials=0, perm=None, perm_champion=None, perm_cols=None,
               variants=None, score_per_1000=None, tree_shap=None):
         sc.to_parquet(out / f"{name}_heldout_scores.parquet")  # row-level: private
@@ -285,6 +306,8 @@ def main(argv=None) -> int:
             (out / f"{name}_attribution.json").write_text(json.dumps(attr, indent=1, default=str), encoding="utf-8")
             report["attribution"] = f"{name}_attribution.json"
         (out / f"{name}_report.json").write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")
+        if saver is not None:
+            saver.judged(name, {k: report[k] for k in ("package_version", "arch", "heldout", "gate_passed", "gate", "seeds")} | {"family": family, "inputs": inputs})
         print(f"\n== {name} vs champion (comparator) on the held-out stays ({report['seconds']} s) ==")
         print(pd.DataFrame(rep).T.to_string())
         print(checks.to_string(index=False))
@@ -318,7 +341,7 @@ def main(argv=None) -> int:
     if site_of is None and any(arch in CHRONOSITE_ARCHS for arch in a.archs):
         p.error("ChronoSite-Net needs the site_anon column")
 
-    def chronosite_fp(arch, seed):
+    def chronosite_fp(arch, seed, capture=None):
         """ChronoSite-Net as a ``fit_predict``: sites and tokens are looked up by the row number in the last column. A site that was not in
         training is scored without the site residual."""
         from omop_etl.chronosite_net import fit_predict_chronosite
@@ -328,10 +351,10 @@ def main(argv=None) -> int:
             known = set(site_of[j]) <= set(site_of[i])
             tok = dict(tokens_train=tokens[i], tokens_test=tokens[j]) if arch == "chronosite_tokens" else {}
             return fit_predict_chronosite(xtr[:, :-1], ytr, site_of[i], xte[:, :-1], sites_test=site_of[j] if known else None, epochs=a.epochs,
-                                          random_state=seed, device=a.device, **tok).probabilities_30d
+                                          random_state=seed, device=a.device, capture=capture, **tok).probabilities_30d
         return f
 
-    def make_fp(arch, params, seeds, arrays_override=None):
+    def make_fp(arch, params, seeds, arrays_override=None, capture=None):
         def fit_predict(xtr, ytr, xte):
             ps, fitted, timing = [], [], []
             for s in seeds:
@@ -342,9 +365,9 @@ def main(argv=None) -> int:
                 elif arch in ("lightgbm", "catboost", "xgboost"):
                     from omop_etl.gbm_models import make_gbm_fit_predict
 
-                    f = make_gbm_fit_predict(arch, random_state=s, num_threads=a.num_threads)
+                    f = make_gbm_fit_predict(arch, random_state=s, num_threads=a.num_threads, capture=capture)
                 elif arch in CHRONOSITE_ARCHS:
-                    f = chronosite_fp(arch, s)
+                    f = chronosite_fp(arch, s, capture)
                 else:
                     prm = dict(params)
                     if arch not in ("seq", "fused"):
@@ -352,7 +375,7 @@ def main(argv=None) -> int:
                     arrays = arrays_override if arrays_override is not None else {
                         "seq": dict(tokens=tokens), "sard": dict(tokens=hist, visit_days=hist_days),
                         "fused": dict(tokens=tokens, history=hist, history_days=hist_days)}.get(arch, {})
-                    f = make_mlp_fit_predict(arch=arch, device=a.device, random_state=s, num_threads=a.num_threads, **arrays, **prm)
+                    f = make_mlp_fit_predict(arch=arch, device=a.device, random_state=s, num_threads=a.num_threads, capture=capture, **arrays, **prm)
                 ps.append(f(xtr, ytr, xte))
                 fitted.append(getattr(f, "fitted", None))
                 timing.append(getattr(f, "timing", None))
@@ -449,7 +472,8 @@ def main(argv=None) -> int:
         fitted_params[arch] = params
         t1 = time.time()
         arrays_m, variants = masking_plan(arch)
-        fp = make_fp(arch, params, a.seeds, arrays_override=arrays_m)
+        captured: list = []
+        fp = make_fp(arch, params, a.seeds, arrays_override=arrays_m, capture=captured if saver is not None else None)
         res = fit_temporal_challenger(df, extra_columns=extra_cols, fit_predict=fp, cutoff=a.cutoff, champion_bundle=a.champion_bundle, benchmark_manifest=a.benchmark,
                                       name=arch, row_ids=(arch in row_archs), permute_groups=a.attribution, score_variants=variants)
         res["provenance"]["params"] = ({"model": study_cfg[arch][0], "configuration": study_cfg[arch][1], "selection": a.study_select}
@@ -463,6 +487,13 @@ def main(argv=None) -> int:
             res["tree_shap"] = [{"part": arch, "weight": 1.0, **ts}] if ts else None
         scored[arch] = res
         ins = arch_inputs(arch)
+        if saver is not None:
+            kind = "study" if arch in STUDY_ARCHS else "chronosite" if arch in CHRONOSITE_ARCHS else "xgboost" if arch == "xgboost" else "network"
+            saver.add(arch, kind, fp.fitted if kind == "study" else captured, res["rates"])
+            captured.clear()
+            from_file = saver.save(arch, {arch: 1.0}, res["scores"]["p_challenger"].to_numpy(), family=RR.model_family(arch, ins), seeds=a.seeds,
+                                   params=res["provenance"]["params"])
+            res["scores"]["p_challenger"], res["report"][arch] = from_file, heldout_report(res["scores"]["y"], from_file)
         judge(arch, res["scores"], res["scores"]["p_challenger"].to_numpy(), res["report"], res["provenance"], time.time() - t1, inputs=ins,
               family=RR.model_family(arch, ins), tuned=tuned_trials > 0, tune_trials=tuned_trials, perm=res.get("permuted"),
               perm_champion=res.get("champion_permuted"), perm_cols=res.get("permuted_columns"), variants=res.get("variants"),
@@ -472,6 +503,8 @@ def main(argv=None) -> int:
         members = list(dict.fromkeys(a.mean_of))
         first = scored[members[0]]
         p_mean = blend_probabilities(*[scored[m]["scores"]["p_challenger"].to_numpy() for m in members])
+        if saver is not None:
+            p_mean = saver.save("mean_of", {m: 1.0 for m in members}, p_mean, family="blend", seeds=a.seeds)
         sc = first["scores"].assign(p_challenger=p_mean)
         rep = {"mean_of": heldout_report(sc["y"], p_mean), "champion": first["report"]["champion"]}
         prov = {**first["provenance"], "name": "mean_of", "members": members, "params": None, "blend": "equal-weight mean of the members, without the champion"}
@@ -510,6 +543,7 @@ def main(argv=None) -> int:
         print(pd.DataFrame(loso["models"]).to_string(index=False))
 
     if a.external:
+        from omop_etl.model_saver import bundle_matrix
         from omop_etl.challenger import join_external_scores
 
         base = next(iter(scored.values()))["scores"] if scored else None
@@ -522,7 +556,19 @@ def main(argv=None) -> int:
             if "=" not in spec:
                 p.error("--external takes NAME=PATH")
             name, path = spec.split("=", 1)
-            p_ext = join_external_scores(base, pd.read_parquet(path))
+            if Path(path).is_dir():
+                from omop_etl.model_bundle import load_model_bundle
+
+                ext = load_model_bundle(path)
+                if ext.needs or not set(ext.feature_names) <= set(Xd.columns):
+                    raise SystemExit(f"--external {name}: the bundle reads inputs that are not features of this run.")
+                p_ext = ext.predict_proba(bundle_matrix(ext, Xd.iloc[te]))
+                if saver is not None:
+                    saver.keep_bundle(name, path, p_ext)
+            else:
+                p_ext = join_external_scores(base, pd.read_parquet(path))
+                if saver is not None:
+                    raise SystemExit(f"--external {name}: only scores were given, so there is no model to save. Give the bundle's folder.")
             sc = base.drop(columns=["p_challenger"], errors="ignore").assign(p_challenger=p_ext)
             rep = {name: heldout_report(sc["y"], p_ext), "champion": champ_rep}
             prov = {**prov0, "name": name, "source": "external probabilities (fitted outside this script)"}
@@ -537,6 +583,8 @@ def main(argv=None) -> int:
         for name, members in groups.items():
             parts = [scored[m]["scores"]["p_challenger"].to_numpy() for m in members]
             p_blend = blend_probabilities(base["p_champion"].to_numpy(), np.mean(parts, axis=0))
+            if saver is not None:
+                p_blend = saver.save(name, {"champion": 0.5, **{m: 0.5 / len(members) for m in members}}, p_blend, family="blend", seeds=a.seeds)
             ins = list(dict.fromkeys(i for m in members for i in (arch_inputs(m) if m in a.archs else ["not recorded (external probabilities)"])))
             # grouped permutation of a blend: the same permuted copies through the champion and every member (when all have them)
             perm = None
@@ -576,6 +624,11 @@ def main(argv=None) -> int:
         (out / "pairwise.json").write_text(json.dumps({"package_version": __version__, "cutoff": a.cutoff, "note": "b - a on the same held-out stays",
                                                        "pairs": pairs}, indent=1), encoding="utf-8")
     print(f"\nrow-level scores (private): {out}; total {round(time.time() - t0, 1)} s")
+    if saver is not None:
+        print(f"saved models (private): {len(saver.saved) - len(set(saver.saved) & set(saver.failed))} in {saver.folder}")
+        if saver.failed:
+            print("NOT SAVED: " + "; ".join(f"{saver.model_id(n)} ({why})" for n, why in saver.failed.items()), file=sys.stderr)
+            return 1
     return 0  # the gate result is a finding, not a failure of the run
 
 

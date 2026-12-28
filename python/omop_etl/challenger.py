@@ -180,7 +180,7 @@ def fit_temporal_challenger(df: pd.DataFrame, fit_predict: Callable[[np.ndarray,
     their scores are added to ``"permuted"`` under ``name`` and the champion's (unchanged) to ``"champion_permuted"``.
 
     Returns ``{"scores": row-level DataFrame (ids, site, y, p_challenger[, p_champion]) -- private, "report": {name: heldout_report},
-    "provenance": {...aggregate...}}``."""
+    "provenance": {...aggregate...}, "rates": (event rate of the training stays, and of the balanced sample)}``."""
     from omop_etl.study_report import balanced_training_indices, prepare_model_matrix
 
     if calibration not in ("prevalence", None):
@@ -260,7 +260,7 @@ def fit_temporal_challenger(df: pd.DataFrame, fit_predict: Callable[[np.ndarray,
                 continue
             pf = pd.DataFrame(M[:, : X.shape[1]], columns=X.columns).fillna(fill)
             champ_perm[g] = bundle.predict_proba(pf[bundle.feature_names].to_numpy("float64"))
-    out = {"scores": scores, "report": report, "provenance": prov}
+    out = {"scores": scores, "report": report, "provenance": prov, "rates": (rate, rate_bal)}
     if perm_mats:
         out.update({"permuted": permuted, "permuted_columns": {g: len(v) for g, v in groups.items()},
                     "variants": [g for g in perm_mats if g not in groups]})

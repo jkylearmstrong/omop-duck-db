@@ -32,7 +32,7 @@ Bundle schema 2 (written by :mod:`omop_etl.model_saver`; a bundle without these 
 * An ``onnx`` component with ``"input": "named"`` takes ``x`` (float64, raw features) and the inputs in its ``needs``: ``stay_tokens``,
   ``history_tokens`` with ``history_days``, ``site`` (labels, of which only the listed ``sites`` are known).
 * ``tree_tables`` components (``*.json``) are plain tables of splits, scored in double precision with NumPy (HistGBM).
-* ``manifest.json`` may hold a ``record``: recipe, stays fitted on, when the inputs are known, origin, and how closely the file repeats the fit.
+* ``manifest.json`` may hold a ``record``: recipe, stays fitted on, what it reads and when that is known, and which run it comes from.
 """
 
 from __future__ import annotations
