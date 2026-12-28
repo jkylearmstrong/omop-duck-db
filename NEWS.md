@@ -2,6 +2,9 @@
 
 - **Security fixes in the Docker image.** The runtime stage of `Dockerfile` now runs `apt-get upgrade`, so Ubuntu packages that come with the `rocker/r-ver` base image are updated at build time,
   and the image's Python environment gets the current `pip` and `setuptools` instead of the older ones that CPython and the PyTorch index supply. Package code is unchanged.
+- **Model bundles never open a pickled file** (Python, experimental). When a network file was not TorchScript, scoring fell back to `torch.load(weights_only=False)`, which can run code
+  hidden in the file. The bundle's hashes did not help, because they only show that a file has not changed since it was packed. Such a file is now refused.
+- **`torch<2.16` in the `deep` extra.** PyTorch 2.16 removed TorchScript, the format of the network bundles written so far. With 2.16 installed anyway, the error names the cause.
 
 # omopduckdb 0.53.1
 

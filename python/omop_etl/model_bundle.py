@@ -21,7 +21,7 @@ the final probability.
 Stay-token components (0.47.0): a TorchScript component with ``"input": "dense_tokens"`` is called as ``model(X, tokens)`` with the
 dense features (float32, in ``feature_names`` order, missing values already filled) and the stay's intra-stay tokens (an integer
 ``(N, days, tokens_per_day)`` array, ``token_shape``), tokenised with the bundle's own ``vocabulary`` file
-(:func:`omop_etl.blend_bundle.bundle_stay_tokens`). Such a bundle refuses to score without tokens. TorchScript only: no pickle fallback.
+(:func:`omop_etl.blend_bundle.bundle_stay_tokens`). Such a bundle refuses to score without tokens. TorchScript files need torch<2.16.
 Every file listed in ``model_sha256`` is hash-verified on load, not only the components.
 """
 
@@ -110,6 +110,23 @@ def load_xgboost_model(path: str | Path) -> Any:
                                "written by another version. Use the version that fitted the model.")
 
 
+def load_torchscript(path: str | Path) -> Any:
+    """The TorchScript network at ``path``, on the CPU in eval mode. A file that is not TorchScript is refused, never unpickled: a pickle can
+    run code when it is opened, and the bundle's hashes only show that the file has not changed since it was packed."""
+    import torch
+
+    p = Path(path)
+    load = getattr(getattr(torch, "jit", None), "load", None)
+    if load is None:
+        raise ImportError(f"{p.name}: PyTorch {torch.__version__} cannot open TorchScript files (support was removed in 2.16). Score this "
+                          "bundle with torch<2.16, or save the model again as ONNX.")
+    try:
+        return load(str(p), map_location="cpu").eval()
+    except (RuntimeError, ValueError) as exc:
+        raise BundleIntegrityError(f"{p.name} is not a TorchScript file that PyTorch {torch.__version__} can open. Pickled PyTorch models are "
+                                   "refused, because opening one can run code.") from exc
+
+
 @dataclass
 class _Component:
     name: str
@@ -160,12 +177,7 @@ class _Component:
             except ImportError as exc:
                 raise ImportError("torch is required for torchscript / deep_residual components.") from exc
             if self._model is None:
-                try:
-                    self._model = torch.jit.load(str(self.path), map_location="cpu").eval()
-                except Exception:
-                    self._model = torch.load(str(self.path), map_location="cpu", weights_only=False)
-                    if hasattr(self._model, "eval"):
-                        self._model.eval()
+                self._model = load_torchscript(self.path)
             inp_data = X_seq if (self.options.get("input") in ("sequence_tensor", "tensor") and X_seq is not None) else X
             with torch.no_grad():
                 inp_tensor = torch.as_tensor(inp_data, dtype=torch.float32)
@@ -188,7 +200,7 @@ class _Component:
         if tok.ndim != 3 or tok.shape[0] != X.shape[0] or tuple(tok.shape[1:]) != shape:
             raise ValueError(f"component {self.name!r}: tokens must be (N={X.shape[0]}, {shape[0]}, {shape[1]}); got {tok.shape}.")
         if self._model is None:
-            self._model = torch.jit.load(str(self.path), map_location="cpu").eval()  # TorchScript only: never unpickled
+            self._model = load_torchscript(self.path)
         out = []
         with torch.no_grad():
             for i in range(0, len(X), 4096):

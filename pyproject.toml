@@ -48,8 +48,9 @@ onnx-export = ["onnx>=1.14", "onnxruntime>=1.16", "zarr>=2.16", "scikit-learn>=1
 plot = ["matplotlib>=3.5"]
 # Zarr output of extract_multimodal_deep_dataset (v2 or v3 of zarr).
 zarr = ["zarr>=2.16"]
+# torch<2.16: 2.16 removed TorchScript, the format of the network bundles written so far.
 # PyTorch for output_format="torch_dict" (the Docker image installs the CPU wheel).
-deep = ["torch>=2.0", "pyarrow>=23.0.1,<27.0"]
+deep = ["torch>=2.0,<2.16", "pyarrow>=23.0.1,<27.0"]
 flower = ["flwr[simulation]>=1.8,<2"]
 omcp = ["mcp>=1.0"]
 meds = ["meds>=0.3"]
