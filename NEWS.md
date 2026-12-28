@@ -1,3 +1,8 @@
+# omopduckdb (development version)
+
+- **Security fixes in the Docker image.** The runtime stage of `Dockerfile` now runs `apt-get upgrade`, so Ubuntu packages that come with the `rocker/r-ver` base image are updated at build time,
+  and the image's Python environment gets the current `pip` and `setuptools` instead of the older ones that CPython and the PyTorch index supply. Package code is unchanged.
+
 # omopduckdb 0.53.1
 
 A small release after 0.53.0: a deep-model report that can be read, scripts that refit and save the study's deep and federated models, and one that drafts two optional

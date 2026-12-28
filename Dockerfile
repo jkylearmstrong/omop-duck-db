@@ -63,9 +63,12 @@ COPY --from=ghcr.io/astral-sh/uv:0.13.8 /uv /usr/local/bin/uv
 RUN UV_PYTHON_INSTALL_DIR=/opt/python uv python install "${PYTHON_VERSION}" \
     && "$(UV_PYTHON_INSTALL_DIR=/opt/python uv python find --managed-python "${PYTHON_VERSION}")" -m venv /pyvenv \
     && test "$(/pyvenv/bin/python -c 'import platform; print(platform.python_version())')" = "${PYTHON_VERSION}"
+# The PyTorch index serves an old setuptools and CPython bundles an older pip, both with known vulnerabilities, so both are
+# upgraded from PyPI once torch is in, before the tests run.
 RUN /pyvenv/bin/python -m pip --version \
     && /pyvenv/bin/pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu "torch==2.15.0" \
     && /pyvenv/bin/pip install --no-cache-dir "/build[dev,manuscript,bundle,deep,postgres-embedded]" \
+    && /pyvenv/bin/pip install --no-cache-dir --upgrade pip "setuptools>=83.0.0" \
     && R_LIBS=/rlib PATH="/pyvenv/bin:$PATH" /pyvenv/bin/python -m pytest /build/tests -v
 
 # Optional DeepPLP (WITH_DEEPPLP=true), after the test suites so the default image is unchanged. rJava needs a JDK and libtirpc-dev;
@@ -90,8 +93,8 @@ LABEL org.opencontainers.image.title="omopduckdb" \
 # Create non-root user (skip if already exists)
 RUN id -u ruser >/dev/null 2>&1 || useradd -m -u 1000 ruser
 
-# Install runtime system deps
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# Install runtime system deps. The upgrade brings in Ubuntu security fixes released since the base image was built.
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
         git libicu-dev ca-certificates curl \
     && if [ "${WITH_DEEPPLP}" = "true" ]; then \
          apt-get install -y --no-install-recommends default-jdk-headless libtirpc-dev libxml2-dev libcurl4-openssl-dev libssl-dev \
