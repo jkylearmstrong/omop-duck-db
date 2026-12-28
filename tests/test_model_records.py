@@ -127,10 +127,11 @@ def test_a_clean_copy_leads_back_only_through_the_record(rec, tmp_path, capsys):
     assert got["findings"] == {} and got["removed"] == {"site of the stay": 1, "fields that name a site": 1, "ages over 89, shown as 90": 1, "agents' texts and tool calls": 1,
                                                         "time of scoring and numbers that link to the stay": 1}
     text = "".join(f.name + f.read_text(encoding="utf-8") for f in (tmp_path / "copy").iterdir())
+    code = next((tmp_path / "copy").glob("stay_*.html")).stem[5:]
+    text = text.replace(code, "")  # a random code can contain "94" by chance; everything else must not
     r = rec.read(i)
     for secret in (i, i[:8], r["request_ref"], r["input_sha256"], r["time"][:10], "visit-77", "Site B", "94", "Example Hospital", "made-up stay", "count_labs"):
         assert secret not in text, secret
-    code = next((tmp_path / "copy").glob("stay_*.html")).stem[5:]
     assert rec.find_code(code) == i and rec.read(i)["input"] == stay  # the record itself is unchanged
     assert cli.main([*args, "--out", str(tmp_path / "copy")]) == 2  # never over an earlier copy
     assert cli.main([*args, "--include-text", "--out", str(tmp_path / "copy2")]) == 0
