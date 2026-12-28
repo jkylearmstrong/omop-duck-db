@@ -1,4 +1,21 @@
-# omopduckdb (development version)
+# omopduckdb 0.53.1
+
+A small release after 0.53.0: a deep-model report that can be read, and a script that drafts two optional manuscript sentences. Cohort, features, models, manuscript
+template and database build are unchanged. `FEATURE_RULES_VERSION` stays 0.53.0, so features saved by 0.53.0 can be reused and no database needs a rebuild.
+
+## Diabetes rule in this release
+
+Who counts as having diabetes when `require_diabetes` is on, as in the study run. Any one criterion is enough:
+
+- **Diagnosis:** a condition below "Diabetes mellitus" or "Complication due to diabetes mellitus" in the vocabulary, without diabetes coded in
+  pregnancy, or a source code in ICD-9 249 / 250 or ICD-10 E08 to E13. Unchanged since 0.53.0.
+- **Medication:** `diabetes_drug_rule = "names"`, ten drug names in the source text, and `diabetes_drug_records = "all"`, any drug record. Unchanged.
+- **HbA1c:** 6.5 % or more, on or before admission. Unchanged.
+
+The study run leaves out patients whose only sign is metformin with prediabetes or PCOS, also with a high HbA1c
+(`metformin_only_keep_hba1c = FALSE`). Unchanged. The code-list, prescriptions-only and pregnancy options stay off unless asked for.
+
+## Changes
 
 - **Deep-model report made readable** (`scripts/render_deep_report.py`, Python; not the manuscript).
   - `DeepReport_<label>` is now a short report: a summary and one small table, then one question per section with a one-sentence answer. The guides, the
