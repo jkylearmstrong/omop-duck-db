@@ -153,8 +153,8 @@ jobs:
 
   python-models:
     timeout-minutes: 30
-    # The other jobs install neither PyTorch, XGBoost, LightGBM nor CatBoost, so the tests that fit, save, register and serve the readmission
-    # models skip there. They run here, on made-up stays and without a GPU.
+    # The other jobs in this file install no model libraries, so the tests that save, register and serve the readmission models skip there. The
+    # Docker build runs most of them, but late and without LightGBM and CatBoost. Here all of them run, on made-up stays and without a GPU.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
