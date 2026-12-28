@@ -259,6 +259,8 @@ Readers found the first version hard to read: every table was in one document, m
 - **`DeepReport_Appendix_<label>`** holds the guides A0a and A0b, `narrative_chapter`, `formalizations`, every table D1 to D13, D1a, A1 and A2, and the figures the report does
   not show. Tables over 40 rows are folded. Tables without data are named once at the end. D3 lists only checks that were not passed. Rows and
   columns that are left out are still in the CSV files, which did not get smaller.
+- The table on model type against information separates models fitted without the DRG (no-DRG or discharge-only in the run, the model name or `display_names`) from
+  all models with encounter fields. A model that does not say so counts as fitted with it.
 - F1 draws the headline models and the best of each family when the ledger has more than 20 models. F2, F3 and F7 draw the comparator and at most four models.
 - The automatic narrative is gone: its sentences were fixed text that did not always fit the numbers. `executive_narrative` in the config is still printed.
 - Input sets of old records are read from their extra column names, the model's name, or the registered bundle's feature spec. Before, the v3 blend counted
