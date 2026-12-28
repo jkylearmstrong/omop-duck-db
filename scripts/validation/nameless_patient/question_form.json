@@ -1,0 +1,12 @@
+{
+  "questions": {
+    "risk_factors": "In adults with {concepts}, which findings at hospital discharge most raise the risk of an unplanned return within 30 days?",
+    "protective_factors": "In adults with {concepts}, which findings at hospital discharge most lower the risk of an unplanned return within 30 days?",
+    "interaction": "In adults with {concepts}, does having these conditions together raise the risk of an unplanned return within 30 days more than each of them alone?",
+    "warning_signs": "In adults with {concepts}, which laboratory changes during a hospital stay are warning signs of an early unplanned return?"
+  },
+  "concepts": ["diabetes", "heart failure", "chronic kidney disease", "chronic lung disease", "atrial fibrillation", "coronary artery disease", "stroke", "cirrhosis",
+               "cancer", "dementia", "depression", "peripheral artery disease", "anemia", "sepsis", "pneumonia", "foot ulcer", "hypoglycemia", "ketoacidosis"],
+  "max_concepts": 3,
+  "min_patients": 11
+}
