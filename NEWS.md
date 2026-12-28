@@ -9,6 +9,8 @@
   - **Corrected labels.** Input sets of old run records left out networks and extra features, so the v3 blend counted as a model on the study features only, and the text gave too
     high a best AUROC for those features. The registry table left out encounter fields. No model's own numbers change.
   - The automatic narrative text is gone, because its fixed sentences did not always fit the numbers. `executive_narrative` in the config is still printed.
+- **Two optional manuscript sentences from a run's own tables** (`scripts/suggest_manuscript_notes.py`). It drafts `bmi_by_age_note` and `discharge_limitation_note` for the
+  `--manuscript-params` file and leaves out a statement that the table does not support. A manuscript changes only if the study team adds the notes to its file.
 
 # omopduckdb 0.53.0
 
