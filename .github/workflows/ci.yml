@@ -151,6 +151,28 @@ jobs:
           OMOP_REQUIRE_TEST_DEPS: "1"
         run: pytest tests/ -v
 
+  python-models:
+    timeout-minutes: 30
+    # The other jobs install neither PyTorch, XGBoost, LightGBM nor CatBoost, so the tests that fit, save, register and serve the readmission
+    # models skip there. They run here, on made-up stays and without a GPU.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install Python package with the model libraries (CPU torch)
+        run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.15.0"
+          pip install -e ".[dev,deep,bundle,sklearn,gbm]"
+
+      - name: Save, register and serve every kind of model
+        run: >-
+          pytest tests/test_model_saver.py tests/test_saved_run.py tests/test_saved_gbm_grud.py tests/test_model_server.py tests/test_model_labels.py
+          tests/test_model_records.py tests/test_registry_research_and_lock.py tests/test_bundle_safe_loading.py -v -rs
+
   schema-keys-numeric:
     timeout-minutes: 20
     # build_schema() builds tables only by default. This job exercises the opt-in path, keys = TRUE / keys=True, in
