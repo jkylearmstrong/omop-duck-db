@@ -60,6 +60,8 @@
   - `omop-duckdb model-responses copy` writes a copy for reviewers elsewhere and sends nothing. It leaves out the site, the time, every link to the stay and agents' texts, shows ages over 89 as 90, and searches
     the rest for dates, names, numbers that identify a person and a list of names that the user gives. One finding stops the copy. The check cannot promise that a free text names nobody.
 - `POST /score/patient` also returns `response_id`, and `ms` and `details` per model; `POST /score` takes `request_refs`.
+- **Missing-data rule of the model server.** A model that fails, lacks an input or may not score has `risk: null`, its status and the reason, in every request. It is never given the champion's risk, so a
+  shadow comparison counts it as missing. There is no fallback setting.
 
 # omopduckdb 0.53.1
 
