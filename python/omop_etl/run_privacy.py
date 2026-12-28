@@ -22,7 +22,7 @@ from omop_etl._log import get_logger as _debug_log
 __all__ = ["TEXT_SUFFIXES", "ZIP_SUFFIXES", "read_names_file", "scan", "scan_files", "docx_text", "pdf_text", "png_text"]
 
 MIN_PASSAGE_WORDS = 6  # shortest allowed passage (see _passages)
-TEXT_SUFFIXES = {".csv", ".bib", ".tsv", ".json", ".md", ".txt", ".html", ".htm", ".log", ".yaml", ".yml", ".sql", ".py", ".r", ".qmd", ".rmd", ".xml", ".typ"}
+TEXT_SUFFIXES = {".csv", ".bib", ".tsv", ".json", ".jsonl", ".md", ".txt", ".html", ".htm", ".log", ".yaml", ".yml", ".sql", ".py", ".r", ".qmd", ".rmd", ".xml", ".typ"}
 ZIP_SUFFIXES = {".xlsx", ".xlsm", ".docx", ".pptx", ".zip"}
 
 

@@ -30,6 +30,12 @@ def test_finds_names_in_file_names_text_zip_parts_and_parquet(tmp_path):
     assert any("features_Springfield.parquet" in s for s in skipped)
 
 
+def test_json_lines_are_read(tmp_path):
+    (tmp_path / "log.jsonl").write_text('{"a": 1}\n{"from": "Springfield"}\n', encoding="utf-8")
+    hits, skipped = crp.scan(tmp_path, ["Springfield"])
+    assert [h[:2] for h in hits] == [("log.jsonl", 1)] and skipped == []
+
+
 def test_whole_word_only(tmp_path):
     (tmp_path / "a.txt").write_text("Ogdenville of doom; XYZEDO; xXYZ", encoding="utf-8")
     assert crp.scan(tmp_path, ["XYZ"])[0] == []

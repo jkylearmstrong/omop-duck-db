@@ -86,6 +86,7 @@ The study run leaves out patients whose only sign is metformin with prediabetes 
 - The model server takes `daily_values`, one `{concept id: value}` object per day, and `build_stay` reads it from the database.
 - **Missing-data rule of the model server.** A model that fails, lacks an input or may not score has `risk: null`, its status and the reason, in every request. It is never given the champion's risk, so a
   shadow comparison counts it as missing. There is no fallback setting.
+- **The check for site names reads `.jsonl` files** (`check_run_privacy()` and `scripts/check_run_privacy.py`). Before, they were listed as not scanned.
 
 # omopduckdb 0.53.1
 

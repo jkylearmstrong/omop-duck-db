@@ -6,7 +6,7 @@ text file (one per line, kept outside the repository) so they do not land in she
 
     python scripts/check_run_privacy.py --dir out/run --names-file ../private/site_names.txt
 
-What is scanned: file and folder names; the text of csv / json / md / txt / html / log / yaml / sql / py / qmd files; every part of an xlsx,
+What is scanned: file and folder names; the text of csv / json / jsonl / md / txt / html / log / yaml / sql / py / qmd files; every part of an xlsx,
 docx or other zip-based file (names are matched in the XML and, for a docx, in the paragraph text); the page text and metadata of a PDF
 (needs pypdf); column names and string values of parquet files. Images and other binary files are listed as not
 scanned. Matching is case-insensitive on whole words, and a hit is reported by the position of the name in the list, never by the name, so the

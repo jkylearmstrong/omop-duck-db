@@ -61,6 +61,8 @@ test_that("relabel_output_files rewrites text outputs and the privacy scan finds
   dirty <- check_run_privacy(out, c("Springfield General", "north"))
   expect_equal(dirty$hits$file, "log.txt")
   expect_equal(dirty$hits$name_number, 1L)
+  writeLines('{"from": "north"}', file.path(out, "queries.jsonl"))
+  expect_true("queries.jsonl" %in% check_run_privacy(out, "north")$hits$file)
 })
 
 test_that("image bytes inside a docx are not read as text (no false positive from compressed data)", {

@@ -227,6 +227,28 @@ def test_rule_adds_points():
         aq.score(G, {"points": [{"field": "name", "value": 1, "points": 2}]})
 
 
+def test_one_rule_is_judged_once(tmp_path, capsys):
+    pytest.importorskip("xgboost")
+    pytest.importorskip("sklearn")
+    log, rule, bad, other = (tmp_path / n for n in ("q.jsonl", "r.json", "b.json", "o.json"))
+    rule.write_text(json.dumps({"points": [{"field": "prior", "value": v, "points": v} for v in (1, 2, 3)]}))
+    bad.write_text(json.dumps({"points": [{"field": "no_such", "value": 1, "points": 1}]}))
+    other.write_text(json.dumps({"points": [{"field": "age", "value": 6, "points": 1}]}))
+    stays = ["--made-up", "10000", "--log", str(log)]
+    aq.main(["ask", *stays, "--by", "prior"])
+    with pytest.raises(SystemExit):                       # a rule with a wrong field does not use up the one test
+        aq.main(["judge", *stays, "--rule", str(bad)])
+    aq.main(["judge", *stays, "--rule", str(rule)])
+    out = capsys.readouterr().out
+    auc = [float(x) for x in re.findall(r"^\| [^|]+ \| (0\.\d{3}) ", out, re.M)]
+    assert "8,500 stays fit the models, 750 judge" in out and len(auc) == 3 and 0.5 < auc[0] < max(auc[1:])
+    for again in (["judge", *stays, "--rule", str(other)], ["ask", *stays, "--by", "age"]):
+        with pytest.raises(SystemExit, match="already judged"):
+            aq.main(again)
+    aq.main(["judge", *stays, "--rule", str(rule)])       # the same rule again gives the same answer
+    assert capsys.readouterr().out.count("AUROC") == 1
+
+
 # ---- study stays (made-up files in the study's format) ----
 @pytest.fixture(scope="module")
 def run(tmp_path_factory):
@@ -265,6 +287,33 @@ def test_study_stays_are_early_ordered_and_without_billing_codes(run):
     for level in nv.LEVELS:
         assert not any(re.search("race|sdi|drg|mdc|site|date", c) for c in d.general(level))
     assert {"spec_a", "elix_chf", "tobacco_Never user", "lab_x"} <= set(d.general("fine"))
+
+
+def test_features_the_package_built_from_omop(tmp_path):
+    """From raw files through the package's ETL, OMOP tables and feature step to the anonymized versions: every name is the package's own."""
+    for lib in ("sklearn", "openpyxl", "statsmodels", "pyarrow"):
+        pytest.importorskip(lib)
+    import _headline_study as made_up_study
+
+    made_up_study.build_sites(tmp_path)
+    out = made_up_study.run(tmp_path)
+    private = next(tmp_path.rglob("features_northtest.parquet")).parent
+    s = load(["--private-dir", str(private), "--run-json", str(out / "Study_run.json"), "--cutoff", "2020-06-01"])
+    recorded = json.loads((out / "Study_run.json").read_text())["model_features"]
+    assert set(s.X) == set(recorded) and f"The {len(recorded)} study inputs are the ones the run recorded." in s.what
+    assert "prior_ip_count" not in s.X and s.hide == [] and s.quasi == ["age", "sex", "prior", "stay"]   # the package keeps its repeat instead
+    G = s.general("fine")
+    assert (G["prior"] == s.X["readmission_count_twelve_months"].clip(upper=3)).all() and set(G["prior"]) == {0, 1, 2, 3}
+    assert set(G["sex"]) == {0, 1} and G["age"].nunique() > 5 and G["stay"].nunique() > 2
+    assert not {"readmission_count_twelve_months", "index_los_days", "age_at_index", "female"} & set(G)
+    assert not [c for c in G if re.search("race|hispanic|sdi|ruca|site|date|person|visit_occ", c)]
+
+
+def test_a_missing_feature_names_what_is_there_and_a_changed_input_is_reported(run, tmp_path):
+    with pytest.raises(SystemExit, match="feature prior_ip_count is not among the model inputs.*The 2 inputs are: age_at_index, female"):
+        study_stays.study_general(pd.DataFrame({"age_at_index": [50.0] * 9, "female": [1.0] * 9}), None)
+    (tmp_path / "r.json").write_text(json.dumps({"decisions": {}, "model_features": ["age_at_index", "old"]}))
+    assert study_stays.compare_with_record(["age_at_index", "new"], str(tmp_path / "r.json")).endswith("Only here: new. Only in the record: old.")
 
 
 def test_the_same_person_number_at_two_sites_is_two_patients(run, tmp_path):
