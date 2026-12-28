@@ -2,11 +2,13 @@
 
 Study stays come from a run's private folder and are read where they are. Only stays admitted before the cut-off are used, in order of admission;
 the held-out stays are dropped at once. Billing codes (DRG, MDC) are never an input. The anonymized versions also leave out race, ethnicity, site,
-area measures and dates. Low and high mean below the 10th and above the 90th percentile of the fitting stays, for every number alike.
+area measures and dates. The features are those the package built from the OMOP tables, under the package's names: a repeated one is looked up in
+the package's own list of repeats, and the inputs are compared with the ones the run recorded. Low and high mean below the 10th and above the 90th percentile of the fitting stays, for every number alike.
 """
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 from pathlib import Path
@@ -18,9 +20,7 @@ import pandas as pd
 BILLING = r"^(mdc|drg)_"
 LEAVE_OUT = re.compile(r"^(mdc|drg)_|race|ethnic|hispanic|^sdi|^ruca|site|zip|county|date|year", re.I)
 GAP = re.compile(r"(?<!principal_dx)_missing$")
-AGE = ("age_at_index", "age")
-# prepare_model_matrix drops prior_ip_count when it repeats readmission_count_twelve_months, which counts the same stays
-PRIOR, STAY = ("prior_ip_count", "readmission_count_twelve_months"), ("index_los_days", "los_days")
+AGE, SEX, PRIOR, STAY = "age_at_index", "female", "prior_ip_count", "index_los_days"  # as omop_etl's feature step names them
 
 
 class Stays(NamedTuple):
@@ -38,24 +38,38 @@ def split(n: int) -> tuple[int, int]:
     return int(0.85 * n), int(0.925 * n)
 
 
-def first(X: pd.DataFrame, names: tuple[str, ...]) -> str:
-    got = [c for c in names if c in X]
-    if not got:
-        raise SystemExit(f"the study frame has none of the columns {', '.join(names)}. Nothing was computed.")
-    return got[0]
+def model_name(X: pd.DataFrame, name: str) -> str:
+    """The column of the model matrix that holds the package's feature ``name``: itself, or the one the package keeps when both are the same."""
+    from omop_etl.study_report import MODEL_DUPLICATES
+
+    for c in (name, MODEL_DUPLICATES.get(name)):
+        if c in X:
+            return c
+    raise SystemExit(f"the package's feature {name} is not among the model inputs. Nothing was computed. The {X.shape[1]} inputs are: {', '.join(X)}")
+
+
+def compare_with_record(inputs: list[str], run_json: str) -> str:
+    """The study's inputs against the ones that ``run_study`` recorded for its models."""
+    recorded = json.loads(Path(run_json).read_text(encoding="utf-8")).get("model_features")
+    if not recorded:
+        return "The run did not record its model inputs, so they were not compared."
+    new, gone = sorted(set(inputs) - set(recorded)), sorted(set(recorded) - set(inputs))
+    if not new and not gone:
+        return f"The {len(recorded)} study inputs are the ones the run recorded."
+    return f"The run recorded {len(recorded)} study inputs. Only here: {', '.join(new) or 'none'}. Only in the record: {', '.join(gone) or 'none'}."
 
 
 def study_general(X: pd.DataFrame, stay: np.ndarray | None) -> tuple[Callable[[str], pd.DataFrame], list[str]]:
     """The three anonymized versions of the study's inputs, with cut points from the fitting stays."""
     A = X.iloc[:split(len(X))[0]]
-    age, prior = first(X, AGE), first(X, PRIOR)
-    use = [c for c in X if not LEAVE_OUT.search(c) and not GAP.search(c) and c not in (age, prior, *STAY, "female", "male", "sex_unknown")]
+    age, female, prior = (model_name(X, c) for c in (AGE, SEX, PRIOR))
+    use = [c for c in X if not LEAVE_OUT.search(c) and not GAP.search(c) and c not in (age, female, prior, STAY, "sex_unknown")]
     yes_no = {c for c in use if set(A[c].dropna().unique()) <= {0.0, 1.0}}
     flags, numbers = [c for c in use if c in yes_no], [c for c in use if c not in yes_no]
     share = A[flags].mean()
     low, high = A[numbers].quantile(0.1), A[numbers].quantile(0.9)
     state = pd.DataFrame({c: np.select([X[c].isna(), X[c] < low[c], X[c] > high[c]], [3, 1, 2], 0) for c in numbers}, index=X.index)
-    sex = np.where(X["sex_unknown"] == 1, 2, X["female"]) if "sex_unknown" in X else X["female"]
+    sex = np.where(X["sex_unknown"] == 1, 2, X[female]) if "sex_unknown" in X else X[female]
 
     def general(level: str) -> pd.DataFrame:
         i = ("fine", "medium", "coarse").index(level)
@@ -83,6 +97,7 @@ def study(a: argparse.Namespace) -> Stays:
     df = load_study_frame(a.private_dir, a.run_json, extra_features=a.extra_features)
     if any(re.search(BILLING, str(c)) for c in df.attrs.get("extra_columns", [])):
         df, _ = drop_extra_columns(df, BILLING)
+    extra = set(df.attrs.get("extra_columns", []))
     df = df.reset_index(drop=True)
     before, held = temporal_split_rows(df, a.cutoff)
     df = df.iloc[before].sort_values(["admit_date", "site_anon", "visit_occurrence_id"], kind="stable").reset_index(drop=True)
@@ -90,20 +105,17 @@ def study(a: argparse.Namespace) -> Stays:
     bad = [c for c in X if re.search(BILLING, c)]
     if bad:
         raise SystemExit("billing codes are among the inputs. Nothing was computed.")
-    stay = None
-    for c in STAY:
-        if c in df:
-            stay = df[c].to_numpy(float)
-            break
-    else:
-        if "discharge_date" in df:
-            stay = (pd.to_datetime(df["discharge_date"]) - pd.to_datetime(df["admit_date"])).dt.days.to_numpy(float)
+    if STAY in df:
+        stay = df[STAY].to_numpy(float)
+    else:  # not a model input of this run
+        stay = (pd.to_datetime(df["discharge_date"]) - pd.to_datetime(df["admit_date"])).dt.days.to_numpy(float) if "discharge_date" in df else None
     if stay is not None and np.isnan(stay).any():
         raise SystemExit("some stays have no length. Nothing was computed.")
     patient = pd.factorize(pd.MultiIndex.from_frame(df[["site_anon", "person_id"]].astype(str)))[0]
     general, quasi = study_general(X, stay)
-    hide = ["stay"] if stay is not None and not any(c in X for c in STAY) else []
-    return Stays(X, y.to_numpy(), patient, general, quasi, hide, f"Study stays before {a.cutoff}: {len(X):,}, {X.shape[1]} inputs. The {len(held):,} held-out stays are not used.")
+    hide = ["stay"] if stay is not None and STAY not in X else []
+    return Stays(X, y.to_numpy(), patient, general, quasi, hide, f"Study stays before {a.cutoff}: {len(X):,}, {X.shape[1]} inputs. The {len(held):,} held-out stays are not used.\n"
+                 + compare_with_record([c for c in X if c not in extra], a.run_json))
 
 
 def add_arguments(ap: argparse.ArgumentParser) -> None:
