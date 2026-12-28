@@ -110,6 +110,14 @@ def load_xgboost_model(path: str | Path) -> Any:
                                "written by another version. Use the version that fitted the model.")
 
 
+def _made_up_tokens(shape: tuple[int, ...], n_vocab: int, rng: np.random.Generator) -> np.ndarray:
+    """Random token ids with about half the places empty (id 3), and the first row empty."""
+    t = rng.integers(4, max(5, n_vocab), size=shape)
+    t[rng.random(shape) < 0.5] = 3
+    t[0] = 3
+    return t
+
+
 def load_torchscript(path: str | Path) -> Any:
     """The TorchScript network at ``path``, on the CPU in eval mode. A file that is not TorchScript is refused, never unpickled: a pickle can
     run code when it is opened, and the bundle's hashes only show that the file has not changed since it was packed."""
@@ -255,6 +263,15 @@ class ModelBundle:
             if c.options.get("vocabulary"):
                 return self.path / str(c.options["vocabulary"])
         return None
+
+    def made_up_inputs(self, rows: int, seed: int = 1) -> dict[str, Any]:
+        """Made-up values of everything :meth:`predict_proba` needs besides the features, for checks without patient data."""
+        if not self.needs_tokens:
+            return {}
+        if self.vocabulary_path is None or self.token_shape is None:
+            raise BundleIntegrityError("a stay-token component lacks its vocabulary or token_shape.")
+        n_vocab = len(json.loads(self.vocabulary_path.read_text(encoding="utf-8"))["tokens"])
+        return {"X_seq": _made_up_tokens((rows, *self.token_shape), n_vocab, np.random.default_rng(seed))}
 
     def predict_proba(self, X: np.ndarray, X_seq: np.ndarray | None = None) -> np.ndarray:
         """Blend + calibrate a matrix already ordered as ``feature_names``. NaN are refused unless the spec says ``"missing": "native"``:

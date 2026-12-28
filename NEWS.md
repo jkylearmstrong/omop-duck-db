@@ -5,6 +5,13 @@
 - **Model bundles never open a pickled file** (Python, experimental). When a network file was not TorchScript, scoring fell back to `torch.load(weights_only=False)`, which can run code
   hidden in the file. The bundle's hashes did not help, because they only show that a file has not changed since it was packed. Such a file is now refused.
 - **`torch<2.16` in the `deep` extra.** PyTorch 2.16 removed TorchScript, the format of the network bundles written so far. With 2.16 installed anyway, the error names the cause.
+- **Model registry: lock, research status, stored check** (Python, experimental).
+  - One process changes the registry at a time. Before, two writers could lose an entry.
+  - A model can be registered for `research` (`omop-duckdb registry register --status research`). It can be loaded and scored but never promoted, not even with `--force`.
+    `registry nominate` makes it a challenger if its manifest says that it was fitted on all stays and reads only what is known at discharge.
+  - The risks a model gives to 64 made-up rows are stored at registration, and `registry verify` repeats them. Models that read daily events are now checked too; before, only
+    their files were.
+  - A registry written by this version has schema 2. Earlier registries open as before. Older releases do not check the number, so do not change a schema 2 registry with them.
 
 # omopduckdb 0.53.1
 

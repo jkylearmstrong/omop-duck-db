@@ -261,12 +261,16 @@ def create_parser() -> argparse.ArgumentParser:
     rta.add_argument("--capacity", action="append", default=[], metavar="TIER=PER_PERIOD", help="Cases per period a tier's team can handle.")
     rta.add_argument("--periods", type=int, default=1, help="Days/weeks covered by the scores (for the capacity check).")
 
-    rg = subparsers.add_parser("registry", help="Champion-challenger model registry: register, check, promote, rollback, list, verify, fingerprint, verify-copy.")
+    rg = subparsers.add_parser("registry", help="Champion-challenger model registry: register, nominate, check, promote, rollback, list, verify, fingerprint, verify-copy.")
     rg_sub = rg.add_subparsers(dest="registry_command", required=True)
-    rgr = rg_sub.add_parser("register", help="Copy a model bundle into the registry as a challenger.")
+    rgr = rg_sub.add_parser("register", help="Copy a model bundle into the registry as a challenger, or for research.")
     rgr.add_argument("--registry", required=True); rgr.add_argument("--bundle", required=True); rgr.add_argument("--id", required=True)
     rgr.add_argument("--by", required=True); rgr.add_argument("--reason", default="")
     rgr.add_argument("--evaluation", help="JSON file with the model's evaluation record (benchmark metrics, hashes).")
+    rgr.add_argument("--status", choices=["challenger", "research"], default="challenger", help="A research model can be scored but never promoted.")
+    rgn = rg_sub.add_parser("nominate", help="Make a research model a challenger (it must be fitted on all stays and read only what is known at discharge).")
+    rgn.add_argument("--registry", required=True); rgn.add_argument("--id", required=True); rgn.add_argument("--by", required=True)
+    rgn.add_argument("--reason", required=True)
     rgc = rg_sub.add_parser("check", help="Promotion gate: challenger vs champion on the same stays; writes an evidence JSON.")
     rgc.add_argument("--scores", required=True, help="Table (.parquet or .csv) with the outcome and both models' probabilities, one row per stay.")
     rgc.add_argument("--outcome-col", default="outcome"); rgc.add_argument("--champion-col", default="p_champion")
@@ -732,8 +736,16 @@ def handle_registry(args: argparse.Namespace) -> int:
 
     cmd = args.registry_command
     if cmd == "register":
-        rec = R.register(args.registry, args.bundle, model_id=args.id, by=args.by, reason=args.reason, evaluation=args.evaluation)
+        rec = R.register(args.registry, args.bundle, model_id=args.id, by=args.by, reason=args.reason, evaluation=args.evaluation, status=args.status)
         print(f"registered {args.id} as {rec['status']}")
+        return 0
+    if cmd == "nominate":
+        try:
+            R.nominate(args.registry, args.id, by=args.by, reason=args.reason)
+        except R.RegistryError as exc:
+            print(f"registry nominate: {exc}", file=sys.stderr)
+            return 2
+        print(f"{args.id} is now a challenger")
         return 0
     if cmd == "check":
         df = _read_table(args.scores)
