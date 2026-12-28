@@ -227,6 +227,28 @@ def test_rule_adds_points():
         aq.score(G, {"points": [{"field": "name", "value": 1, "points": 2}]})
 
 
+def test_one_rule_is_judged_once(tmp_path, capsys):
+    pytest.importorskip("xgboost")
+    pytest.importorskip("sklearn")
+    log, rule, bad, other = (tmp_path / n for n in ("q.jsonl", "r.json", "b.json", "o.json"))
+    rule.write_text(json.dumps({"points": [{"field": "prior", "value": v, "points": v} for v in (1, 2, 3)]}))
+    bad.write_text(json.dumps({"points": [{"field": "no_such", "value": 1, "points": 1}]}))
+    other.write_text(json.dumps({"points": [{"field": "age", "value": 6, "points": 1}]}))
+    stays = ["--made-up", "10000", "--log", str(log)]
+    aq.main(["ask", *stays, "--by", "prior"])
+    with pytest.raises(SystemExit):                       # a rule with a wrong field does not use up the one test
+        aq.main(["judge", *stays, "--rule", str(bad)])
+    aq.main(["judge", *stays, "--rule", str(rule)])
+    out = capsys.readouterr().out
+    auc = [float(x) for x in re.findall(r"^\| [^|]+ \| (0\.\d{3}) ", out, re.M)]
+    assert "8,500 stays fit the models, 750 judge" in out and len(auc) == 3 and 0.5 < auc[0] < max(auc[1:])
+    for again in (["judge", *stays, "--rule", str(other)], ["ask", *stays, "--by", "age"]):
+        with pytest.raises(SystemExit, match="already judged"):
+            aq.main(again)
+    aq.main(["judge", *stays, "--rule", str(rule)])       # the same rule again gives the same answer
+    assert capsys.readouterr().out.count("AUROC") == 1
+
+
 # ---- study stays (made-up files in the study's format) ----
 @pytest.fixture(scope="module")
 def run(tmp_path_factory):
