@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -11,13 +13,16 @@ import pytest
 np = pytest.importorskip("numpy")
 pd = pytest.importorskip("pandas")
 HERE = Path(__file__).resolve().parent.parent / "scripts" / "validation" / "nameless_patient"
-sys.path.insert(0, str(HERE))
+ROOT = HERE.parents[2]
+sys.path[:0] = [str(HERE), str(ROOT / "python"), str(Path(__file__).resolve().parent)]
 
 import aggregate_queries as aq  # noqa: E402
 import made_up_patients  # noqa: E402
 import nameless_versions as nv  # noqa: E402
 import outbound_filter as of  # noqa: E402
+import patient_risks  # noqa: E402
 import run_routing  # noqa: E402
+import study_stays  # noqa: E402
 
 FORM = of.load_form()
 COUNTS = of.count_combinations([["diabetes", "heart failure", "not on the list"]] * 11 + [["diabetes", "cirrhosis"]] * 10, FORM)
@@ -175,10 +180,13 @@ def test_price_is_zero_for_the_same_risks():
 def test_whole_comparison_on_made_up_stays():
     pytest.importorskip("xgboost")
     pytest.importorskip("sklearn")
-    text, facts = nv.compare(*nv.made_up_stays(20000))
+    ap = argparse.ArgumentParser()
+    study_stays.add_arguments(ap)
+    text, facts, rows = nv.compare(study_stays.from_arguments(ap, ap.parse_args(["--made-up", "20000"])))
     assert facts["judging"] == 1500 and 0.6 < facts["full"] < 0.85
     assert not facts["fine"]["ok"] and 0 <= facts["twin"]["linked"] <= 1
-    assert "not read" in text
+    assert facts["twin"]["ok"] == (facts["twin"]["linked"] <= 0.05 and facts["twin"]["membership"] <= 0.60)
+    assert "1,500 set aside" in text and len(rows["risk"]) == 1500
 
 
 # ---- aggregate queries ----
@@ -217,3 +225,118 @@ def test_rule_adds_points():
     assert aq.score(G, rule).tolist() == [1, 3, 2]
     with pytest.raises(ValueError):
         aq.score(G, {"points": [{"field": "name", "value": 1, "points": 2}]})
+
+
+# ---- study stays (made-up files in the study's format) ----
+@pytest.fixture(scope="module")
+def run(tmp_path_factory):
+    pytest.importorskip("pyarrow")
+    pytest.importorskip("sklearn")
+    from test_study_report import make_cohort
+
+    d = tmp_path_factory.mktemp("run")
+    r = np.random.default_rng(3)
+    df = make_cohort(n=6000).rename(columns={"age": "age_at_index"}).drop(columns=["sex", "index_los_days"])
+    df["female"], df["race_concept_id"] = r.integers(0, 2, len(df)), r.choice([8527, 8516], len(df))
+    df["sdi"], df["elix_chf"], df["tobacco"] = r.random(len(df)), r.integers(0, 2, len(df)), r.choice(["Current user", "Never user"], len(df))
+    for site, g in df.groupby("site_source"):
+        g.to_parquet(d / f"features_{site.replace(' ', '')}.parquet")
+    (d / "run.json").write_text(json.dumps({"decisions": {}}))
+    enc = d / "enc"
+    enc.mkdir()
+    df[["site_source", "visit_occurrence_id"]].assign(drg_severity=2.0, mdc_05=1.0, spec_a=r.integers(0, 2, len(df)).astype(float)).to_parquet(enc / "encounter_fields.parquet")
+    return d, ["--private-dir", str(d), "--run-json", str(d / "run.json"), "--extra-features", str(enc), "--cutoff", "2020-01-01"], df
+
+
+def load(args):
+    ap = argparse.ArgumentParser()
+    study_stays.add_arguments(ap)
+    return study_stays.from_arguments(ap, ap.parse_args(args))
+
+
+def test_study_stays_are_early_ordered_and_without_billing_codes(run):
+    _, args, df = run
+    d = load(args)
+    early = df[df["admit_date"] < "2020-01-01"].sort_values("admit_date")
+    assert len(d.X) == len(early) and sorted(d.X["age_at_index"]) == sorted(early["age_at_index"])
+    assert d.X["age_at_index"].iloc[0] in set(early.loc[early["admit_date"] == early["admit_date"].iloc[0], "age_at_index"])
+    assert not any(re.search("drg|mdc|site|person|date", c) for c in d.X)
+    assert d.hide == ["stay"] and d.quasi == ["age", "sex", "prior", "stay"]
+    for level in nv.LEVELS:
+        assert not any(re.search("race|sdi|drg|mdc|site|date", c) for c in d.general(level))
+    assert {"spec_a", "elix_chf", "tobacco_Never user", "lab_x"} <= set(d.general("fine"))
+
+
+def test_the_same_person_number_at_two_sites_is_two_patients(run, tmp_path):
+    _, args, df = run
+    d = load(args)
+    assert len(set(d.patient)) == (df["admit_date"] < "2020-01-01").sum()
+
+
+def test_study_run_prints_totals_and_keeps_examples_private(run, tmp_path, capsys):
+    pytest.importorskip("xgboost")
+    _, args, _ = run
+    with pytest.raises(SystemExit):
+        nv.main([*args, "--examples", "2"])
+    with pytest.raises(SystemExit):
+        nv.main([*args, "--examples", "2", "--private", str(tmp_path), "--out", str(tmp_path / "s.md")])
+    capsys.readouterr()
+    nv.main([*args, "--examples", "2", "--private", str(tmp_path / "p"), "--out", str(tmp_path / "s" / "s.md")])
+    out = capsys.readouterr().out
+    assert "Study stays before 2020-01-01" in out and "Example" not in out and "age_at_index=" not in out and not re.search("Hospital|Site [A-E]", out)
+    text = (tmp_path / "p" / "examples.md").read_text()
+    assert text.count("## Example") == 2 and "PATIENT RECORDS" in text and not re.search(r"Hospital|Site [A-E]|person_id|20\d\d-", text)
+    aq.main(["ask", *args, "--by", "prior", "--log", str(tmp_path / "q")])
+    with pytest.raises(SystemExit, match="different fields"):
+        aq.main(["ask", *args, "--by", "stay", "--log", str(tmp_path / "q")])
+
+
+def test_only_one_source_of_stays(run):
+    for bad in ([], ["--made-up", "9000", *run[1]], ["--private-dir", "x"]):
+        with pytest.raises(SystemExit):
+            load(bad)
+
+
+# ---- every model's risk for one stay ----
+@pytest.fixture()
+def scores(tmp_path):
+    pytest.importorskip("pyarrow")
+    pytest.importorskip("sklearn")
+    r, n = np.random.default_rng(1), 3000
+    z = r.normal(-2.4, 0.9, n)
+    d = pd.DataFrame({"site_anon": r.choice(["Site A", "Site B"], n), "visit_occurrence_id": np.arange(n), "person_id": np.arange(n), "y": (r.random(n) < 1 / (1 + np.exp(-z))).astype(int),
+                      "p_champion": 1 / (1 + np.exp(-z + r.normal(0, 0.5, n)))})
+    for k, m in enumerate(("main/xgboost", "main/seq", "study/study_lr")):
+        f = tmp_path / "in" / f"{m}_heldout_scores.parquet"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        d.assign(p_challenger=1 / (1 + np.exp(-z + r.normal(0, 0.3 + k / 5, n)))).sample(frac=1, random_state=k).to_parquet(f)
+    return tmp_path, d
+
+
+def test_table_card_and_totals(scores, capsys):
+    tmp, d = scores
+    patient_risks.main(["--scores-dir", str(tmp / "in"), "--private", str(tmp / "p"), "--out", str(tmp / "s" / "s.md"), "--card", "5"])
+    out = capsys.readouterr().out
+    t = pd.read_csv(tmp / "p" / "patient_risks.csv")
+    names = ["champion", "main/seq", "main/xgboost", "study/study_lr"]
+    assert list(t) == ["stay", "y", *names, "lowest", "highest", "flagged_by"] and len(t) == 3000 and t["y"].sum() == d["y"].sum()
+    # rows of different files were matched by stay, not by position
+    first = pd.read_parquet(tmp / "in" / "main" / "xgboost_heldout_scores.parquet").set_index("visit_occurrence_id")["p_challenger"]
+    both = d.set_index("visit_occurrence_id")["p_champion"].round(4).to_frame().assign(x=first.round(4))
+    assert sorted(map(tuple, both.to_numpy())) == pytest.approx(sorted(map(tuple, t[["champion", "main/xgboost"]].to_numpy())))
+    assert "PATIENT RECORD" in (tmp / "p" / "card_5.md").read_text() and "PATIENT RECORD" not in out and "Site" not in out
+    assert "4 models" in out and "every model" in out
+
+
+def test_other_stays_or_outcomes_are_refused(scores):
+    tmp, d = scores
+    f = tmp / "in" / "study" / "study_lr_heldout_scores.parquet"
+    s = pd.read_parquet(f)
+    s.assign(y=1 - s["y"]).to_parquet(f)
+    with pytest.raises(SystemExit, match="not the same stays"):
+        patient_risks.main(["--scores-dir", str(tmp / "in"), "--private", str(tmp / "p")])
+    assert not (tmp / "p").exists()
+
+
+def test_small_counts_are_hidden():
+    assert patient_risks.few(3) == "<11" and patient_risks.rate(5, 100) == patient_risks.rate(95, 100) == "not shown" and patient_risks.rate(20, 100) == "20.0%"

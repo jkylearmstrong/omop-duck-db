@@ -4,13 +4,15 @@
     python aggregate_queries.py ask   --made-up 20000 --log <private>/queries.jsonl --by prior [--by2 age]
     python aggregate_queries.py judge --made-up 20000 --rule rule.json
 
+Study stays instead of made-up ones: ``--private-dir``, ``--run-json`` and ``--extra-features``, as in nameless_versions.py.
+
 Every rate is computed on the fitting stays, which are all earlier than the stays that are scored; the two never overlap.
 There is one request form: the readmission rate by one or two grouped fields. A group is shown only with at least 100 stays and at least 11 in both
 outcomes. If a single group is hidden within a value of either field, the next smallest is hidden too, so it cannot be found by subtraction. Counts
 are rounded to 20 and the rate is computed from the rounded counts. At most 40 different requests are answered per log; each is logged, and a repeated one is free.
 
 A rule is ``{"points": [{"field": "prior", "value": 1, "points": 2}, ...]}``: a stay's score is the sum of its points. ``judge`` gives its AUROC on
-the judging stays only. Made-up stays only in this version. Rounding and the limit make subtraction across requests hard, not impossible.
+the judging stays only. Rounding and the limit make subtraction across requests hard, not impossible.
 """
 from __future__ import annotations
 
@@ -23,7 +25,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from nameless_versions import generalize, made_up_stays
+from study_stays import add_arguments, from_arguments, split
 
 MIN_STAYS, MIN_CELL, ROUND, BUDGET = 100, 11, 20, 40
 
@@ -77,8 +79,7 @@ def score(G: pd.DataFrame, rule: dict) -> np.ndarray:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("what", choices=("ask", "judge"))
-    ap.add_argument("--made-up", type=int, required=True, metavar="N")
-    ap.add_argument("--seed", type=int, default=1)
+    add_arguments(ap)
     ap.add_argument("--by")
     ap.add_argument("--by2")
     ap.add_argument("--log", type=Path)
@@ -86,9 +87,10 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if (a.what == "ask" and not (a.by and a.log)) or (a.what == "judge" and not a.rule):
         ap.error("ask needs --by and --log, judge needs --rule")
-    X, y, _ = made_up_stays(a.made_up, a.seed)
-    n1, n2 = int(0.85 * len(X)), int(0.925 * len(X))
-    G = generalize(X, "fine", X.iloc[:n1][[c for c in X if c.startswith("dx_")]].mean())
+    d = from_arguments(ap, a)
+    print(d.what)
+    n1, n2 = split(len(d.X))
+    G, y = d.general("fine").drop(columns=d.hide), d.y
     if a.what == "ask":
         try:
             print(ask(G.iloc[:n1], y[:n1], [b for b in (a.by, a.by2) if b], a.log).to_string(index=False))
