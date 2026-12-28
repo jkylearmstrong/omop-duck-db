@@ -1137,6 +1137,9 @@ def workbook_deltas(new: str | Path, old: str | Path, **kw: Any) -> tuple[pd.Dat
             rows_out.append({"sheet": r.sheet, "row": r.row, "column": r.column, "kind": "shape" if (x or y) else "text", "new_value": None,
                              "old_value": None, "delta": None, "rel_delta": None, "max_abs_delta": None, "new": r.new, "old": r.old})
     cells = pd.DataFrame(rows_out, columns=["sheet", "row", "column", "kind", "new_value", "old_value", "delta", "rel_delta", "max_abs_delta", "new", "old"])
+    # with no numeric cell these columns hold only None and stay object, where .abs() and .round() fail
+    num = ["new_value", "old_value", "delta", "rel_delta", "max_abs_delta"]
+    cells[num] = cells[num].astype(float)
     if len(cells):
         cells = (cells.assign(_m=cells["rel_delta"].abs().fillna(-1), _n=cells["max_abs_delta"].fillna(-1))
                  .sort_values(["_m", "_n"], ascending=False, kind="stable").drop(columns=["_m", "_n"]).reset_index(drop=True))

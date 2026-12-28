@@ -101,6 +101,46 @@ def test_exact_deltas_list_a_ci_bound_change(tmp_path):
     assert subprocess.run(base + ["--fail-on-diff", "--tolerant"], capture_output=True, text=True).returncode == 0
 
 
+def _cli(new: Path, out: Path, *extra: str) -> subprocess.CompletedProcess:
+    script = ROOT / "scripts" / "compare_study_deltas.py"
+    return subprocess.run([sys.executable, str(script), "--new", str(new), "--baseline", str(GOLDEN), "--out-dir", str(out), *extra],
+                          capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("mode", [[], ["--tolerant", "--atol", "0", "--rtol", "1e-6"]])
+def test_delta_cli_with_no_differences(tmp_path, mode):
+    md = tmp_path / "s.md"
+    r = _cli(GOLDEN, tmp_path, "--fail-on-diff", "--markdown", str(md), *mode)
+    assert r.returncode == 0, r.stderr
+    assert "No differences" in r.stdout and "only one workbook" not in r.stdout
+    assert pd.read_csv(tmp_path / "Study_Deltas.csv").empty and pd.read_csv(tmp_path / "Study_Delta_Rows.csv").empty
+    assert "0 differences" in md.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("mode", [[], ["--tolerant", "--atol", "0", "--rtol", "1e-6"]])
+def test_delta_cli_when_no_differing_cell_is_numeric(tmp_path, mode):
+    # the only change is a cell that lost its numbers: every delta is empty, which used to raise TypeError in abs()
+    changed = _edit(GOLDEN, tmp_path / "c.xlsx", "Table 2 - Model Performance", "B4", "n/a")
+    r = _cli(changed, tmp_path, *mode)
+    assert r.returncode == 0, r.stderr
+    assert "1 differing cells" in r.stdout and "No differences" not in r.stdout
+    cells = pd.read_csv(tmp_path / "Study_Deltas.csv")
+    assert cells["kind"].tolist() == ["shape"] and cells["delta"].isna().all()
+    assert _cli(changed, tmp_path, "--fail-on-diff", *mode).returncode == 1
+
+
+def test_delta_cli_names_rows_in_only_one_workbook(tmp_path):
+    import openpyxl
+
+    wb = openpyxl.load_workbook(GOLDEN)
+    ws = wb["Table 2 - Model Performance"]
+    ws.delete_rows(ws.max_row)
+    wb.save(tmp_path / "c.xlsx")
+    r = _cli(tmp_path / "c.xlsx", tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert "1 row(s) are in only one workbook" in r.stdout
+
+
 def test_match_sites_by_numbers():
     old = {"Site A": [1200, 0.71], "Site B": [1000, 0.72], "Site C": [800, 0.69]}
     new = {"Site C": [1201, 0.711], "Site A": [999, 0.72], "Site B": [800, 0.69]}
