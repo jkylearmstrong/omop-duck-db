@@ -299,6 +299,10 @@ def create_parser() -> argparse.ArgumentParser:
     rgy.add_argument("--bundle", required=True)
     rgy.add_argument("--expect", required=True, help="Fingerprint JSON from the machine that fitted it, or the manifest's SHA-256 (files only).")
 
+    ms = subparsers.add_parser("model-server", help="Experimental: serve the registry's models on this computer (localhost, token from $OMOP_MODEL_SERVER_TOKEN).")
+    ms.add_argument("--registry", required=True); ms.add_argument("--port", type=int, default=8765)
+    ms.add_argument("--log", help="File for one line of totals per request (no patient values).")
+
     ck = subparsers.add_parser("checkpoint", help="CHECKPOINT DuckDB files so they can be attached READ_ONLY (no .wal left).")
     ck.add_argument("db", nargs="+", help="DuckDB file(s) to checkpoint; no other process may have them open.")
 
@@ -861,6 +865,15 @@ def main(argv: list[str] | None = None) -> int:
         return handle_unit_check(args)
     if args.command == "risk-tiers":
         return handle_risk_tiers(args)
+    if args.command == "model-server":
+        from omop_etl import model_server as MS
+
+        try:
+            MS.serve(args.registry, port=args.port, log=args.log)
+        except (MS.ModelServerError, OSError) as exc:
+            print(f"model-server: {exc}", file=sys.stderr)
+            return 2
+        return 0
     if args.command == "registry":
         return handle_registry(args)
     if args.command == "materialize-vocab":

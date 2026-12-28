@@ -28,6 +28,12 @@
 * `omop-duckdb registry register-run` registers all models of such a run for research, all or none; a repeated call adds nothing. They were fitted
   on the stays before the cutoff, so they cannot be nominated or promoted.
 * The FedProx network of `scripts/fit_federated.py` is written as ONNX instead of TorchScript.
+* `omop-duckdb model-server` (`omop_etl.model_server`, experimental, outside the 1.0.0 API) serves the registry's models on the local computer. One
+  stay sent to `POST /score/patient` gives one object per registered model: risk, id, role, version and fingerprint, or the reason why it did not
+  score. A model that lacks an input, fails or is retired is never left out or replaced by another. The answer holds risks only, no tier or flag;
+  research models need `allow_research`. It listens on localhost only, always needs a token, blocks outgoing connections of its Python code and logs
+  totals without any value of a request. `build_stay` reads daily events and earlier visits from an OMOP database with the code that built the
+  training data; the feature row still comes from the study's feature step.
 
 # omopduckdb 0.53.1
 

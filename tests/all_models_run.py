@@ -49,12 +49,15 @@ def saved_run() -> SimpleNamespace:
         (tmp / folder).mkdir()
     pd.DataFrame({**keys, "payer_medicare": rng.integers(0, 2, len(df)).astype(float), "los_hours": rng.gamma(2, 30, len(df)),
                   "drg_1": rng.integers(0, 2, len(df)).astype(float)}).to_parquet(tmp / "enc" / "encounter_fields.parquet")
-    words = {"tokens": ["[PAD0]", "[CLS]", "[SEP]", "[PAD]", "[UNK]", "[MASK]"] + [f"MADE-UP EVENT {i}" for i in range(6, 14)]}
+    special = [f"[{i}]" for i in range(5)]
+    stay_words = {"tokens": special + ["101 - lab:H", "101 - lab:N", "101 - labtrend:up", "201 - drug", "301 - procedure"]}
+    visit_words = {"tokens": special + ["201 - drug - made-up drug", "401 - condition - made-up condition", "402 - condition - another", "403 - condition - third",
+                                        "404 - condition - fourth"]}
     np.savez_compressed(tmp / "tok" / "intra_stay_tokens.npz", tokens=_tokens_for(df, y), **keys)
-    (tmp / "tok" / "intra_stay_vocabulary.json").write_text(json.dumps(words))
+    (tmp / "tok" / "intra_stay_vocabulary.json").write_text(json.dumps(stay_words))
     visits, days = _history_for(df, y)
     np.savez_compressed(tmp / "hist" / "history_tokens.npz", tokens=visits, days_before=days, **keys)
-    (tmp / "hist" / "history_vocabulary.json").write_text(json.dumps(words))
+    (tmp / "hist" / "history_vocabulary.json").write_text(json.dumps(visit_words))
 
     frame = ["--private-dir", str(tmp), "--run-json", str(tmp / "Study_run.json"), "--cutoff", CUTOFF]
     extra = ["--extra-features", str(tmp / "enc"), "--exclude-features", "^(mdc|drg)_"]
@@ -78,5 +81,5 @@ def saved_run() -> SimpleNamespace:
     with contextlib.redirect_stdout(log):
         assert fit_federated.main([*frame, "--rounds", "2", "--out-dir", str(tmp / "federated")]) == 0
     stage("federated", "--archs", "--external", f"federated_lr={tmp / 'federated' / 'federated_lr'}", "--external", f"fedprox={tmp / 'federated' / 'fedprox'}")
-    return SimpleNamespace(root=tmp, models=tmp / "models", frame=df, X=X, y=y, words=words["tokens"], log=log.getvalue(), sha=_feature_sha(X),
+    return SimpleNamespace(root=tmp, models=tmp / "models", frame=df, X=X, y=y, stay_words=stay_words["tokens"], visit_words=visit_words["tokens"], log=log.getvalue(), sha=_feature_sha(X),
                            stages_in_script=re.findall(r"\$SAVE-(\w+)", (ROOT / "scripts" / "refit_models.sh").read_text(encoding="utf-8")))
