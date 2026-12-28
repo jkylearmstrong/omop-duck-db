@@ -106,5 +106,5 @@ def test_a_model_that_cannot_be_saved_is_reported_and_the_run_goes_on(run, tmp_p
 def test_the_evaluation_files_name_no_stay(run):
     for f in run.models.glob("*.json"):
         doc = json.loads(f.read_text(encoding="utf-8"))
-        assert set(doc) == {"model_id", "max_difference_from_fitted", "rows_compared", "evaluation"}
+        assert set(doc) == {"model_id", "max_difference_from_fitted", "rows_compared", "track", "evaluation"}
         assert "person_id" not in f.read_text(encoding="utf-8")

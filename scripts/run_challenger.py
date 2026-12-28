@@ -182,6 +182,7 @@ def main(argv=None) -> int:
     p.add_argument("--save-models", metavar="DIR", help="also save every judged model there as a bundle (<prefix>-<name>/ and <prefix>-<name>.json), for "
                    "'omop-duckdb registry register-run'. The held-out stays are then scored from the saved file. Private: weights fitted on patient data")
     p.add_argument("--save-prefix", help="start of the saved models' ids (default: the name of --out-dir); use the run's label, ids must be new in the registry")
+    p.add_argument("--run-label", help="the run's name, sealed into every saved model (default: the start of --save-prefix up to the first '-')")
     p.add_argument("--save-tolerance", type=float, default=1e-5, help="largest accepted difference between a saved file's risks and the fitted model's")
     p.add_argument("--out-dir", required=True, help="private folder for the row-level scores and the reports")
     a = p.parse_args(argv)
@@ -227,7 +228,7 @@ def main(argv=None) -> int:
         print(f"comparator check: champion held-out AUROC {got:.3f} (expected {a.expect_champion_auroc:.3f})")
     from omop_etl.study_report import prepare_model_matrix
 
-    Xd, _ = prepare_model_matrix(df)
+    Xd, yd = prepare_model_matrix(df)
     drift_frames = (Xd.iloc[tr], Xd.iloc[te])  # 0.49.0: feature drift, pre-cutoff vs held-out (reported in every gate, not blocking)
     crit = {**(json.loads(Path(a.criteria).read_text(encoding="utf-8")) if a.criteria else {}), "n_boot": a.n_boot}
     dev = device_report()
@@ -263,13 +264,17 @@ def main(argv=None) -> int:
 
     saver = None
     if a.save_models:
-        saver = RunSaver(a.save_models, a.save_prefix or out.resolve().name, X=Xd, train_rows=tr, rows=te, extra_columns=extra_cols, tol=a.save_tolerance,
+        from omop_etl.model_labels import run_origin
+
+        prefix = a.save_prefix or out.resolve().name
+        saver = RunSaver(a.save_models, prefix, X=Xd, train_rows=tr, rows=te, extra_columns=extra_cols, tol=a.save_tolerance,
                          inputs={"stay_tokens": tokens, "history_tokens": hist, "history_days": hist_days,
                                  "site": df["site_anon"].astype(str).to_numpy() if "site_anon" in df.columns else None},
                          stay_vocabulary=Path(a.tokens) / "intra_stay_vocabulary.json" if a.tokens else None,
                          history_vocabulary=Path(a.history) / "history_vocabulary.json" if a.history else None, champion_bundle=a.champion_bundle,
-                         record={"fit": f"stays admitted before {a.cutoff}", "origin": {"package_version": __version__, "cutoff": a.cutoff,
-                                                                                         "champion_manifest_sha256": champ_id.get("manifest_sha256")}})
+                         record={"fit": f"stays admitted before {a.cutoff}",
+                                 "origin": {**run_origin(a.run_label or prefix.split("-")[0], a.cutoff, Xd, yd, Path(__file__).resolve().parents[1]),
+                                            "champion_manifest_sha256": champ_id.get("manifest_sha256")}})
 
     def judge(name, sc, p_new, rep, prov, seconds, *, inputs, family, tuned=False, tune_trials=0, perm=None, perm_champion=None, perm_cols=None,
               variants=None, score_per_1000=None, tree_shap=None):
@@ -491,7 +496,7 @@ def main(argv=None) -> int:
             kind = "study" if arch in STUDY_ARCHS else "chronosite" if arch in CHRONOSITE_ARCHS else "xgboost" if arch == "xgboost" else "network"
             saver.add(arch, kind, fp.fitted if kind == "study" else captured, res["rates"])
             captured.clear()
-            from_file = saver.save(arch, {arch: 1.0}, res["scores"]["p_challenger"].to_numpy(), family=RR.model_family(arch, ins), seeds=a.seeds,
+            from_file = saver.save(arch, {arch: 1.0}, res["scores"]["p_challenger"].to_numpy(), seeds=a.seeds,
                                    params=res["provenance"]["params"])
             res["scores"]["p_challenger"], res["report"][arch] = from_file, heldout_report(res["scores"]["y"], from_file)
         judge(arch, res["scores"], res["scores"]["p_challenger"].to_numpy(), res["report"], res["provenance"], time.time() - t1, inputs=ins,
@@ -504,7 +509,7 @@ def main(argv=None) -> int:
         first = scored[members[0]]
         p_mean = blend_probabilities(*[scored[m]["scores"]["p_challenger"].to_numpy() for m in members])
         if saver is not None:
-            p_mean = saver.save("mean_of", {m: 1.0 for m in members}, p_mean, family="blend", seeds=a.seeds)
+            p_mean = saver.save("mean_of", {m: 1.0 for m in members}, p_mean, seeds=a.seeds)
         sc = first["scores"].assign(p_challenger=p_mean)
         rep = {"mean_of": heldout_report(sc["y"], p_mean), "champion": first["report"]["champion"]}
         prov = {**first["provenance"], "name": "mean_of", "members": members, "params": None, "blend": "equal-weight mean of the members, without the champion"}
@@ -584,7 +589,7 @@ def main(argv=None) -> int:
             parts = [scored[m]["scores"]["p_challenger"].to_numpy() for m in members]
             p_blend = blend_probabilities(base["p_champion"].to_numpy(), np.mean(parts, axis=0))
             if saver is not None:
-                p_blend = saver.save(name, {"champion": 0.5, **{m: 0.5 / len(members) for m in members}}, p_blend, family="blend", seeds=a.seeds)
+                p_blend = saver.save(name, {"champion": 0.5, **{m: 0.5 / len(members) for m in members}}, p_blend, seeds=a.seeds)
             ins = list(dict.fromkeys(i for m in members for i in (arch_inputs(m) if m in a.archs else ["not recorded (external probabilities)"])))
             # grouped permutation of a blend: the same permuted copies through the champion and every member (when all have them)
             perm = None

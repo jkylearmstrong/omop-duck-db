@@ -51,6 +51,7 @@ class SavedPart:
     columns: list[str] | None = None
     fill: list[float] | None = None
     runtime: str = ""
+    method: str = ""  # of omop_etl.model_labels.METHODS
     files: dict[str, str] = field(default_factory=dict)  # vocabulary files a component names: {name in the bundle: path}
 
 
@@ -366,19 +367,26 @@ def bundle_part(name: str, bundle: Any) -> SavedPart:
     """A bundle that is already saved (the champion), as a part of a blend."""
     if bundle.needs or bundle.groups or (bundle.calibration or {}).get("method", "platt") not in ("platt", "isotonic"):
         raise ModelSaveError(f"{name}: only a bundle of simple components that read the features can join a blend.")
+    kinds = {c.kind for c in bundle.components}  # a bundle from before the labels: its file format tells the method
+    method = (bundle.record.get("labels") or {}).get("method") or {("logistic",): "logistic_regression", ("xgboost_json",): "xgboost"}.get(tuple(kinds))
+    if not method:
+        raise ModelSaveError(f"{name}: the bundle does not say what method it is.")
     comps = [{**c.options, "name": c.name, "kind": c.kind, "file": str(c.path), "filename": f"{name}_{c.path.name}", "weight": c.weight} for c in bundle.components]
     native = bundle.feature_spec.get("missing") == "native"
     return SavedPart(name, comps, calibration=dict(bundle.calibration) if bundle.calibration else None, columns=bundle.feature_names,
-                     fill=None if native else [float(f["impute"]) for f in bundle.feature_spec["features"]], runtime="as in its own bundle")
+                     fill=None if native else [float(f["impute"]) for f in bundle.feature_spec["features"]], runtime="as in its own bundle", method=method)
 
 
 def known_at(feature_spec: Mapping[str, Any], needs: Sequence[str] = ()) -> dict[str, str]:
     """When each group of inputs is known, ``"discharge"`` or ``"billing"`` (DRG and MDC columns are assigned after discharge)."""
     feats = feature_spec["features"]
     extra = [f["name"] for f in feats if f.get("source") == "extra"]
+    fields = [n for n in extra if not n.startswith("proc_grp_")]
     out = {"study features": "discharge"}
-    if extra:
-        out["encounter fields"] = "billing" if any(_BILLING.match(n) for n in extra) else "discharge"
+    if fields:
+        out["encounter fields"] = "billing" if any(_BILLING.match(n) for n in fields) else "discharge"
+    if len(fields) < len(extra):
+        out["procedure groups"] = "discharge"
     for need, label in (("stay_tokens", "daily events"), ("history_tokens", "earlier visits"), ("site", "site")):
         if need in needs:
             out[label] = "discharge"
@@ -389,9 +397,10 @@ def save_model(out_dir: str | Path, parts: Sequence[tuple[SavedPart, float]], *,
                record: Mapping[str, Any] | None = None, risk_tiers: Sequence[Mapping[str, Any]] | None = None,
                intended_use: str = "30-day readmission risk at discharge from an index inpatient stay; research only.") -> Any:
     """Writes ``parts`` (``(part, weight)``; one for a single model) as a bundle at ``out_dir``, which must not exist, and returns it loaded.
-    ``record`` is completed with ``inputs``, ``known_at`` and ``runtime``. The caller compares the bundle with the fitted model
+    ``record`` is completed with ``labels`` (:mod:`omop_etl.model_labels`), ``inputs``, ``known_at`` and ``runtime``. The caller compares the bundle with the fitted model
     (:func:`check_saved`)."""
     from omop_etl.model_bundle import load_model_bundle, write_model_bundle
+    from omop_etl.model_labels import METHODS, labels_for
 
     out = Path(out_dir)
     if out.exists():
@@ -408,7 +417,9 @@ def save_model(out_dir: str | Path, parts: Sequence[tuple[SavedPart, float]], *,
     needs = sorted({n for c in comps for n in (["stay_tokens"] if c.get("input") == "dense_tokens" else c.get("needs") or [])})
     spec = {**dict(feature_spec), "missing": "native"}  # each group fills missing values itself, or its model takes them
     known = known_at(spec, needs)
-    rec = {**dict(record or {}), "inputs": list(known), "known_at": known, "runtime": sorted({p.runtime for p, _ in parts})}
+    total = sum(w for _, w in parts)
+    members = [{"name": p.name, "weight": w / total, "method": p.method, "family": METHODS.get(p.method)} for p, w in parts] if len(parts) > 1 else None
+    rec = {**dict(record or {}), "labels": labels_for(parts[0][0].method, known, members=members), "inputs": list(known), "known_at": known, "runtime": sorted({p.runtime for p, _ in parts})}
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent, prefix=".saving-") as tmp:
         b = write_model_bundle(Path(tmp) / "bundle", name=name, version=version, feature_spec=spec, components=comps, groups=groups, record=rec,
@@ -485,6 +496,8 @@ class RunSaver:
     def add(self, name: str, kind: str, captures: Sequence[Mapping[str, Any]], rates: tuple[float, float]) -> None:
         """Turns a fitted model into files. ``kind``: ``network``, ``chronosite``, ``xgboost`` or ``study``; ``rates`` from
         :func:`omop_etl.challenger.fit_temporal_challenger`."""
+        from omop_etl.model_labels import labels_for
+
         try:
             if kind == "network":
                 part = network_part(name, captures, self._tmp.name, **self.vocabularies)
@@ -496,11 +509,12 @@ class RunSaver:
                 part = study_part(name, captures, self._tmp.name)
             train, balanced = (float(np.log(v / (1.0 - v))) for v in rates)
             part.calibration = {"method": "platt", "slope": 1.0, "intercept": train - balanced}
+            part.method = labels_for(name, {"study features": "discharge"})["method"]
             self.parts[name] = part
         except Exception as exc:  # any exporter error: reported, and the run goes on
             self._fail(name, exc)
 
-    def save(self, name: str, members: Mapping[str, float], expected: np.ndarray, *, family: str, seeds: Sequence[int] = (), params: Any = None) -> np.ndarray:
+    def save(self, name: str, members: Mapping[str, float], expected: np.ndarray, *, seeds: Sequence[int] = (), params: Any = None) -> np.ndarray:
         """Writes ``name`` as the fixed-weight blend of ``members`` (one for a single model; ``champion`` is the comparator bundle), scores the
         held-out stays with the file and returns those risks: what is judged is what can be registered. ``expected`` when it was not saved."""
         if name in self.failed:
@@ -513,7 +527,7 @@ class RunSaver:
             gone = [m for m in members if m not in self.parts]
             if gone:
                 raise ModelSaveError(f"{', '.join(gone)} could not be saved.")
-            rec = {**self.record, "recipe": name, "family": family, "members": dict(members) if len(members) > 1 else None, "seeds": list(seeds),
+            rec = {**self.record, "recipe": name, "seeds": list(seeds),
                    "params": params}
             b = save_model(self.folder / self.model_id(name), [(self.parts[m], w) for m, w in members.items()], feature_spec=self.spec,
                            name="readmission-30d", version=self.model_id(name), record=json.loads(json.dumps(rec, default=str)))
@@ -539,6 +553,8 @@ class RunSaver:
 
     def judged(self, name: str, evaluation: Mapping[str, Any]) -> None:
         """Writes the file that goes with a saved model; without it the model cannot be registered."""
+        from omop_etl.model_labels import track_of
+
         if name in self.saved and name not in self.failed:
-            doc = {"model_id": self.model_id(name), "max_difference_from_fitted": self.saved[name], "rows_compared": len(self.X), "evaluation": dict(evaluation)}
+            doc = {"model_id": self.model_id(name), "track": track_of(name), "max_difference_from_fitted": self.saved[name], "rows_compared": len(self.X), "evaluation": dict(evaluation)}
             (self.folder / f"{self.model_id(name)}.json").write_text(json.dumps(doc, indent=1, default=str), encoding="utf-8")

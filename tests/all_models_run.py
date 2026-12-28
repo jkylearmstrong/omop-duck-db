@@ -79,7 +79,7 @@ def saved_run() -> SimpleNamespace:
     stage("tabular96", *nets, "--archs", "tabm", "mlp", "resnet", "--blend")
     stage("sequence96", *tok, *hist, *nets, "--archs", "seq", "ft", "fused", "sard", "--blend")
     with contextlib.redirect_stdout(log):
-        assert fit_federated.main([*frame, "--rounds", "2", "--out-dir", str(tmp / "federated")]) == 0
+        assert fit_federated.main([*frame, "--rounds", "2", "--run-label", "T1", "--out-dir", str(tmp / "federated")]) == 0
     stage("federated", "--archs", "--external", f"federated_lr={tmp / 'federated' / 'federated_lr'}", "--external", f"fedprox={tmp / 'federated' / 'fedprox'}")
     return SimpleNamespace(root=tmp, models=tmp / "models", frame=df, X=X, y=y, stay_words=stay_words["tokens"], visit_words=visit_words["tokens"], log=log.getvalue(), sha=_feature_sha(X),
                            stages_in_script=re.findall(r"\$SAVE-(\w+)", (ROOT / "scripts" / "refit_models.sh").read_text(encoding="utf-8")))
