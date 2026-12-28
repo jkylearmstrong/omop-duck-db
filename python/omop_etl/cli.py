@@ -19,6 +19,7 @@ from omop_etl.paths import sql_path_literal
 from omop_etl.sqlsafe import check_ident
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 import duckdb
@@ -312,6 +313,26 @@ def create_parser() -> argparse.ArgumentParser:
     ms = subparsers.add_parser("model-server", help="Experimental: serve the registry's models on this computer (localhost, token from $OMOP_MODEL_SERVER_TOKEN).")
     ms.add_argument("--registry", required=True); ms.add_argument("--port", type=int, default=8765)
     ms.add_argument("--log", help="File for one line of totals per request (no patient values).")
+    ms.add_argument("--records", help="Private folder for each stay's input and every model's response (default: $OMOP_MODEL_RECORDS; not kept without either).")
+
+    mr = subparsers.add_parser("model-responses", help="Experimental: review the model server's private record of each stay's responses.")
+    mr_sub = mr.add_subparsers(dest="responses_command", required=True)
+    for _name, _help in (("page", "Write a readable page per stay, an index and a table (private)."),
+                         ("copy", "Write a copy without identifiers for reviewers elsewhere, after a check. Nothing is sent."),
+                         ("delete", "Delete stays from the record for good.")):
+        _p = mr_sub.add_parser(_name, help=_help)
+        _p.add_argument("--records", help="The record's private folder (default: $OMOP_MODEL_RECORDS).")
+        _p.add_argument("--key", help="The client's key file, which links the record to the stays.")
+        _p.add_argument("--stay", nargs="+", help="Only these stays (needs --key).")
+        if _name != "delete":
+            _p.add_argument("--out", required=_name == "copy", help="Folder to write to (page: default is 'pages' in the record's folder).")
+        if _name == "copy":
+            _p.add_argument("--names", required=True, help="Text file, one per line: institutions, clinicians and computers that must not appear.")
+            _p.add_argument("--include-text", action="store_true", help="Also copy what agents read and wrote (checked like the rest).")
+            _p.add_argument("--leave-out-findings", action="store_true", help="Leave out stays in which the check finds something, and copy the others.")
+        if _name == "delete":
+            _p.add_argument("--before", help="Everything recorded before this date (YYYY-MM-DD, UTC).")
+            _p.add_argument("--yes", action="store_true", help="Delete; without it, only the number of stays is shown.")
 
     ck = subparsers.add_parser("checkpoint", help="CHECKPOINT DuckDB files so they can be attached READ_ONLY (no .wal left).")
     ck.add_argument("db", nargs="+", help="DuckDB file(s) to checkpoint; no other process may have them open.")
@@ -324,6 +345,48 @@ def create_parser() -> argparse.ArgumentParser:
     mv.add_argument("--vocab", default=None, help="Vocabulary DuckDB file to ATTACH read-only as central_vocab first.")
 
     return parser
+
+
+def handle_model_responses(args: argparse.Namespace) -> int:
+    from omop_etl import model_records as MR
+
+    folder = args.records or os.environ.get(MR.RECORDS_ENV)
+    try:
+        if not folder or not (Path(folder) / "responses.sqlite").is_file():
+            raise MR.RecordError(f"there is no record: give --records or set ${MR.RECORDS_ENV}.")
+        rec, key = MR.ModelRecords(folder), MR.StayKey(args.key) if args.key else None
+        before = getattr(args, "before", None)
+        if args.stay and key is None:
+            raise MR.RecordError("--stay needs --key.")
+        if args.responses_command == "delete" and bool(args.stay) == bool(before):
+            raise MR.RecordError("delete needs either --stay or --before.")
+        refs = {r for r, s in key.stays().items() if s in set(args.stay)} if args.stay else None
+        ids = rec.ids(refs=refs, before=before)
+        if not ids:
+            raise MR.RecordError("no stay in the record fits.")
+        if args.responses_command == "page":
+            print(MR.write_pages(rec, response_ids=ids, key=key, out=args.out))
+            return 0
+        if args.responses_command == "copy":
+            names = Path(args.names).read_text(encoding="utf-8").splitlines()
+            got = MR.copy_without_identifiers(rec, args.out, names=names, response_ids=ids, key=key, include_text=args.include_text,
+                                              leave_out_findings=args.leave_out_findings)
+            print(json.dumps(got, indent=1))
+            if not got["stays_copied"]:
+                print("model-responses copy: nothing was copied; last_copy_findings.json in the record's folder says which stays.", file=sys.stderr)
+            return 0 if got["stays_copied"] else 1
+        if not args.yes:
+            print(f"{len(ids)} stay(s) would be deleted for good; add --yes")
+            return 0
+        gone = {rec.read(i)["request_ref"] for i in ids} - {None}
+        n = rec.delete(ids)
+        if key:
+            key.delete(gone)
+        print(f"{n} stay(s) deleted" + ("" if key else "; their lines in the key file remain (no --key)") + ". Copies and pages elsewhere are not reached.")
+        return 0
+    except (MR.RecordError, OSError, ValueError) as exc:
+        print(f"model-responses: {exc}", file=sys.stderr)
+        return 2
 
 
 def handle_materialize_vocab(args: argparse.Namespace) -> int:
@@ -898,11 +961,13 @@ def main(argv: list[str] | None = None) -> int:
         from omop_etl import model_server as MS
 
         try:
-            MS.serve(args.registry, port=args.port, log=args.log)
+            MS.serve(args.registry, port=args.port, log=args.log, records=args.records or os.environ.get("OMOP_MODEL_RECORDS") or None)
         except (MS.ModelServerError, OSError) as exc:
             print(f"model-server: {exc}", file=sys.stderr)
             return 2
         return 0
+    if args.command == "model-responses":
+        return handle_model_responses(args)
     if args.command == "registry":
         return handle_registry(args)
     if args.command == "materialize-vocab":
