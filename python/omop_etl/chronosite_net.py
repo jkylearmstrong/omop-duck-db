@@ -51,6 +51,16 @@ def _torch():
     return torch
 
 
+def _fit_scaling(x_train: np.ndarray, sites_train: np.ndarray) -> dict[str, Any]:
+    """Medians, means, standard deviations and each site's share of missing values, from the training rows (float32)."""
+    miss = np.isnan(x_train).astype(np.float32)
+    med = np.nanmedian(x_train, axis=0)
+    med = np.where(np.isnan(med), 0.0, med)
+    x = np.where(np.isnan(x_train), med, x_train)
+    return {"med": med, "mu": x.mean(axis=0), "sd": np.where(x.std(axis=0) < 1e-6, 1.0, x.std(axis=0)),
+            "site_baselines": {str(s): miss[sites_train == s].mean(axis=0) for s in sorted(set(sites_train.tolist()))}}
+
+
 def _impute_and_scale(
     x_train: np.ndarray,
     x_test: np.ndarray,
@@ -64,25 +74,19 @@ def _impute_and_scale(
     m_tr = np.isnan(x_tr_raw).astype(np.float32)
     m_te = np.isnan(x_te_raw).astype(np.float32)
 
-    med = np.nanmedian(x_tr_raw, axis=0)
-    med = np.where(np.isnan(med), 0.0, med)
+    fit = _fit_scaling(x_tr_raw, sites_train)
+    med, mu, sd, site_baselines = fit["med"], fit["mu"], fit["sd"], fit["site_baselines"]
     x_tr = np.where(np.isnan(x_tr_raw), med, x_tr_raw)
     x_te = np.where(np.isnan(x_te_raw), med, x_te_raw)
 
-    mu = x_tr.mean(axis=0)
-    sd = np.where(x_tr.std(axis=0) < 1e-6, 1.0, x_tr.std(axis=0))
     x_tr_s = ((x_tr - mu) / sd).astype(np.float32)
     x_te_s = ((x_te - mu) / sd).astype(np.float32)
 
     # Site-level empirical missingness baseline
     global_miss = m_tr.mean(axis=0, keepdims=True)
     site_miss_tr = np.zeros_like(m_tr)
-    site_baselines: dict[str, np.ndarray] = {}
     for s in sorted(set(sites_train.tolist())):
-        mask = sites_train == s
-        b = m_tr[mask].mean(axis=0)
-        site_baselines[str(s)] = b
-        site_miss_tr[mask] = b
+        site_miss_tr[sites_train == s] = site_baselines[str(s)]
 
     if sites_test is None:
         site_miss_te = np.repeat(global_miss, len(m_te), axis=0)
@@ -312,7 +316,7 @@ def _build_chronosite_module(
 
             # Softmax over (4 hazards + 1 event-free survival bin)
             raw = self.hazard_head(z)
-            surv_logit = raw.new_zeros((len(raw), 1))
+            surv_logit = raw.new_zeros((raw.shape[0], 1))
             probs_all = torch.softmax(torch.cat([raw, surv_logit], dim=-1), dim=-1)
             h_probs = probs_all[:, :4]
             p_30d = h_probs[:, :3].sum(dim=-1)
@@ -346,6 +350,7 @@ def fit_predict_chronosite(
     x_adapt: np.ndarray | None = None,
     y_adapt: np.ndarray | None = None,
     adapt_epochs: int = 15,
+    capture: list | None = None,
     val_fraction: float = 0.1,
     patience: int = 5,
     site_dropout: float = 0.3,
@@ -377,7 +382,13 @@ def fit_predict_chronosite(
       the residual-free path used zero-shot is trained and has the right intercept.
     - ``recalibrate`` (``"platt"`` [default], ``"temperature"``, or ``False``/``"none"``) fits post-hoc log-odds recalibration on the
       held-out pre-cutoff validation split ``va`` anchored to the training prevalence ``mean(y_train)``.
+
+    ``capture``: a list to which the call appends what :func:`omop_etl.model_saver.chronosite_part` needs to save the fitted network: the
+    network itself on the CPU, the imputation, scaling and site missingness of the training rows, the training sites and the recalibration.
+    Only for a fit whose test sites were all in training, without few-shot adaptation. Probabilities are unchanged.
     """
+    if capture is not None and (x_adapt is not None or sites_test is None or not set(np.asarray(sites_test).tolist()) <= set(np.asarray(sites_train).tolist())):
+        raise ValueError("capture needs sites_test, all of them training sites, and no few-shot adaptation.")
     torch = _torch()
     torch.manual_seed(int(random_state))
     from omop_etl.deep_models import _resolve_device, _validation_split
@@ -561,7 +572,7 @@ def fit_predict_chronosite(
             opt_ad.zero_grad()
             raw = net.hazard_head(z_b_ad + 0.25 * adapt_site_vec)
             raw[:, :3] = raw[:, :3] + adapt_bias
-            surv_logit = raw.new_zeros((len(raw), 1))
+            surv_logit = raw.new_zeros((raw.shape[0], 1))
             h_probs = torch.softmax(torch.cat([raw, surv_logit], dim=-1), dim=-1)[:, :4]
             p30 = h_probs[:, :3].sum(dim=-1).clamp(1e-6, 1.0 - 1e-6)
             loss = -(ya_t * torch.log(p30) + (1.0 - ya_t) * torch.log(1.0 - p30)).mean()
@@ -582,7 +593,7 @@ def fit_predict_chronosite(
                 )
                 raw = net.hazard_head(z_b + 0.25 * adapt_site_vec)
                 raw[:, :3] = raw[:, :3] + adapt_bias
-                surv_logit = raw.new_zeros((len(raw), 1))
+                surv_logit = raw.new_zeros((raw.shape[0], 1))
                 hp_b = torch.softmax(torch.cat([raw, surv_logit], dim=-1), dim=-1)[:, :4]
                 ps.append(hp_b[:, :3].sum(dim=-1))
                 hs.append(hp_b)
@@ -604,6 +615,12 @@ def fit_predict_chronosite(
             )
             axes_np = axes.cpu().numpy()
 
+    if capture is not None:
+        fit = _fit_scaling(np.asarray(x_train, dtype=np.float32), s_tr)
+        capture.append({"arch": "chronosite", "net": net.cpu(), "med": fit["med"], "mu": fit["mu"], "sd": fit["sd"], "sites": [str(s) for s in uniq_sites],
+                        "site_missing": np.vstack([fit["site_baselines"][str(s)] for s in uniq_sites]), "calibration": dict(cal_info),
+                        "vocab": tok_vocab if use_tokens else None, "random_state": int(random_state),
+                        "token_shape": [int(v) for v in tok_tr_np.shape[1:]] if use_tokens else None})
     return ChronoSiteResult(
         probabilities_30d=p_30d_np,
         horizon_probs=h_probs_np,

@@ -261,12 +261,20 @@ def create_parser() -> argparse.ArgumentParser:
     rta.add_argument("--capacity", action="append", default=[], metavar="TIER=PER_PERIOD", help="Cases per period a tier's team can handle.")
     rta.add_argument("--periods", type=int, default=1, help="Days/weeks covered by the scores (for the capacity check).")
 
-    rg = subparsers.add_parser("registry", help="Champion-challenger model registry: register, check, promote, rollback, list, verify, fingerprint, verify-copy.")
+    rg = subparsers.add_parser("registry", help="Champion-challenger model registry: register, register-run, nominate, check, promote, rollback, list, verify, fingerprint, verify-copy.")
     rg_sub = rg.add_subparsers(dest="registry_command", required=True)
-    rgr = rg_sub.add_parser("register", help="Copy a model bundle into the registry as a challenger.")
+    rgr = rg_sub.add_parser("register", help="Copy a model bundle into the registry as a challenger, or for research.")
     rgr.add_argument("--registry", required=True); rgr.add_argument("--bundle", required=True); rgr.add_argument("--id", required=True)
     rgr.add_argument("--by", required=True); rgr.add_argument("--reason", default="")
     rgr.add_argument("--evaluation", help="JSON file with the model's evaluation record (benchmark metrics, hashes).")
+    rgr.add_argument("--status", choices=["challenger", "research"], default="challenger", help="A research model can be scored but never promoted.")
+    rgu = rg_sub.add_parser("register-run", help="Register every model a run saved (run_challenger.py --save-models) for research, all or none.")
+    rgu.add_argument("--registry"); rgu.add_argument("--dir", required=True); rgu.add_argument("--by"); rgu.add_argument("--reason", default="")
+    rgu.add_argument("--expect", type=int, help="Number of models the run must hold.")
+    rgu.add_argument("--check-only", action="store_true", help="Only check that the run is complete and every file loads; register nothing.")
+    rgn = rg_sub.add_parser("nominate", help="Make a research model a challenger (it must be fitted on all stays and read only what is known at discharge).")
+    rgn.add_argument("--registry", required=True); rgn.add_argument("--id", required=True); rgn.add_argument("--by", required=True)
+    rgn.add_argument("--reason", required=True)
     rgc = rg_sub.add_parser("check", help="Promotion gate: challenger vs champion on the same stays; writes an evidence JSON.")
     rgc.add_argument("--scores", required=True, help="Table (.parquet or .csv) with the outcome and both models' probabilities, one row per stay.")
     rgc.add_argument("--outcome-col", default="outcome"); rgc.add_argument("--champion-col", default="p_champion")
@@ -290,6 +298,10 @@ def create_parser() -> argparse.ArgumentParser:
     rgy = rg_sub.add_parser("verify-copy", help="Check a copied bundle against its fingerprint: same files, same risks here; exit 1 if not.")
     rgy.add_argument("--bundle", required=True)
     rgy.add_argument("--expect", required=True, help="Fingerprint JSON from the machine that fitted it, or the manifest's SHA-256 (files only).")
+
+    ms = subparsers.add_parser("model-server", help="Experimental: serve the registry's models on this computer (localhost, token from $OMOP_MODEL_SERVER_TOKEN).")
+    ms.add_argument("--registry", required=True); ms.add_argument("--port", type=int, default=8765)
+    ms.add_argument("--log", help="File for one line of totals per request (no patient values).")
 
     ck = subparsers.add_parser("checkpoint", help="CHECKPOINT DuckDB files so they can be attached READ_ONLY (no .wal left).")
     ck.add_argument("db", nargs="+", help="DuckDB file(s) to checkpoint; no other process may have them open.")
@@ -732,8 +744,29 @@ def handle_registry(args: argparse.Namespace) -> int:
 
     cmd = args.registry_command
     if cmd == "register":
-        rec = R.register(args.registry, args.bundle, model_id=args.id, by=args.by, reason=args.reason, evaluation=args.evaluation)
+        rec = R.register(args.registry, args.bundle, model_id=args.id, by=args.by, reason=args.reason, evaluation=args.evaluation, status=args.status)
         print(f"registered {args.id} as {rec['status']}")
+        return 0
+    if cmd == "register-run":
+        try:
+            if args.check_only:
+                print(f"{len(R.check_run(args.dir, expect=args.expect))} saved models, all complete; nothing registered")
+                return 0
+            if not args.registry or not args.by:
+                raise R.RegistryError("--registry and --by are needed to register")
+            done = R.register_run(args.registry, args.dir, by=args.by, reason=args.reason, expect=args.expect)
+        except R.RegistryError as exc:
+            print(f"registry register-run: {exc}", file=sys.stderr)
+            return 2
+        print(f"registered {len(done['registered'])} models for research, {len(done['already'])} already there")
+        return 0
+    if cmd == "nominate":
+        try:
+            R.nominate(args.registry, args.id, by=args.by, reason=args.reason)
+        except R.RegistryError as exc:
+            print(f"registry nominate: {exc}", file=sys.stderr)
+            return 2
+        print(f"{args.id} is now a challenger")
         return 0
     if cmd == "check":
         df = _read_table(args.scores)
@@ -832,6 +865,15 @@ def main(argv: list[str] | None = None) -> int:
         return handle_unit_check(args)
     if args.command == "risk-tiers":
         return handle_risk_tiers(args)
+    if args.command == "model-server":
+        from omop_etl import model_server as MS
+
+        try:
+            MS.serve(args.registry, port=args.port, log=args.log)
+        except (MS.ModelServerError, OSError) as exc:
+            print(f"model-server: {exc}", file=sys.stderr)
+            return 2
+        return 0
     if args.command == "registry":
         return handle_registry(args)
     if args.command == "materialize-vocab":

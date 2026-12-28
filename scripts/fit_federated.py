@@ -28,7 +28,6 @@ import json
 import sys
 import tempfile
 import time
-import warnings
 from pathlib import Path
 
 import numpy as np
@@ -98,9 +97,11 @@ def fit_fedprox(parts, a):
     return model.eval(), facts
 
 
-def network_scorer(model, mean, sd):
-    """The network with its scaling, as TorchScript: raw features in, log-odds out."""
+def save_network(model, mean, sd, path):
+    """The network with its scaling as ONNX: raw features in, probability out."""
     import torch
+
+    from omop_etl.model_saver import export_onnx
 
     class Scorer(torch.nn.Module):
         def __init__(self):
@@ -110,11 +111,9 @@ def network_scorer(model, mean, sd):
             self.net = model
 
         def forward(self, x):
-            return self.net(((x.to(torch.float64) - self.mean) / self.sd).to(torch.float32))
+            return torch.sigmoid(self.net(((x - self.mean) / self.sd).to(torch.float32)))[:, 0]
 
-    with warnings.catch_warnings():  # deprecated in new torch versions, still the bundles' pickle-free format
-        warnings.simplefilter("ignore")
-        return torch.jit.script(Scorer().eval())
+    export_onnx(Scorer(), {"x": torch.zeros((3, len(mean)), dtype=torch.float64)}, path)
 
 
 def fit_and_save(name, X, y, sites, dates, rows, out, a, version):
@@ -141,10 +140,13 @@ def fit_and_save(name, X, y, sites, dates, rows, out, a, version):
             model, facts = fit_fedprox(parts, a)
             with torch.no_grad():
                 expect = torch.sigmoid(model(torch.as_tensor(probe, dtype=torch.float32))).numpy().reshape(-1).astype("float64")
-            file = Path(tmp) / "fedprox.pt"
-            network_scorer(model, mean, sd).save(str(file))
-            comp = {"name": "FedProx network", "kind": "torchscript", "file": str(file), "filename": "fedprox.pt", "output": "logit"}
-        write_model_bundle(out, components=[comp], **kw)
+            file = Path(tmp) / "fedprox.onnx"
+            save_network(model, mean, sd, file)
+            comp = {"name": "FedProx network", "kind": "onnx", "file": str(file), "filename": "fedprox.onnx", "input": "named"}
+        record = {"recipe": name, "family": "federated", "params": {k: v for k, v in facts.items() if k != "validation_loss_per_round"}, "inputs": ["study features"],
+                  "known_at": {"study features": "discharge"}, "fit": "all stays" if len(rows) == len(y) else f"stays admitted before {a.cutoff}",
+                  "origin": {"package_version": __version__, "cutoff": a.cutoff}}
+        write_model_bundle(out, components=[comp], record=record, **kw)
     diff = float(np.max(np.abs(score(out, pd.DataFrame(raw[0][:5000], columns=X.columns)) - expect)))
     if diff > CHECK_TOL:
         raise SystemExit(f"{name}: the written bundle differs from the fitted model by {diff:.3g}. Do not use it.")

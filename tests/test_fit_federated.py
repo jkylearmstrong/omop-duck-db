@@ -77,7 +77,7 @@ def test_fedprox_bundle_and_the_usual_comparison(run_folder, tmp_path):
     facts = json.loads((tmp_path / "federated_summary.json").read_text(encoding="utf-8"))["models"]["fedprox"]
     assert facts["heldout"]["auroc"] > 0.6 and facts["check"]["max_abs_diff"] <= ff.CHECK_TOL
     assert facts["settings"]["validation_loss_per_round"][-1] < facts["settings"]["validation_loss_per_round"][0]
-    assert load_model_bundle(tmp_path / "fedprox").components[0].kind == "torchscript"
+    assert load_model_bundle(tmp_path / "fedprox").components[0].kind == "onnx"
 
     df = load_study_frame(run_folder, run_folder / "Study_run.json")
     export_study_bundle(df, tmp_path / "champ", config="300 trees, lr 0.05, depth 6", holdout_cutoff=CUTOFF)
