@@ -16,7 +16,12 @@ Written down before the first run on study data:
 7. Is each model right among judged stays that are alike? The gap counts only when it is above what chance gives a perfect model (its 95% limit).
 8. A half-and-half blend of the two models: its Brier score, beside the gain over their average that the proof gives without outcomes.
 
+9. Do close pairs agree more than their own readmission rates explain? Yes, if the interval of (expected - seen) in the rows "closest 0.1%" and "to 1%" is
+   above 0. Otherwise the pattern of 2 comes from close pairs being stays with a low risk, and 3 is no estimate of the floor.
+
 Points 6 to 8 were added on 2026-12-29, before any result of 1 to 5 was seen. The idea for them came from an example on stays before the cutoff.
+Point 9 was added after the first run, whose single nearest neighbours had an AUROC of about one half although close pairs differed little. Point 8 now
+takes all judged stays instead of those with a vector. Both are therefore exploratory.
 
 Stays: admitted before the cutoff only. The earliest 85% fit the models, the scales and the weights, and give the pool of neighbours; the next 7.5% are
 judged. The held-out stays, and the last 7.5% before the cutoff, are never read from the databases or judged. The two models are fitted here with
@@ -166,6 +171,28 @@ def by_distance(d: np.ndarray, columns: dict[str, np.ndarray]) -> list[str]:
     return out
 
 
+def agreement(d: np.ndarray, y0: np.ndarray, y1: np.ndarray, n_boot: int, rng: np.random.Generator) -> list[str]:
+    """Do close pairs agree more than their own readmission rates explain? Pairs of low-risk stays agree often without being alike in any useful way. If a
+    share ``a`` of the first and ``b`` of the second stays of the pairs is readmitted, unrelated pairs differ in ``a + b - 2ab``. The interval comes from
+    drawing the judged stays again; the earlier stays are kept as they are."""
+    order, n = np.argsort(d.ravel(), kind="stable"), d.size
+    cuts = [0, *(int(n * q) for q in (0.001, 0.01, 0.1, 0.5)), n]
+    draws = np.vstack([np.ones(len(y0)), rng.multinomial(len(y0), np.full(len(y0), 1 / len(y0)), size=n_boot)])
+    out = ["| Pairs | Readmitted, judged | Readmitted, earlier | Half that differ | Expected if unrelated | Expected - seen (95% interval) |", "|" + " --- |" * 6]
+    for name, lo, hi in zip(["closest 0.1%", "to 1%", "to 10%", "to 50%", "farthest half"], cuts, cuts[1:]):
+        i, j = np.divmod(order[lo:hi], d.shape[1])
+        if len(i) < 1000:
+            out.append(f"| {name} |" + " too few |" * 5)
+            continue
+        size, first, second, differ = (draws @ np.bincount(i, weights=v, minlength=len(y0)) for v in (np.ones(len(i)), y0[i], y1[j], (y0[i] != y1[j]).astype(float)))
+        size = np.where(size > 0, size, np.nan)
+        a, b, seen = first / size, second / size, differ / size / 2
+        gain = (a + b - 2 * a * b) / 2 - seen
+        low, high = np.nanquantile(gain[1:], [0.025, 0.975])
+        out.append(f"| {name} | {a[0]:.3f} | {b[0]:.3f} | {seen[0]:.4f} | {seen[0] + gain[0]:.4f} | {gain[0]:+.4f} ({low:+.4f} to {high:+.4f}) |")
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--private-dir", required=True, help="the run's private folder (features_<site>.parquet)")
@@ -227,20 +254,20 @@ def main(argv: list[str] | None = None) -> int:
              "## 1. Laws", "", *(f"- {x}" for x in laws), "", "## 2 and 3. Do closer patients agree on readmission?", "",
              f"Half the share of pairs with different outcomes. For pairs at random it is {differ.mean() / 2:.4f}; for truly alike patients it is the lowest possible Brier score.", "",
              *by_distance(dp.ravel(), {"Half the share that differ": differ.ravel() / 2}), "",
-             "The share readmitted among the nearest earlier stays, used as a risk:", "", "| Neighbours | Brier | AUROC |", "| --- | --- | --- |"]
+             "The share readmitted among the nearest earlier stays, used as a risk:", "", "| Neighbours | Brier | AUROC | Readmitted among them |", "| --- | --- | --- | --- |"]
     for k in (1, 10, 50, 200):
         if k <= len(P) // 2:
             p = yp[near[:, :k]].mean(axis=1)
-            lines.append(f"| {k} | {np.mean((p - yj) ** 2):.4f} | {auroc(yj, p):.3f} |")
-    lines += [f"| all {len(P):,} (same risk for everyone) | {np.mean((yp.mean() - yj) ** 2):.4f} | 0.500 |",
-              *(f"| {n}, same stays | {np.mean((p[judge] - yj) ** 2):.4f} | {auroc(yj, p[judge]):.3f} |" for n, p in risks.items()), "",
+            lines.append(f"| {k} | {np.mean((p - yj) ** 2):.4f} | {auroc(yj, p):.3f} | {p.mean():.3f} |")
+    lines += [f"| all {len(P):,} (same risk for everyone) | {np.mean((yp.mean() - yj) ** 2):.4f} | 0.500 | {yp.mean():.3f} |",
+              *(f"| {n}, same stays | {np.mean((p[judge] - yj) ** 2):.4f} | {auroc(yj, p[judge]):.3f} | |" for n, p in risks.items()), "",
               "## 4. Do closer patients get closer risks?", "", "Mean difference in risk between two judged stays:", ""]
     up = np.triu_indices(len(J), 1)
     gaps = {n: pdist.risk_distances(p[judge][:, None], p[judge][:, None])[up] for n, p in risks.items()}
     lines += by_distance(dj[up], gaps)
     close = dj[up] <= np.quantile(dj[up], 0.01)
-    k = min(50, len(J) - 1)
-    pa, pb = (p[judge] for p in risks.values())
+    k, ya = min(50, len(J) - 1), y[end:last]
+    pa, pb = (p[end:last] for p in risks.values())
     lines += ["", "Among the closest 1% of pairs, one in a hundred differs in risk by more than " + ", ".join(f"{np.quantile(g[close], 0.99):.3f} ({n})" for n, g in gaps.items()) + ".", "",
               "## 5. Brier or AUROC: which finds the smaller difference?", "", f"All {last - end:,} judged stays, {a.boot:,} redraws of the same stays for both models.", "",
               *detectable(y[end:last], {n: p[end:last] for n, p in risks.items()}, a.boot, rng), "",
@@ -252,8 +279,10 @@ def main(argv: list[str] | None = None) -> int:
               *(f"| {n} | {name} | {c['gap']:.4f} | {c['chance']:.4f} | {c['chance_high']:.4f} |" for n, p in risks.items()
                 for name, dist in (("first", dj), ("overlap", oj)) for c in [pdist.neighbour_calibration(dist, yj, p[judge], k)]), "",
               "## 8. A half-and-half blend", "",
-              f"Brier {np.mean(((pa + pb) / 2 - yj) ** 2):.5f}; the two models {np.mean((pa - yj) ** 2):.5f} and {np.mean((pb - yj) ** 2):.5f}. "
+              f"All {last - end:,} judged stays. Brier {np.mean(((pa + pb) / 2 - ya) ** 2):.5f}; the two models {np.mean((pa - ya) ** 2):.5f} and {np.mean((pb - ya) ** 2):.5f}. "
               f"Gain over their average, known without outcomes: {np.mean((pa - pb) ** 2) / 4:.5f}.", "",
+              "## 9. Do close pairs agree more than their own readmission rates explain?", "", "First distance:", "", *agreement(dp, yj, yp, a.boot, rng), "",
+              "Overlap distance:", "", *agreement(op, yj, yp, a.boot, rng), "",
               "Weights per kind (1 / average difference in the pool): " + ", ".join(f"{k} {v:.3g}" for k, v in weights.items()) + "."]
     share.mkdir(parents=True, exist_ok=True)
     (share / "patient_distance.md").write_text("\n".join(lines) + "\n", encoding="utf-8")

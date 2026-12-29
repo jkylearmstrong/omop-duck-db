@@ -176,8 +176,28 @@ def test_the_check_on_study_stays(tmp_path, capsys):
                      "--cutoff", "2020-06-01", "--judge", "60", "--pool", "300", "--boot", "50", "--threads", "2"])
     text = (tmp_path / "share" / "patient_distance.md").read_text(encoding="utf-8")
     assert "Laws: hold for 60 stays" in text and "the same as snapshot_delta for 20 stays" in text and "| Brier |" in text and "nan" not in text
-    assert text.count("| overlap |") == 2 and "Gain over their average" in text
+    assert text.count("| overlap |") == 2 and "Gain over their average" in text and "## 9." in text
     assert not any(s in text + capsys.readouterr().out for s in made_up_study.SITES)
+
+
+def test_close_pairs_of_low_risk_stays_are_not_taken_for_agreement():
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts" / "validation" / "patient_distance"))
+    import live_check
+
+    def rows(outcome_a, outcome_b, d):
+        got = [r.split("|") for r in live_check.agreement(d, outcome_a, outcome_b, 200, np.random.default_rng(0))[2:]]
+        return [(float(c[4]), [float(x) for x in c[6].replace("(", " ").replace(")", " ").replace("to", " ").split()]) for c in got]
+
+    rng = np.random.default_rng(3)
+    # the distance is the length of the two records, and only the length carries risk: close pairs differ less, and are not alike beyond that
+    la, lb = rng.random(600), rng.random(2000)
+    a, b = (rng.random(600) < 0.4 * la).astype(int), (rng.random(2000) < 0.4 * lb).astype(int)
+    short = rows(a, b, la[:, None] + lb[None, :])
+    assert short[1][0] < 0.5 * short[4][0] and short[1][1][1] <= 0 <= short[1][1][2]
+    # here close pairs share their cause
+    a, b = (rng.random(600) < np.where(la > 0.5, 0.6, 0.05)).astype(int), (rng.random(2000) < np.where(lb > 0.5, 0.6, 0.05)).astype(int)
+    alike = rows(a, b, np.abs(la[:, None] - lb[None, :]))
+    assert alike[1][1][1] > 0 and alike[2][1][1] > 0
 
 
 def concepts(vecs, row):
