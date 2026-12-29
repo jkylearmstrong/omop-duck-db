@@ -25,6 +25,8 @@ from typing import Any, Sequence
 
 import pandas as pd
 
+from omop_etl._duckdb_compat import fetchone
+
 __all__ = ["DELTA_KINDS", "SNAPSHOT_DOMAINS", "snapshot_delta"]
 
 DELTA_KINDS = ("GAINED", "DROPPED", "NEWLY_OBSERVED", "NEWLY_MISSING", "UNIT_CHANGED", "CHANGED", "UNCHANGED")
@@ -47,8 +49,19 @@ def _day(value: Any, name: str) -> dt.date:
     return stamp.date()
 
 
-def _events_sql(con: Any, domains: Sequence[str]) -> str:
-    """One SELECT per domain, all with the same columns. A column that decides units or order is NULL where the table lacks it."""
+def _one_site(con: Any) -> None:
+    """A pooled database is refused: person numbers repeat across sites, so a number alone would mix people up."""
+    tables = ", ".join(f"'{d[0]}'" for d in SNAPSHOT_DOMAINS.values())
+    for table, column in con.execute("SELECT table_name, column_name FROM information_schema.columns WHERE column_name IN ('site', 'site_id', 'site_source', "
+                                     f"'site_anon') AND table_name IN ({tables})").fetchall():
+        if fetchone(con.execute(f"SELECT count(DISTINCT {column}) FROM {table}"))[0] > 1:
+            raise ValueError(f"{table} holds several sites, and person numbers repeat across sites: open one site's database.")
+
+
+def _events_sql(con: Any, domains: Sequence[str], people: str | None = None) -> str:
+    """One SELECT per domain, all with the same columns. A column that decides units or order is NULL where the table lacks it. For the patient
+    ``$person``, or with ``people``, a relation with a ``person_id``, for all of them and with their ``person_id``."""
+    who, first = ("person_id = $person", "") if people is None else (f"person_id IN (SELECT person_id FROM {people})", "CAST(person_id AS BIGINT) AS person_id, ")
     parts = []
     for domain in domains:
         table, prefix, date, time, numeric = SNAPSHOT_DOMAINS[domain]
@@ -59,9 +72,9 @@ def _events_sql(con: Any, domains: Sequence[str]) -> str:
 
         value = "CAST(value_as_number AS DOUBLE)" if numeric else "CAST(NULL AS DOUBLE)"
         unit = col("unit_concept_id", "BIGINT") if numeric else "CAST(NULL AS BIGINT)"
-        parts.append(f"SELECT '{domain}' AS domain, CAST({prefix}_concept_id AS BIGINT) AS concept_id, CAST({date} AS DATE) AS day, "
+        parts.append(f"SELECT {first}'{domain}' AS domain, CAST({prefix}_concept_id AS BIGINT) AS concept_id, CAST({date} AS DATE) AS day, "
                      f"{col(time, 'TIMESTAMP')} AS stamp, {col(f'{table}_id', 'BIGINT')} AS record_id, {value} AS value, {unit} AS unit "
-                     f"FROM {table} WHERE person_id = $person AND {prefix}_concept_id <> 0")
+                     f"FROM {table} WHERE {who} AND {prefix}_concept_id <> 0")
     return "\nUNION ALL\n".join(parts)
 
 

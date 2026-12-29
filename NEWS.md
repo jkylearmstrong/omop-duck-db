@@ -6,8 +6,14 @@
 - **What changed in one patient's record between two dates** (Python, experimental: `omop_etl.snapshot_delta`, not exported). `snapshot_delta(con, person_id, t0, t1)` compares two snapshots
   concept by concept: gained, dropped, newly observed or missing number, changed unit, changed number. A snapshot reads only records dated on or before its day. A concept can only be dropped with
   `lookback_days`, because a whole history never shrinks. Event dates are not entry dates: a diagnosis coded after discharge but dated at admission counts from admission on.
-- `formal/SnapshotDelta.lean` proves a few properties of a small model of these rules in Lean 4 (no Mathlib). The proofs are about the model, not about the SQL. Not part of the R or Python package,
-  and not run in CI.
+- **A gate between a language model and one patient's record** (Python, experimental: `omop_etl.agent_client`, not exported). The model has three tools: the record up to a day, the changes
+  between two days, and the meaning of a concept. It cannot name a patient, write a query or see a date, a record after discharge or the outcome. Requests are limited and logged, and an answer that
+  is unusable or cites a record it was not shown is missing. The gate contains no language model and was run on made-up patients only.
+- **The distance between two patients**, or one patient at two times (Python, experimental: `omop_etl.patient_distance`, not exported). A patient at a date is a vector: per concept whether it was
+  recorded, how long ago, and its latest number per unit, then age and sex. `patient_delta` names what differs, as `snapshot_delta` does for one patient; `record_distances` adds the differences up;
+  `risk_distances` does the same for the risks that models give. `scripts/validation/patient_distance/live_check.py` tests it on a study run's stays before the cutoff and shares totals only.
+- **Proofs in Lean 4** (`formal/`, no Mathlib) for small models of the snapshot rules, the gate, the distance and the rules of a daily outreach list. They are about these models, not about the Python or SQL. Not
+  part of the R or Python package, and not run in CI.
 
 # omopduckdb 0.54.0
 
