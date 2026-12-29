@@ -103,7 +103,7 @@ def test_other_errors_are_not_hidden():
 
 @pytest.mark.parametrize("text, kind", [('{"answer": 1}', "answer"), ('```json\n{"answer": 1}\n```', "answer"), ('{"tool": "x", "arguments": 2}', "request"),
                                         ('Sure! {"answer": 1}', "unreadable"), ('{"answer": 1, "tool": "x"}', "unreadable"), ("[]", "unreadable"), ("```", "unreadable"),
-                                        ("", "unreadable"), (None, "unreadable"), ("[" * 100_000, "unreadable")])
+                                        ("", "unreadable"), (None, "unreadable"), pytest.param("[" * 100_000, "unreadable", id="deep")])  # a short id: Windows limits the variable pytest keeps it in
 def test_what_counts_as_a_reply(text, kind):
     assert parse_reply(text)[0] == kind
 
