@@ -176,4 +176,81 @@ def test_the_check_on_study_stays(tmp_path, capsys):
                      "--cutoff", "2020-06-01", "--judge", "60", "--pool", "300", "--boot", "50", "--threads", "2"])
     text = (tmp_path / "share" / "patient_distance.md").read_text(encoding="utf-8")
     assert "Laws: hold for 60 stays" in text and "the same as snapshot_delta for 20 stays" in text and "| Brier |" in text and "nan" not in text
+    assert text.count("| overlap |") == 2 and "Gain over their average" in text and "## 9." in text
     assert not any(s in text + capsys.readouterr().out for s in made_up_study.SITES)
+
+
+def test_close_pairs_of_low_risk_stays_are_not_taken_for_agreement():
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts" / "validation" / "patient_distance"))
+    import live_check
+
+    def rows(outcome_a, outcome_b, d):
+        got = [r.split("|") for r in live_check.agreement(d, outcome_a, outcome_b, 200, np.random.default_rng(0))[2:]]
+        return [(float(c[4]), [float(x) for x in c[6].replace("(", " ").replace(")", " ").replace("to", " ").split()]) for c in got]
+
+    rng = np.random.default_rng(3)
+    # the distance is the length of the two records, and only the length carries risk: close pairs differ less, and are not alike beyond that
+    la, lb = rng.random(600), rng.random(2000)
+    a, b = (rng.random(600) < 0.4 * la).astype(int), (rng.random(2000) < 0.4 * lb).astype(int)
+    short = rows(a, b, la[:, None] + lb[None, :])
+    assert short[1][0] < 0.5 * short[4][0] and short[1][1][1] <= 0 <= short[1][1][2]
+    # here close pairs share their cause
+    a, b = (rng.random(600) < np.where(la > 0.5, 0.6, 0.05)).astype(int), (rng.random(2000) < np.where(lb > 0.5, 0.6, 0.05)).astype(int)
+    alike = rows(a, b, np.abs(la[:, None] - lb[None, :]))
+    assert alike[1][1][1] > 0 and alike[2][1][1] > 0
+
+
+def concepts(vecs, row):
+    v = vecs[(vecs["row"] == row) & (vecs["kind"] == "recorded")]
+    return set(zip(v["domain"], v["concept_id"]))
+
+
+def test_overlap_is_the_share_of_concepts_only_one_has(con):
+    snaps = pdist.patient_snapshots(con, who(*[(p, START + dt.timedelta(d)) for p in range(1, 11) for d in (0, 9, 60)]))
+    vecs = pdist.patient_vectors(snaps, pdist.number_scales(snaps))
+    d, n = pdist.overlap_distances(vecs, vecs), vecs.attrs["patients"]
+    own = [concepts(vecs, i) for i in range(n)]
+    assert any(not o for o in own) and any(own)
+    want = [[len(a ^ b) / len(a | b) if a | b else 0.0 for b in own] for a in own]
+    assert np.allclose(d, want)
+    assert (d[:, None, :] <= d[:, :, None] + d[None, :, :] + 1e-12).all()
+    only = pdist.overlap_distances(vecs, vecs, ["condition"])
+    own = [{c for c in o if c[0] == "condition"} for o in own]
+    assert np.allclose(only, [[len(a ^ b) / len(a | b) if a | b else 0.0 for b in own] for a in own])
+    for bad in ("condition", [], ["sex"]):
+        with pytest.raises(ValueError):
+            pdist.overlap_distances(vecs, vecs, bad)
+
+
+def test_neighbour_gap_of_a_right_model_is_chance_and_of_a_wrong_one_is_not():
+    rng = np.random.default_rng(5)
+    x = rng.uniform(-2, 2, 800)
+    p = 1 / (1 + np.exp(-(x - 1.5)))
+    y = (rng.random(800) < p).astype(int)
+    d = np.abs(x[:, None] - x[None, :])
+    right = pdist.neighbour_calibration(d, y, p)
+    assert 0.02 < right["chance"] < right["chance_high"] and right["gap"] < right["chance_high"]
+    # right on average, wrong for patients who are alike
+    wrong = pdist.neighbour_calibration(d, y, np.full(800, y.mean()))
+    assert wrong["gap"] > 2 * wrong["chance_high"]
+
+
+def test_neighbours_leave_out_the_patient():
+    d = np.array([[0.0, 1, 5], [1, 0, 5], [5, 4, 0]])
+    got = pdist.neighbour_calibration(d, [1, 0, 0], [0.5, 0.5, 0.5], k=1)
+    assert got["gap"] == 0.5  # each nearest other is wrong by a half
+    d2 = pdist.neighbour_calibration(d, [1, 0, 0], [1.0, 0.0, 0.0], k=1)
+    assert d2["gap"] == 0 == d2["chance"]
+    for bad in (dict(k=0), dict(k=3), dict(draws=0)):
+        with pytest.raises(ValueError):
+            pdist.neighbour_calibration(d, [1, 0, 0], [0.5, 0.5, 0.5], **{"k": 1, **bad})
+    with pytest.raises(ValueError):
+        pdist.neighbour_calibration(d, [1, 0, 0], [0.5, np.nan, 0.5], k=1)
+
+
+def test_blend_split_of_the_proof_holds():
+    rng = np.random.default_rng(1)
+    p, r, y = rng.random(500), rng.random(500), rng.integers(0, 2, 500)
+    brier = lambda q: np.mean((q - y) ** 2)  # noqa: E731
+    for w in (0, 0.3, 1):
+        assert np.isclose(brier((1 - w) * p + w * r) + w * (1 - w) * np.mean((p - r) ** 2), (1 - w) * brier(p) + w * brier(r))

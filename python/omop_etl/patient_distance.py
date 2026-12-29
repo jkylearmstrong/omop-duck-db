@@ -16,7 +16,8 @@ The vector has no person number, so patients of two sites can be compared (:func
 
 **The distance** is the sum of the absolute differences, each times the weight of its kind (:data:`KINDS`). It is a distance in the strict sense: never
 negative, the same both ways, and a detour is never shorter. It is zero exactly when the vectors are the same. ``formal/PatientDistance.lean`` proves
-this for whole numbers. :func:`risk_distances` is the second distance, between the risks that models give.
+this for whole numbers. :func:`risk_distances` is the second distance, between the risks that models give. :func:`overlap_distances` is a simpler one between
+records: which concepts they share, whatever the numbers and days. :func:`neighbour_calibration` asks whether a model's risks are right among close patients.
 
 What it does not say: that close patients are clinically alike, or that a small distance gives a small change in risk. Equal vectors do not mean equal
 records, because only the latest number and date of a concept are in the vector. Records count by their date, not by the day they were entered.
@@ -32,7 +33,8 @@ import pandas as pd
 
 from omop_etl.snapshot_delta import SNAPSHOT_DOMAINS, _events_sql, _one_site
 
-__all__ = ["KINDS", "patient_snapshots", "stack_snapshots", "patient_delta", "number_scales", "patient_vectors", "vector_steps", "record_distances", "risk_distances"]
+__all__ = ["KINDS", "patient_snapshots", "stack_snapshots", "patient_delta", "number_scales", "patient_vectors", "vector_steps", "record_distances", "risk_distances",
+           "overlap_distances", "neighbour_calibration"]
 
 #: the kinds of coordinates
 KINDS = ("recorded", "recency", "has_number", "number", "age", "sex")
@@ -189,3 +191,51 @@ def risk_distances(a: Any, b: Any, weights: Sequence[float] | None = None) -> np
     if ((x < 0) | (x > 1)).any() or ((y < 0) | (y > 1)).any():
         raise ValueError("a risk is not from 0 to 1.")
     return sum(w[m] * np.abs(x[:, m][:, None] - y[:, m][None, :]) for m in range(len(w)))
+
+
+def overlap_distances(a: pd.DataFrame, b: pd.DataFrame, domains: Sequence[str] | None = None) -> np.ndarray:
+    """The Jaccard distance of every patient of ``a`` to every one of ``b`` (vectors from :func:`patient_vectors`): of the concepts that at least one of the
+    two has, the share that only one has. From 0 (the same concepts) to 1 (none in common); two patients without concepts are 0 apart. Numbers, units, days,
+    age and sex do not count. ``domains`` keeps only these, for example ``["condition"]``."""
+    import duckdb
+
+    if isinstance(domains, str) or (domains is not None and (not len(domains) or set(domains) - set(SNAPSHOT_DOMAINS))):
+        raise ValueError(f"domains must be a list from {', '.join(SNAPSHOT_DOMAINS)}.")
+    shape = (a.attrs["patients"], b.attrs["patients"])
+    x, y = (v[(v["kind"] == "recorded") & (True if domains is None else v["domain"].isin(domains))][["row", *_KEY]] for v in (a, b))
+    con = duckdb.connect()
+    try:
+        con.register("x", x)
+        con.register("y", y)
+        n = con.execute("SELECT x.row AS i, y.row AS j, count(*) AS n FROM x JOIN y USING (domain, concept_id) GROUP BY ALL").fetchnumpy()
+    finally:
+        con.close()
+    both = np.zeros(shape)
+    both[n["i"], n["j"]] = n["n"]
+    size = [np.bincount(v["row"], minlength=m) for v, m in zip((x, y), shape)]
+    either = size[0][:, None] + size[1][None, :] - both
+    return np.where(either > 0, 1 - both / np.maximum(either, 1), 0.0)
+
+
+def neighbour_calibration(d: Any, y: Any, p: Any, k: int = 50, *, draws: int = 200, seed: int = 0) -> dict[str, float]:
+    """Is a model right among patients who are alike? ``d`` holds the distances between the same patients both ways, ``y`` their outcomes (0 or 1), ``p``
+    their risks. For every patient, the ``k`` closest others: ``gap`` is the mean size of (share with the outcome - mean risk).
+
+    **A gap is above 0 for a perfect model too**, because ``k`` outcomes are few. ``chance`` is the mean gap when outcomes are drawn from the risks
+    themselves, and ``chance_high`` the gap that 5% of the draws exceed. Only a gap above ``chance_high`` is a sign of wrong risks. Use patients who took
+    no part in fitting the model. Ties go to the earlier row."""
+    d, y, p = np.asarray(d, dtype="float64"), np.asarray(y, dtype="float64"), np.asarray(p, dtype="float64")
+    n = len(y)
+    if d.shape != (n, n) or p.shape != (n,) or y.shape != (n,):
+        raise ValueError("d, y and p must be about the same patients.")
+    if not (np.isfinite(d).all() and np.isin(y, (0, 1)).all() and ((p >= 0) & (p <= 1)).all()):
+        raise ValueError("a distance or a risk is missing, or an outcome is not 0 or 1.")
+    if not 1 <= k < n or draws < 1:
+        raise ValueError("k must be from 1 to the number of the other patients, and draws at least 1.")
+    d = d.copy()
+    np.fill_diagonal(d, np.inf)
+    near = np.argsort(d, axis=1, kind="stable")[:, :k]
+    expected, rng = p[near].mean(axis=1), np.random.default_rng(seed)
+    by_chance = [float(np.abs((rng.random(n) < p)[near].mean(axis=1) - expected).mean()) for _ in range(draws)]
+    return {"k": k, "gap": float(np.abs(y[near].mean(axis=1) - expected).mean()), "chance": float(np.mean(by_chance)),
+            "chance_high": float(np.quantile(by_chance, 0.95))}

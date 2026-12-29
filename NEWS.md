@@ -17,6 +17,10 @@
 - **The distance between two patients**, or one patient at two times (Python, experimental: `omop_etl.patient_distance`, not exported). A patient at a date is a vector: per concept whether it was
   recorded, how long ago, and its latest number per unit, then age and sex. `patient_delta` names what differs, as `snapshot_delta` does for one patient; `record_distances` adds the differences up;
   `risk_distances` does the same for the risks that models give. `scripts/validation/patient_distance/live_check.py` tests it on a study run's stays before the cutoff and shares totals only.
+  `overlap_distances` is a simpler distance between records (Jaccard: the share of concepts only one of the two has), and `neighbour_calibration` compares a model's risks with the outcomes of
+  the most similar patients, beside the gap that chance alone gives a perfect model. The Lean file now also proves that the overlap is a distance and what a blend of two models does to the Brier score.
+- **Integrated Brier score** (Python, experimental: `omop_etl.integrated_brier`, not exported): is a model right about whether and when patients come back? The Brier score of "readmitted by day t",
+  averaged over days 1 to 30. A patient who dies first counts as not readmitted; patients who leave the data early count up to their last day, and the others are weighted up for them.
 - **Proofs in Lean 4** (`formal/`, no Mathlib) for small models of the snapshot rules, the gate, the distance, the rules of a daily outreach list, and the route of a nameless patient with what can
   leave the site. They are about these models, not about the Python or SQL. Not part of the R or Python package. CI checks them.
 
