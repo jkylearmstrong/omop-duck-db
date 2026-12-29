@@ -89,6 +89,32 @@ def test_three_tries_a_new_stay_and_opting_out(go):
     assert go("2024-03-14", [("s2b", "p2", "2024-03-14", 0.9)]) == ["s1c"]
 
 
+def test_a_promised_call_survives_a_newer_stay(go):
+    rec = go.rec
+    go("2024-03-01", THREE)
+    rec.contact("s1", when="2024-03-01", how="phone", by="nurse", result="reached", next_date="2024-03-10")
+    rec.contact("s2", when="2024-03-01", how="phone", by="nurse", result="reached", next_date="2024-03-10")
+    new = [("s1b", "p1", "2024-03-05", 0.1), ("s2b", "p2", "2024-03-05", 0.9)]  # one newer stay of low risk, one of high risk
+    assert go("2024-03-05", new) == ["s2b"]  # the high one is called at once
+    assert go("2024-03-10") == ["s1", "s2"]  # the promised calls; nobody is listed twice
+    rec.contact("s1", when="2024-03-10", how="phone", by="nurse", result="no_answer")
+    rec.contact("s2", when="2024-03-10", how="phone", by="nurse", result="reached")
+    assert go("2024-03-11") == ["s2b"]  # s2's promise is settled, so the newest stay is next
+    assert go("2024-03-12") == ["s2b", "s1"]  # no answer does not end a promise: it is tried again, in the order of the risk
+    rec.contact("s1b", when="2024-03-12", how="phone", by="nurse", result="reached")
+    assert go("2024-03-14") == ["s2b"]  # reached about the newer stay: settled too
+
+
+def test_a_promise_ends_with_a_close_or_the_window(go):
+    rec = go.rec
+    go("2024-03-01", THREE)
+    for s in ("s1", "s2"):
+        rec.contact(s, when="2024-03-01", how="phone", by="nurse", result="reached", next_date="2024-03-10")
+    go("2024-03-05", [("s1b", "p1", "2024-03-05", 0.1), ("s2b", "p2", "2024-03-05", 0.1)])
+    rec.close("s1", when="2024-03-06", by="nurse", reason="other")
+    assert go("2024-03-31") == ["s2"] and go("2024-04-01") == []
+
+
 def test_only_the_champion_lists_a_stay(go):
     with pytest.raises(O.OutreachError, match="Only the champion"):
         go("2024-03-01", THREE, model_id="other")
@@ -181,7 +207,13 @@ def lean_list(stays, log, day):
     ("take_back", number of the entry)."""
     counting = [e for i, e in enumerate(log) if ("take_back", i) not in log and e[0] != "take_back"]
     person = {s: p for s, p, _, _ in stays}
-    out = []
+    promise = {}  # the person's open promise: the last agreed date, until they are reached without a new one
+    for e in counting:
+        if e[0] == "contact" and e[4] is not None:
+            promise[person[e[1]]] = e[1]
+        elif e[0] == "contact" and e[3] in ("reached", "declined"):
+            promise.pop(person[e[1]], None)
+    ready = {}
     for s, p, left, risk in stays:
         mine = [e for e in counting if e[1] == s and e[0] == "contact" and e[3] != "opted_out"]
         if not mine:
@@ -191,9 +223,13 @@ def lean_list(stays, log, day):
         else:
             due = mine[-1][3] == "no_answer" and mine[-1][2] + 2 <= day and len(mine) < 3
         blocked = any(person[e[1]] == p and e[3] in ("opted_out", "died") for e in counting)
+        if risk >= 0.2 and 0 <= day - left <= 30 and not blocked and due and not any(e[0] == "close" and e[1] == s for e in counting):
+            ready[s] = (not (mine and mine[-1][4] is not None), -risk, s)  # agreed follow-ups first, then the highest risk
+    out = []
+    for s, p, left, _ in stays:
         newest = all((o[2], o[0]) <= (left, s) for o in stays if o[1] == p and o[2] <= day)
-        if risk >= 0.2 and newest and 0 <= day - left <= 30 and not blocked and due and not any(e[0] == "close" and e[1] == s for e in counting):
-            out.append((not (mine and mine[-1][4] is not None), -risk, s))  # agreed follow-ups first, then the highest risk
+        if s in ready and (promise.get(p) == s or (newest and promise.get(p) not in ready)):
+            out.append(ready[s])
     return [x[2] for x in sorted(out)]
 
 

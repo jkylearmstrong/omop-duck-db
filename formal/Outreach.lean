@@ -84,9 +84,28 @@ def newest (stays : List Stay) (s : Stay) (day : Int) : Bool :=
   stays.all (fun o => decide (o.person = s.person → o.discharge ≤ day →
     o.discharge < s.discharge ∨ (o.discharge = s.discharge ∧ o.id ≤ s.id)))
 
-def eligible (x : Input) (log : Log) (day : Int) (s : Stay) : Bool :=
-  x.chosen (x.scores x.champion s.id) && newest x.stays s day && decide (0 ≤ day - s.discharge ∧ day - s.discharge ≤ 30)
+/-- How one entry changes a person's open promise. `mine` tells the person's stays. An agreed next date opens a promise and replaces an earlier one;
+reaching the person without a new date settles it; a try without an answer leaves it open. -/
+def promiseStep (mine : Nat → Bool) (now : Option Nat) : Event → Option Nat
+  | .contact s _ r next => if mine s then (if next.isSome then some s else if r = .noAnswer then now else none) else now
+  | _ => now
+
+/-- The stay with the person's open promise, if there is one. So a person has at most one. -/
+def promise (stays : List Stay) (log : Log) (p : Patient) : Option Nat :=
+  (counting log).foldl (promiseStep (fun i => stays.any (fun o => decide (o.id = i ∧ o.person = p)))) none
+
+/-- Everything a listed stay needs, apart from being the person's stay to list. -/
+def ready (x : Input) (log : Log) (day : Int) (s : Stay) : Bool :=
+  x.chosen (x.scores x.champion s.id) && decide (0 ≤ day - s.discharge ∧ day - s.discharge ≤ 30)
     && !blocked log s.person && !closed log s.id && due log s.id day
+
+/-- The stay holds an open promise and can be listed today. -/
+def kept (x : Input) (log : Log) (day : Int) (s : Stay) : Bool := decide (promise x.stays log s.person = some s.id) && ready x log day s
+
+/-- The person's stay to list is the newest one, except on a day when an open promise is due. **Choice:** the promise then goes before the newest stay, and
+the newest stay is listed on the next day it is due. -/
+def eligible (x : Input) (log : Log) (day : Int) (s : Stay) : Bool :=
+  ready x log day s && (kept x log day s || (newest x.stays s day && !x.stays.any (fun o => decide (o.person = s.person) && kept x log day o)))
 
 /-- `a` may stand before `b`: agreed follow-ups first, then the higher champion risk. -/
 def before (x : Input) (log : Log) (a b : Stay) : Bool :=
@@ -102,7 +121,7 @@ def list (x : Input) (log : Log) (day : Int) : List Stay :=
 theorem only_the_champion_counts (x : Input) (scores' : Nat → Nat → Nat) (h : scores' x.champion = x.scores x.champion) (log : Log) (day : Int) :
     list { x with scores := scores' } log day = list x log day := by
   have he : eligible { x with scores := scores' } log day = eligible x log day := by
-    funext s; simp only [eligible, h]
+    funext s; simp only [eligible, kept, ready, h]
   have hb : before { x with scores := scores' } log = before x log := by
     funext a b; simp only [before, h]
   simp only [list, he, hb]
@@ -114,24 +133,94 @@ theorem listed_is_eligible (x : Input) (log : Log) (day : Int) (s : Stay) (h : s
   have := List.mem_of_mem_take h
   rwa [List.mem_mergeSort, List.mem_filter] at this
 
-/-- Every listed stay is in a chosen tier, the person's newest, 0 to 30 days after discharge, not closed, and due. -/
+/-- Every listed stay is in a chosen tier, 0 to 30 days after discharge, not closed, and due. It is the person's newest, or it holds their open promise. -/
 theorem listed_means (x : Input) (log : Log) (day : Int) (s : Stay) (h : s ∈ list x log day) :
     x.chosen (x.scores x.champion s.id) = true
-    ∧ (∀ o ∈ x.stays, o.person = s.person → o.discharge ≤ day →
+    ∧ (promise x.stays log s.person = some s.id ∨ ∀ o ∈ x.stays, o.person = s.person → o.discharge ≤ day →
         o.discharge < s.discharge ∨ (o.discharge = s.discharge ∧ o.id ≤ s.id))
     ∧ 0 ≤ day - s.discharge ∧ day - s.discharge ≤ 30 ∧ closed log s.id = false ∧ due log s.id day = true := by
   have he := (listed_is_eligible x log day s h).2
-  simp only [eligible, newest, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at he
-  exact ⟨he.1.1.1.1.1, he.1.1.1.1.2, he.1.1.1.2.1, he.1.1.1.2.2, he.1.2, he.2⟩
+  simp only [eligible, kept, ready, newest, Bool.and_eq_true, Bool.or_eq_true, List.all_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at he
+  obtain ⟨⟨⟨⟨⟨h₁, h₂, h₃⟩, _⟩, h₅⟩, h₆⟩, h₇⟩ := he
+  exact ⟨h₁, h₇.elim (fun k => Or.inl k.1) (fun k => Or.inr k.1), h₂, h₃, h₅, h₆⟩
 
 /-- Two listed stays of one person have the same number, so nobody is on a list with two different stays. -/
 theorem one_stay_per_person (x : Input) (log : Log) (day : Int) (a b : Stay) (ha : a ∈ list x log day) (hb : b ∈ list x log day)
     (hp : a.person = b.person) : a.id = b.id := by
-  have ma := listed_means x log day a ha
-  have mb := listed_means x log day b hb
-  have h₁ := ma.2.1 b (listed_is_eligible x log day b hb).1 hp.symm (by omega)
-  have h₂ := mb.2.1 a (listed_is_eligible x log day a ha).1 hp (by omega)
-  omega
+  have ⟨ia, ea⟩ := listed_is_eligible x log day a ha
+  have ⟨ib, eb⟩ := listed_is_eligible x log day b hb
+  have la := listed_means x log day a ha
+  have lb := listed_means x log day b hb
+  simp only [eligible, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at ea eb
+  have clash : ∀ s o : Stay, o ∈ x.stays → o.person = s.person → kept x log day o = true →
+      x.stays.any (fun o => decide (o.person = s.person) && kept x log day o) = false → False := by
+    intro s o ho hs hk hn
+    rw [List.any_eq_false] at hn
+    exact hn o ho (by simp [hs, hk])
+  rcases ea.2 with ka | ⟨na, oa⟩ <;> rcases eb.2 with kb | ⟨nb, ob⟩
+  · simp only [kept, Bool.and_eq_true, decide_eq_true_eq] at ka kb
+    have := ka.1.symm.trans (hp ▸ kb.1)
+    exact Option.some.inj this
+  · exact (clash b a ia hp ka ob).elim
+  · exact (clash a b ib hp.symm kb oa).elim
+  · simp only [newest, List.all_eq_true, decide_eq_true_eq] at na nb
+    have h₁ := na b ib hp.symm (by omega)
+    have h₂ := nb a ia hp (by omega)
+    omega
+
+/-! ## A promised call is not lost -/
+
+/-- A stay that holds an open promise and is ready is eligible, whatever other stays the person has. -/
+theorem kept_is_eligible (x : Input) (log : Log) (day : Int) (s : Stay) (h : kept x log day s = true) : eligible x log day s = true := by
+  have hr : ready x log day s = true := by
+    simp only [kept, Bool.and_eq_true] at h; exact h.2
+  simp [eligible, h, hr]
+
+/-- **A new stay does not take the promise away.** `o` is any stay nobody was contacted about yet: of this person or another, later or not, with any
+risk. A promised stay that is ready stays eligible. The capacity can still make it wait: eligible is not listed. -/
+theorem new_stay_keeps_promise (x : Input) (log : Log) (day : Int) (s o : Stay) (h : kept x log day s = true)
+    (ho : ∀ d r n, Event.contact o.id d r n ∉ counting log) : eligible { x with stays := o :: x.stays } log day s = true := by
+  apply kept_is_eligible
+  have hp : promise (o :: x.stays) log s.person = promise x.stays log s.person := by
+    have go : ∀ (es : List Event) (now : Option Nat), (∀ d r n, Event.contact o.id d r n ∉ es) →
+        es.foldl (promiseStep (fun i => (o :: x.stays).any (fun q => decide (q.id = i ∧ q.person = s.person)))) now
+          = es.foldl (promiseStep (fun i => x.stays.any (fun q => decide (q.id = i ∧ q.person = s.person)))) now := by
+      intro es
+      induction es with
+      | nil => intro now _; rfl
+      | cons e es ih =>
+        intro now hn
+        have hrest : ∀ d r n, Event.contact o.id d r n ∉ es := fun d r n hm => hn d r n (List.mem_cons_of_mem _ hm)
+        simp only [List.foldl_cons]
+        have hstep : promiseStep (fun i => (o :: x.stays).any (fun q => decide (q.id = i ∧ q.person = s.person))) now e
+            = promiseStep (fun i => x.stays.any (fun q => decide (q.id = i ∧ q.person = s.person))) now e := by
+          cases e with
+          | contact i d r n =>
+            have : o.id ≠ i := fun hi => hn d r n (by rw [hi]; exact List.mem_cons_self)
+            simp [promiseStep, this]
+          | _ => rfl
+        rw [hstep]
+        exact ih _ hrest
+    exact go _ none ho
+  simp only [kept, ready, hp] at h ⊢
+  exact h
+
+/-- A try without an answer leaves the promise open, on whatever stay it was entered. -/
+theorem no_answer_keeps_promise (mine : Nat → Bool) (es : List Event) (now : Option Nat) (stay : Nat) (d : Int) :
+    (es ++ [Event.contact stay d .noAnswer none]).foldl (promiseStep mine) now = es.foldl (promiseStep mine) now := by
+  simp [List.foldl_append, promiseStep]
+
+/-- Reaching the person without agreeing a new date settles it, also when that was about another stay of theirs. -/
+theorem reached_settles_promise (mine : Nat → Bool) (es : List Event) (now : Option Nat) (stay : Nat) (d : Int) (h : mine stay = true) :
+    (es ++ [Event.contact stay d .reached none]).foldl (promiseStep mine) now = none := by
+  simp [List.foldl_append, promiseStep, h]
+
+/-- **What the first version did wrong.** It listed only the newest stay. Here a person agreed on day 1 to a call on day 5 and had a newer stay of low risk on
+day 3: the promised stay is not the newest, the newest is not in a chosen tier, and the call would have been lost. Now it is listed. -/
+theorem newest_alone_loses_a_promise : ∃ (x : Input) (log : Log) (s : Stay), kept x log 5 s = true ∧ newest x.stays s 5 = false
+    ∧ x.stays.filter (fun o => newest x.stays o 5 && ready x log 5 o) = [] ∧ eligible x log 5 s = true :=
+  ⟨⟨[⟨1, ⟨1, 7⟩, 0⟩, ⟨2, ⟨1, 7⟩, 3⟩], fun _ i => if i = 1 then 9 else 0, 0, fun r => decide (5 ≤ r), 10⟩, [.contact 1 1 .reached (some 5)], ⟨1, ⟨1, 7⟩, 0⟩,
+    by decide, by decide, by decide, by decide⟩
 
 /-- On every list, agreed follow-ups come first, and within each group a higher champion risk comes earlier. -/
 theorem list_is_in_order (x : Input) (log : Log) (day : Int) : (list x log day).Pairwise (fun a b => before x log a b = true) := by
@@ -171,7 +260,7 @@ theorem blocked_person_is_never_listed (log more : Log) (i : Nat) (person : Pati
     rw [List.getElem?_append_left hlt]; exact hi
   have hb := entry_blocks (log ++ more) i person e he hi' hc
   have := (listed_is_eligible x _ day s h).2
-  simp [eligible, hs, hb] at this
+  simp [eligible, ready, hs, hb] at this
 
 /-! ## When a stay is due again -/
 

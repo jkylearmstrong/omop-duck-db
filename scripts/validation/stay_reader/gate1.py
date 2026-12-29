@@ -4,7 +4,8 @@
     python gate1.py first  ...              after the first seed: stop if it is more than 0.01 AUROC below the equal mean on Tune
     python gate1.py pick   --seed 42 ...    which saved point of a seed to score on all of Tune
     python gate1.py freeze ... --model /model --adapters /adapters    chooses the points, fits one Platt correction per seed, writes frozen.json
-    python gate1.py judge  ... --out <summary.md>                     once, on Check
+    python gate1.py judge  ... --out <summary.md>                     once, on Check: passed with a gain of at least 0.003 AUROC over the equal mean
+                                                                      and a 95% interval above 0, so chance alone rarely passes
 
 Common: ``--truth`` (truth.parquet, meta.json, comparators.parquet) and ``--scores`` (output of score.py). Each seed's risk is corrected on its own;
 the final risk is the mean of the corrected risks, and nothing is fitted after that.
@@ -58,6 +59,10 @@ def platt(z, y):
 
 def name_result(lo: float, hi: float) -> str:
     return "BETTER" if lo > 0 else "WORSE" if hi < 0 else "TIE" if lo > TIE else "UNCLEAR"
+
+
+def passes(gain: float, lo: float) -> bool:
+    return gain >= NEEDED and lo > 0
 
 
 def paired(y, a, b, n_boot: int, seed: int) -> list[float]:
@@ -149,11 +154,11 @@ def main(argv=None) -> int:
     P = {"reader": np.mean(list(each.values()), axis=0), **{c: comp[c].to_numpy() for c in ("p_equal_mean", "p_xgboost", "p_champion")}}
     diff = {c: paired(yc, P["reader"], P[c], a.n_boot, 0) for c in P if c != "reader"}
     gain, lo, hi = diff["p_equal_mean"]
-    passed = gain >= NEEDED
+    passed = passes(gain, lo)
     mark.write_text(json.dumps({"passed": passed, "difference": gain}), encoding="utf-8")
     cols = [("auroc", "AUROC"), ("auprc", "AUPRC"), ("brier", "Brier"), ("slope", "Slope"), ("oe_ratio", "O/E"), ("sensitivity_top10", "Sensitivity, top 10%"), ("ppv_top10", "PPV, top 10%")]
     text = ["# Stay reader: gate 1", "", f"{len(yc):,} stays admitted before the cut-off, {100 * yc.mean():.1f}% readmitted. No held-out stay was used.", "",
-            f"- **Gate 1: {'PASSED' if passed else 'NOT PASSED'}.** AUROC against the equal mean {gain:+.4f} (needed: at least +{NEEDED}).",
+            f"- **Gate 1: {'PASSED' if passed else 'NOT PASSED'}.** AUROC against the equal mean {gain:+.4f} (needed: at least +{NEEDED}, with a 95% interval above 0).",
             f"- **Name of the result: {name_result(lo, hi)}** (95% interval {lo:+.4f} to {hi:+.4f}).", "",
             "| Risk | " + " | ".join(t for _, t in cols) + " |", "|" + " --- |" * (len(cols) + 1)]
     for m, p in {**P, **{f"seed {s}": p for s, p in each.items()}}.items():
