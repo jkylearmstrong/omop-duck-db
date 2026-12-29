@@ -23,10 +23,14 @@ inductive Event where
   | contact (stay : Nat) (day : Int) (result : Result) (next : Option Int)
   | optOut (person : Nat)
   | died (person : Nat)
+  /-- staff ended this stay's outreach, for example after a readmission; later stays of the person are not affected -/
+  | close (stay : Nat)
   /-- takes back the entry with this number (its position in the log) -/
   | takeBack (entry : Nat)
   deriving DecidableEq, Repr
 
+/-- The entries in order of the day and time of the contact, which is the order the code uses. A contact entered late belongs at its own time, while
+`add` below puts an entry at the end: the model covers entries made in order. -/
 abbrev Log := List Event
 
 /-- An entry counts unless an entry takes it back. **Choice:** taking back a "take back" has no effect; the first entry has to be made again. -/
@@ -37,6 +41,9 @@ def counting (log : Log) : List Event := (log.zipIdx.filter (fun e => counts log
 
 /-- The person opted out or died, by an entry that counts. -/
 def blocked (log : Log) (person : Nat) : Bool := (counting log).any (fun e => e == .optOut person || e == .died person)
+
+/-- Staff closed the stay, by an entry that counts. -/
+def closed (log : Log) (stay : Nat) : Bool := (counting log).any (fun e => e == .close stay)
 
 /-- The contacts of a stay that count. -/
 def contacts (log : Log) (stay : Nat) : List (Int × Result × Option Int) :=
@@ -51,6 +58,12 @@ def due (log : Log) (stay : Nat) (day : Int) : Bool :=
   | some (_, .declined, none) => false
   | some (d, .noAnswer, none) => decide (d + 2 ≤ day ∧ (contacts log stay).length < 3)
 
+/-- Whether the last contact agreed a next date. -/
+def agreed (log : Log) (stay : Nat) : Bool :=
+  match (contacts log stay).getLast? with
+  | some (_, _, some _) => true
+  | _ => false
+
 /-- What a list is made from. Scores of every model are there; the registry says which one is the champion. -/
 structure Input where
   stays    : List Stay
@@ -59,17 +72,22 @@ structure Input where
   chosen   : Nat → Bool        -- whether the tier of this risk was chosen
   capacity : Nat
 
+/-- No stay of the person ended later, up to `day`. **Choice:** of two that ended on the same day, the one with the larger number is the newest. -/
 def newest (stays : List Stay) (s : Stay) (day : Int) : Bool :=
-  stays.all (fun o => decide (o.person = s.person → o.discharge ≤ day → o.discharge ≤ s.discharge))
+  stays.all (fun o => decide (o.person = s.person → o.discharge ≤ day →
+    o.discharge < s.discharge ∨ (o.discharge = s.discharge ∧ o.id ≤ s.id)))
 
 def eligible (x : Input) (log : Log) (day : Int) (s : Stay) : Bool :=
   x.chosen (x.scores x.champion s.id) && newest x.stays s day && decide (0 ≤ day - s.discharge ∧ day - s.discharge ≤ 30)
-    && !blocked log s.person && due log s.id day
+    && !blocked log s.person && !closed log s.id && due log s.id day
 
-/-- The list of a day: the eligible stays, highest champion risk first, cut at the capacity. -/
+/-- `a` may stand before `b`: agreed follow-ups first, then the higher champion risk. -/
+def before (x : Input) (log : Log) (a b : Stay) : Bool :=
+  if agreed log a.id = agreed log b.id then decide (x.scores x.champion b.id ≤ x.scores x.champion a.id) else agreed log a.id
+
+/-- The list of a day: the eligible stays in that order, cut at the capacity. -/
 def list (x : Input) (log : Log) (day : Int) : List Stay :=
-  ((x.stays.filter (eligible x log day)).mergeSort
-    (fun a b => decide (x.scores x.champion b.id ≤ x.scores x.champion a.id))).take x.capacity
+  ((x.stays.filter (eligible x log day)).mergeSort (before x log)).take x.capacity
 
 /-! ## Only the champion -/
 
@@ -78,7 +96,9 @@ theorem only_the_champion_counts (x : Input) (scores' : Nat → Nat → Nat) (h 
     list { x with scores := scores' } log day = list x log day := by
   have he : eligible { x with scores := scores' } log day = eligible x log day := by
     funext s; simp only [eligible, h]
-  simp only [list, he, h]
+  have hb : before { x with scores := scores' } log = before x log := by
+    funext a b; simp only [before, h]
+  simp only [list, he, hb]
 
 /-! ## What being listed means -/
 
@@ -87,14 +107,34 @@ theorem listed_is_eligible (x : Input) (log : Log) (day : Int) (s : Stay) (h : s
   have := List.mem_of_mem_take h
   rwa [List.mem_mergeSort, List.mem_filter] at this
 
-/-- Every listed stay is one of the stays, in a chosen tier, the person's newest, 0 to 30 days after discharge, and due. -/
+/-- Every listed stay is in a chosen tier, the person's newest, 0 to 30 days after discharge, not closed, and due. -/
 theorem listed_means (x : Input) (log : Log) (day : Int) (s : Stay) (h : s ∈ list x log day) :
     x.chosen (x.scores x.champion s.id) = true
-    ∧ (∀ o ∈ x.stays, o.person = s.person → o.discharge ≤ day → o.discharge ≤ s.discharge)
-    ∧ 0 ≤ day - s.discharge ∧ day - s.discharge ≤ 30 ∧ due log s.id day = true := by
+    ∧ (∀ o ∈ x.stays, o.person = s.person → o.discharge ≤ day →
+        o.discharge < s.discharge ∨ (o.discharge = s.discharge ∧ o.id ≤ s.id))
+    ∧ 0 ≤ day - s.discharge ∧ day - s.discharge ≤ 30 ∧ closed log s.id = false ∧ due log s.id day = true := by
   have he := (listed_is_eligible x log day s h).2
-  simp only [eligible, newest, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at he
-  exact ⟨he.1.1.1.1, he.1.1.1.2, he.1.1.2.1, he.1.1.2.2, he.2⟩
+  simp only [eligible, newest, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at he
+  exact ⟨he.1.1.1.1.1, he.1.1.1.1.2, he.1.1.1.2.1, he.1.1.1.2.2, he.1.2, he.2⟩
+
+/-- Two listed stays of one person have the same number, so nobody is on a list with two different stays. -/
+theorem one_stay_per_person (x : Input) (log : Log) (day : Int) (a b : Stay) (ha : a ∈ list x log day) (hb : b ∈ list x log day)
+    (hp : a.person = b.person) : a.id = b.id := by
+  have ma := listed_means x log day a ha
+  have mb := listed_means x log day b hb
+  have h₁ := ma.2.1 b (listed_is_eligible x log day b hb).1 hp.symm (by omega)
+  have h₂ := mb.2.1 a (listed_is_eligible x log day a ha).1 hp (by omega)
+  omega
+
+/-- On every list, agreed follow-ups come first, and within each group a higher champion risk comes earlier. -/
+theorem list_is_in_order (x : Input) (log : Log) (day : Int) : (list x log day).Pairwise (fun a b => before x log a b = true) := by
+  refine List.Pairwise.sublist (List.take_sublist _ _) (List.pairwise_mergeSort ?_ ?_ _)
+  · intro a b c
+    simp only [before]
+    cases agreed log a.id <;> cases agreed log b.id <;> cases agreed log c.id <;> simp <;> omega
+  · intro a b
+    simp only [before]
+    cases agreed log a.id <;> cases agreed log b.id <;> simp <;> omega
 
 theorem at_most_capacity (x : Input) (log : Log) (day : Int) : (list x log day).length ≤ x.capacity := by
   simp only [list, List.length_take]; omega
