@@ -120,6 +120,47 @@ def test_chronosite(tmp_path, vocab, tokens):
         fit_predict_chronosite(X[:TR], Y[:TR], SITE[:TR], X[TR:], epochs=1, device="cpu", capture=[])
 
 
+@pytest.mark.parametrize("arch", ["mlp", "seq", "chronosite"])
+def test_low_precision_gpu_mode_does_not_reach_the_scores(tmp_path, vocab, arch):
+    """NVIDIA's containers round the inputs of matrix products (TF32), and 8 of 11 networks then missed the limit of 1e-5 on a DGX Spark. Simulated on
+    the CPU: fitting may use it, scoring must not, and the setting is as before afterwards."""
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    rounded = []
+
+    def short(t):
+        if t.dtype != torch.float32:
+            return t
+        m, e = torch.frexp(t)
+        return torch.ldexp(torch.round(m * 2048) / 2048, e)
+
+    class TF32(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            name = func.overloadpacket.__name__
+            if name in ("mm", "bmm", "matmul", "linear", "addmm", "baddbmm") and torch.get_float32_matmul_precision() != "highest":
+                k = int(name in ("addmm", "baddbmm"))
+                args = [short(v) if k <= i < k + 2 else v for i, v in enumerate(args)]
+                rounded.append(name)
+            return func(*args, **(kwargs or {}))
+
+    old, fast = torch.get_float32_matmul_precision(), torch.backends.mha.get_fastpath_enabled()
+    torch.set_float32_matmul_precision("high")
+    torch.backends.mha.set_fastpath_enabled(False)  # the fused attention call would hide its matrix products
+    try:
+        with TF32():
+            if arch == "chronosite":
+                caps: list = []
+                p = fit_predict_chronosite(X[:TR], Y[:TR], SITE[:TR], X[TR:], sites_test=SITE[TR:], epochs=2, random_state=1, device="cpu", capture=caps).probabilities_30d
+            else:
+                caps, p = _network(arch)
+        assert rounded and torch.get_float32_matmul_precision() == "high"
+    finally:
+        torch.set_float32_matmul_precision(old)
+        torch.backends.mha.set_fastpath_enabled(fast)
+    part = MS.chronosite_part("net", caps, tmp_path) if arch == "chronosite" else MS.network_part("net", caps, tmp_path, **vocab)
+    _saved(tmp_path, part, p, arch)
+
+
 @pytest.mark.parametrize("model, config, tol", [("Logistic Regression", "C=0.1", 1e-12), ("Random Forest", "depth 16", 1e-6),
                                                 ("HistGBM", "300 iter, lr 0.05, depth 6", 1e-12), ("XGBoost", "300 trees, lr 0.05, depth 6", 1e-6)])
 def test_the_studys_own_models(tmp_path, model, config, tol):

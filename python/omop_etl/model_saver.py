@@ -504,7 +504,7 @@ def save_model(out_dir: str | Path, parts: Sequence[tuple[SavedPart, float]], *,
 
 def check_saved(bundle: Any, expected: np.ndarray, X: np.ndarray, inputs: Mapping[str, Any] | None = None, *, tol: float = 1e-5) -> tuple[np.ndarray, float]:
     """``(risks from the saved bundle, largest difference from the fitted model's risks)``; :class:`ModelSaveError` above ``tol``. The networks
-    are fitted on a GPU and the files are scored on the CPU, both in single precision. A few rows are also scored alone, as the server does."""
+    are scored on the GPU they were fitted on and the files on the CPU, both in full single precision (:func:`omop_etl.deep_models.full_precision`). A few rows are also scored alone, as the server does."""
     given = {k: v for k, v in (inputs or {}).items() if k in bundle.needs}
     p = bundle.predict_proba(X, inputs=given)
     for i in sorted({0, len(p) // 2, len(p) - 1}) if len(p) else ():

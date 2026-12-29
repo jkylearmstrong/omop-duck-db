@@ -45,6 +45,8 @@ The study run leaves out patients whose only sign is metformin with prediabetes 
   the model that can be registered is the one in the report. A file that differs from the fitted model by more than 1e-5 is reported and ends
   the script with an error after the other models are done. `--external NAME=` also takes a bundle folder. `scripts/refit_models.sh` saves all 28
   models this way (new setting `LABEL`) and checks that they are complete.
+- **Networks are scored in full single precision.** NVIDIA's PyTorch containers switch on TF32, a faster GPU mode that rounds the inputs of matrix products. In a trial on a DGX
+  Spark it moved risks by up to 3e-4, so 8 of 11 saved models missed the limit of 1e-5. Fitting still uses it; the scoring of the test rows, and ChronoSite-Net's recalibration, do not. The limit is unchanged.
 - `omop-duckdb registry register-run` registers all models of such a run for research, all or none; a repeated call adds nothing. They were fitted
   on the stays before the cutoff, so they cannot be nominated or promoted.
 - The FedProx network of `scripts/fit_federated.py` is written as ONNX instead of TorchScript.
