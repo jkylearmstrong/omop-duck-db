@@ -334,6 +334,31 @@ def create_parser() -> argparse.ArgumentParser:
             _p.add_argument("--before", help="Everything recorded before this date (YYYY-MM-DD, UTC).")
             _p.add_argument("--yes", action="store_true", help="Delete; without it, only the number of stays is shown.")
 
+    ou = subparsers.add_parser("outreach", help="Experimental: a private record of who was contacted after discharge, and the daily list. It contacts nobody.")
+    ou_sub = ou.add_subparsers(dest="outreach_command", required=True)
+    for _name, _help in (("daily", "Add new discharges with the champion's risks and make the day's list."), ("contact", "Enter one contact or try."),
+                         ("close", "End the follow-up of a stay."), ("take-back", "Mark an entry as wrong; it stays in the record."),
+                         ("report", "Totals only, 1 to 10 as <11.")):
+        _p = ou_sub.add_parser(_name, help=_help)
+        _p.add_argument("--record", required=True, help="Private folder of the record, outside any git repository.")
+        _p.add_argument("--day", help="YYYY-MM-DD (default: today; report: the whole record).")
+        if _name in ("contact", "close"):
+            _p.add_argument("--stay", required=True)
+        if _name in ("contact", "close", "take-back"):
+            _p.add_argument("--by", required=True, help="Role or team, not a person's name.")
+        if _name == "daily":
+            _p.add_argument("--registry", required=True); _p.add_argument("--model-id", required=True, help="The model that gave the risks; must be the champion.")
+            _p.add_argument("--discharges", required=True, help="CSV or parquet with stay, person, discharge_date and risk.")
+            _p.add_argument("--capacity", type=int, required=True, help="How many stays the team can contact that day.")
+            _p.add_argument("--rules", help="JSON file with the rules that differ from the defaults (omop_etl.outreach.RULES).")
+        if _name == "contact":
+            _p.add_argument("--time", help="HH:MM"); _p.add_argument("--how", required=True); _p.add_argument("--result", required=True)
+            _p.add_argument("--next-date", help="Agreed day of the next contact.")
+        if _name == "close":
+            _p.add_argument("--reason", required=True)
+        if _name == "take-back":
+            _p.add_argument("--entry", required=True, help="The entry's id.")
+
     ck = subparsers.add_parser("checkpoint", help="CHECKPOINT DuckDB files so they can be attached READ_ONLY (no .wal left).")
     ck.add_argument("db", nargs="+", help="DuckDB file(s) to checkpoint; no other process may have them open.")
 
@@ -386,6 +411,43 @@ def handle_model_responses(args: argparse.Namespace) -> int:
         return 0
     except (MR.RecordError, OSError, ValueError) as exc:
         print(f"model-responses: {exc}", file=sys.stderr)
+        return 2
+
+
+def handle_outreach(args: argparse.Namespace) -> int:
+    from datetime import date
+
+    import pandas as pd
+
+    from omop_etl import outreach as O
+    from omop_etl.registry import RegistryError
+
+    day = args.day or date.today().isoformat()
+    try:
+        if args.outreach_command != "daily" and not (Path(args.record) / "outreach.sqlite").is_file():
+            raise O.OutreachError("there is no record in this folder yet; 'daily' starts one.")
+        rec = O.OutreachRecord(args.record)
+        if args.outreach_command == "daily":
+            ids = {"stay": str, "person": str}
+            df = pd.read_parquet(args.discharges) if args.discharges.endswith(".parquet") else pd.read_csv(args.discharges, dtype=ids)
+            rules = json.loads(Path(args.rules).read_text(encoding="utf-8")) if args.rules else None
+            todo = rec.daily(df, registry=args.registry, model_id=args.model_id, capacity=args.capacity, day=day, rules=rules)
+            out = rec.path.parent / f"list_{pd.Timestamp(day):%Y-%m-%d}.csv"
+            todo.to_csv(out, index=False)
+            print(f"list for {pd.Timestamp(day):%Y-%m-%d} written to the record's folder (patient data)")
+            print(json.dumps(rec.totals(day), indent=1))
+        elif args.outreach_command == "contact":
+            when = f"{day} {args.time}" if args.time else day
+            print(rec.contact(args.stay, when=when, how=args.how, by=args.by, result=args.result, next_date=args.next_date))
+        elif args.outreach_command == "close":
+            print(rec.close(args.stay, when=day, by=args.by, reason=args.reason))
+        elif args.outreach_command == "take-back":
+            print(rec.take_back(args.entry, when=day, by=args.by))
+        else:
+            print(json.dumps(rec.totals(args.day), indent=1))
+        return 0
+    except (O.OutreachError, RegistryError, OSError, ValueError) as exc:
+        print(f"outreach: {exc}", file=sys.stderr)
         return 2
 
 
@@ -966,6 +1028,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"model-server: {exc}", file=sys.stderr)
             return 2
         return 0
+    if args.command == "outreach":
+        return handle_outreach(args)
     if args.command == "model-responses":
         return handle_model_responses(args)
     if args.command == "registry":

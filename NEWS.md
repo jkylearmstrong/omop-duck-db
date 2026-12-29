@@ -1,3 +1,9 @@
+# omopduckdb (development version)
+
+- Python, experimental: `omop-duckdb outreach` keeps a record of who was contacted after discharge, when, how and with what result, and makes the
+  daily list for the team that makes the contacts. Only the registry's champion can put a stay on the list, nothing is overwritten, and a person who
+  opted out is not listed again. It contacts nobody itself and holds patient data, so its folder must be private.
+
 # omopduckdb 0.54.0
 
 Every model of a study run can now be saved, registered with labels and scored by a local model server, which can keep a private record of each response. This part is Python and
