@@ -11,6 +11,12 @@ Written down before the first run on study data:
    distance above zero it is usually too high, and it needs enough close pairs.
 4. How much the risks of two models differ between close and far patients.
 5. Which score finds a smaller difference between two models on the same stays, Brier or AUROC: difference divided by its standard error.
+6. A second, simpler distance (the share of concepts only one of the two has, whatever the numbers and days): do its closest pairs agree more often on
+   readmission than those of the first? The lower half-share in the row "to 1%" wins; within 0.002 they count as equal.
+7. Is each model right among judged stays that are alike? The gap counts only when it is above what chance gives a perfect model (its 95% limit).
+8. A half-and-half blend of the two models: its Brier score, beside the gain over their average that the proof gives without outcomes.
+
+Points 6 to 8 were added on 2026-12-29, before any result of 1 to 5 was seen. The idea for them came from an example on stays before the cutoff.
 
 Stays: admitted before the cutoff only. The earliest 85% fit the models, the scales and the weights, and give the pool of neighbours; the next 7.5% are
 judged. The held-out stays, and the last 7.5% before the cutoff, are never read from the databases or judged. The two models are fitted here with
@@ -204,6 +210,9 @@ def main(argv: list[str] | None = None) -> int:
     laws = check_laws(a, J, sj, vj, weights)
     step("laws checked")
     dp, dj = pdist.record_distances(vj, vp, weights), pdist.record_distances(vj, vj, weights)
+    op, oj = pdist.overlap_distances(vj, vp), pdist.overlap_distances(vj, vj)
+    if not np.allclose(oj, oj.T) or np.diag(oj).max() > 0 or (oj[:150, None, :150] > oj[:150, :150, None] + oj[None, :150, :150] + 1e-9).any():
+        raise SystemExit("the overlap distance breaks a law. Stopped.")
     step("distances computed")
     risks = fit_models(X, y, end, a.threads)
     step("models fitted")
@@ -230,10 +239,21 @@ def main(argv: list[str] | None = None) -> int:
     gaps = {n: pdist.risk_distances(p[judge][:, None], p[judge][:, None])[up] for n, p in risks.items()}
     lines += by_distance(dj[up], gaps)
     close = dj[up] <= np.quantile(dj[up], 0.01)
+    k = min(50, len(J) - 1)
+    pa, pb = (p[judge] for p in risks.values())
     lines += ["", "Among the closest 1% of pairs, one in a hundred differs in risk by more than " + ", ".join(f"{np.quantile(g[close], 0.99):.3f} ({n})" for n, g in gaps.items()) + ".", "",
               "## 5. Brier or AUROC: which finds the smaller difference?", "", f"All {last - end:,} judged stays, {a.boot:,} redraws of the same stays for both models.", "",
               *detectable(y[end:last], {n: p[end:last] for n, p in risks.items()}, a.boot, rng), "",
               "The larger gain / error finds this difference with fewer stays. It holds for these two models and need not hold for others.", "",
+              "## 6. The overlap distance", "", "The share of concepts that only one of the two stays has. Same pairs and columns as in 2 and 3.", "",
+              *by_distance(op.ravel(), {"Half the share that differ": differ.ravel() / 2}), "",
+              f"## 7. Are the models right among stays that are alike? ({k} nearest judged stays)", "",
+              "| Model | Distance | Mean gap | Expected by chance | 95% limit of chance |", "| --- | --- | --- | --- | --- |",
+              *(f"| {n} | {name} | {c['gap']:.4f} | {c['chance']:.4f} | {c['chance_high']:.4f} |" for n, p in risks.items()
+                for name, dist in (("first", dj), ("overlap", oj)) for c in [pdist.neighbour_calibration(dist, yj, p[judge], k)]), "",
+              "## 8. A half-and-half blend", "",
+              f"Brier {np.mean(((pa + pb) / 2 - yj) ** 2):.5f}; the two models {np.mean((pa - yj) ** 2):.5f} and {np.mean((pb - yj) ** 2):.5f}. "
+              f"Gain over their average, known without outcomes: {np.mean((pa - pb) ** 2) / 4:.5f}.", "",
               "Weights per kind (1 / average difference in the pool): " + ", ".join(f"{k} {v:.3g}" for k, v in weights.items()) + "."]
     share.mkdir(parents=True, exist_ok=True)
     (share / "patient_distance.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
