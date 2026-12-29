@@ -104,6 +104,13 @@ The study run leaves out patients whose only sign is metformin with prediabetes 
 - **A gate between a language model and one patient's record** (Python, experimental: `omop_etl.agent_client`, not exported). The model has three tools: the record up to a day, the changes
   between two days, and the meaning of a concept. It cannot name a patient, write a query or see a date, a record after discharge or the outcome. Requests are limited and logged, and an answer that
   is unusable or cites a record it was not shown is missing. The gate contains no language model and was run on made-up patients only.
+- **The agent's loop, and a test of it through ComputeGate** (Python, experimental: `omop_etl.agent_loop`, not exported). `run_stay()` runs one stay between the gate and any function from a
+  text to a text. A reply that is not a request counts towards the limit, and a model that fails gives a missing risk. `scripts/validation/agent_computegate` runs it on made-up patients with
+  ComputeGate 0.11.1 or newer in between, cloud access refused, and checks from the log that the rules of `formal/AgentClient.lean` held. The Lean file now also covers a program between
+  the model and the gate, whatever it does with the text that comes back. It does not cover what that program sends elsewhere.
+- **LightGBM, CatBoost and GRU-D can be refitted and saved like the other 28 models** with `scripts/refit_extra_models.sh`. `scripts/refit_models.sh` is unchanged.
+- **`scripts/validation/check_server_on_stays.py`** compares the model server's risks with the run's own on held-out stays. With `--faults` it also checks that a missing input group, a wrong token
+  and a damaged model file are answered without a made-up risk.
 - **The distance between two patients**, or one patient at two times (Python, experimental: `omop_etl.patient_distance`, not exported). A patient at a date is a vector: per concept whether it was
   recorded, how long ago, and its latest number per unit, then age and sex. `patient_delta` names what differs, as `snapshot_delta` does for one patient; `record_distances` adds the differences up;
   `risk_distances` does the same for the risks that models give. `scripts/validation/patient_distance/live_check.py` tests it on a study run's stays before the cutoff and shares totals only.

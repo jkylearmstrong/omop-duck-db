@@ -171,7 +171,7 @@ jobs:
       - name: Save, register and serve every kind of model
         run: >-
           pytest tests/test_model_saver.py tests/test_saved_run.py tests/test_saved_gbm_grud.py tests/test_model_server.py tests/test_model_labels.py
-          tests/test_model_records.py tests/test_registry_research_and_lock.py tests/test_bundle_safe_loading.py -v -rs
+          tests/test_model_records.py tests/test_registry_research_and_lock.py tests/test_bundle_safe_loading.py tests/test_check_server_on_stays.py -v -rs
 
       # A tiny random language model, no download. peft is the version of scripts/validation/stay_reader/Dockerfile.
       - name: Stay reader and tuning test with their model libraries
