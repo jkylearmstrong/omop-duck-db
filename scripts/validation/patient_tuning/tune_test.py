@@ -60,11 +60,12 @@ def load(private: Path, run_json: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
     X, y = prepare_model_matrix(apply_lab_decisions(drop_duplicate_predictors(d), dict(run["decisions"])))
     recorded, got = set(run.get("model_features") or []), set(X.columns)
     if recorded:
-        # a rare category may not occur in the stays that are left; an input the study did not have is never accepted
+        # with other stays a rare category can appear or be absent, so a few may differ; an input the study did not have is never used
         extra, gone = sorted(got - recorded), sorted(recorded - got)
-        print(f"{len(got & recorded)} of the study's {len(recorded)} inputs" + (f"; missing: {', '.join(gone)}" if gone else ""))
-        if extra or len(gone) > 5:
-            raise SystemExit(f"the inputs differ from the study's. Only here: {', '.join(extra) or 'none'}. Nothing was computed.")
+        print(f"{len(got & recorded)} of the study's {len(recorded)} inputs" + (f"; missing: {', '.join(gone)}" if gone else "") + (f"; left out: {', '.join(extra)}" if extra else ""))
+        if len(extra) > 5 or len(gone) > 5:
+            raise SystemExit("the inputs differ too much from the study's. Nothing was computed.")
+        X = X.drop(columns=extra)
     bad = [c for c in X if any(t in c.lower() for t in ("readmitted_30d", "admit_date", "discharge_date", "person_id", "visit_occurrence"))]
     if bad:
         raise SystemExit(f"not allowed as an input: {', '.join(bad)}. Nothing was computed.")
