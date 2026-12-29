@@ -72,6 +72,33 @@ def test_groups_follow_the_dates_and_outcomes_stay_out_of_the_texts(study, capsy
         _build(tmp, args)
 
 
+def test_an_id_may_repeat_between_sites_but_not_within_one(study):  # noqa: F811
+    tmp, args, _, frame = study
+    files = sorted(tmp.glob("features_*.parquet"))
+    for f in files:
+        d = pd.read_parquet(f)
+        d.assign(person_id=range(len(d))).to_parquet(f)  # every site counts from 0
+    assert len(files) > 1 and (_build(tmp, args) / "fit" / "fit.jsonl").exists()
+    d.assign(person_id=[0, *range(len(d) - 1)]).to_parquet(files[-1])
+    (tmp / "reader").rename(tmp / "first")
+    with pytest.raises(SystemExit, match="more than one stay"):
+        _build(tmp, args)
+
+
+def test_shared_ids_are_told_apart_from_shared_people():
+    sys.path.insert(0, str(ROOT / "scripts" / "validation"))
+    from shared_person_ids import LIMIT, shared
+
+    rng = np.random.default_rng(0)
+    d = pd.DataFrame({"site_source": np.repeat(["a", "b", "c"], 4000), "person_id": np.tile(np.arange(4000), 3), "admit_date": pd.Timestamp("2020-01-01"),
+                      "age_at_index": rng.integers(20, 90, 12000), "female": rng.integers(0, 2, 12000)})
+    r = shared(d)
+    assert r["pairs"] == 12000 and r["same"] < LIMIT and 0.01 < r["chance"] < 0.05
+    b = (d["site_source"] == "b") & (d["person_id"] < 400)
+    d.loc[b, ["age_at_index", "female"]] = d.loc[:399, ["age_at_index", "female"]].to_numpy()
+    assert 0.02 < shared(d)["same"] < 0.05  # one pair in 30 is the same person
+
+
 def test_diagnoses_are_marked_as_coded_late():
     late = [c for c in ("elix_chf", "ederri_elix_chf", "n_secondary_dx", "principal_dx_missing", "elix_total_conditions", "age_at_index", "lab_bun", "prior_ed_count")
             if build_texts.timing(c, set())[1] == "coded around discharge or later"]

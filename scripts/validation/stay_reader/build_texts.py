@@ -75,7 +75,7 @@ def main(argv=None) -> int:
     tr, te = temporal_split_rows(df, a.cutoff)
     if a.expect and (len(tr), len(te)) != tuple(a.expect):
         raise SystemExit(f"{len(tr):,} stays before the cut-off and {len(te):,} after it, not {a.expect[0]:,} and {a.expect[1]:,}. Nothing was written.")
-    if "person_id" in df and df["person_id"].duplicated().any():
+    if df.duplicated(["site_source", "person_id"]).any():  # each site numbers its own patients: the id alone repeats between sites
         raise SystemExit("a patient has more than one stay, so the groups could share patients. Nothing was written.")
     dates = pd.to_datetime(df["admit_date"]).iloc[tr]
     d_tune, d_check = split_dates(dates)

@@ -234,3 +234,11 @@ def test_the_list_follows_the_rules_of_the_lean_model(go, seed):
                 ids.append(rec.take_back(ids[i], when=at(day), by="nurse"))
                 log.append(("take_back", i))
     assert listed_any > 50 and any(e[0] == "take_back" for e in log)
+
+
+def test_two_sites_need_two_records(go, reg):
+    df = pd.DataFrame(THREE, columns=["stay", "person", "discharge_date", "risk"])
+    run = lambda d: go.rec.daily(d, registry=reg, model_id="champ", capacity=5, day="2024-03-01")  # noqa: E731
+    with pytest.raises(O.OutreachError, match="more than one site"):
+        run(df.assign(site_source=["a", "a", "b"]))
+    assert len(run(df.assign(site_source="a"))) == 2

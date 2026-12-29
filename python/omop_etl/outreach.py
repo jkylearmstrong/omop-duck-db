@@ -12,6 +12,8 @@ A record of contacts and a daily list for the team that makes them. It contacts 
   :meth:`OutreachRecord.take_back`, and both stay visible.
 * **One list per day.** Asking again for the same day gives the same list, without the stays that were closed and the people who opted out or died
   since it was made. Days without a run are counted and reported; the next run catches up.
+* **One record per site.** Every site numbers its patients and stays itself, so the same number at two sites is two people. Discharges with a
+  ``site_source`` column that names more than one site are refused; keep one folder per site.
 * **It is patient data.** The folder must be private and outside any git repository. :meth:`OutreachRecord.totals` gives numbers only, and those from
   1 to 10 as ``<11``.
 * **Contact changes the outcome.** A readmission that a call prevented looks like a wrong prediction. :meth:`OutreachRecord.contacted` gives the first
@@ -210,6 +212,8 @@ class OutreachRecord:
         absent = [c for c in _COLUMNS if c not in df]
         if absent:
             raise OutreachError(f"the discharges have no column {', '.join(absent)}.")
+        if "site_source" in df and df["site_source"].nunique(dropna=False) > 1:
+            raise OutreachError("the discharges are from more than one site. Ids can repeat between sites, so each site needs its own record. Nothing was written.")
         out = df[_COLUMNS].copy()
         when = pd.to_datetime(out["discharge_date"], errors="coerce")
         risk = pd.to_numeric(out["risk"], errors="coerce")

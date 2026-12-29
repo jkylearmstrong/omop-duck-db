@@ -134,5 +134,7 @@ def test_reads_the_features_the_package_builds(tmp_path, capsys, monkeypatch):
     held = set(map(tuple, study.loc[pd.to_datetime(study["admit_date"]) >= "2020-06-01", ["site_source", "person_id"]].to_numpy()))
     keep = [(s, p) not in held and pd.Timestamp(d) < pd.Timestamp("2020-06-01") for s, p, d in zip(every["site_source"], every["person_id"], every["admit_date"])]
     assert len(stays) == len(X) == sum(keep) > 100 and stays["admit"].max() < pd.Timestamp("2020-06-01")
+    who = [(s, p) for (s, p), k in zip(zip(every["site_source"], every["person_id"]), keep) if k]
+    assert stays["person"].nunique() == len(set(who)) > len({p for _, p in who})  # ids repeat between sites and stay different patients
     assert set(X.columns) <= set(json.loads(run_json.read_text())["model_features"])
     assert "inputs" in capsys.readouterr().out
