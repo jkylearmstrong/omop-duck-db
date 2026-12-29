@@ -129,9 +129,9 @@ def main(argv=None) -> int:
     host = f"http://127.0.0.1:{scripted_server(state).server_port}" if a.scripted else a.vllm_host
     name = f"vllm/{SCRIPTED if a.scripted else a.model}"
     gate = computegate.ComputeGate(local_model=name, complex_model=name, cloud_access="never", vllm_host=host, local_timeout=a.timeout)
-    trusted = [k for k in TRUST if os.environ.get(k)]  # its settings files are read while it starts
-    if gate.cloud_access != "never" or trusted:
-        say({"ready": False, "reason": f"ComputeGate trusts another machine ({', '.join(trusted)})" if trusted else "cloud access is not never"})
+    elsewhere = any(os.environ.get(k) for k in TRUST)  # its settings files are read while it starts
+    if gate.cloud_access != "never" or elsewhere:
+        say({"ready": False, "reason": "a settings file of ComputeGate trusts another machine" if elsewhere else "cloud access is not never"})
         return 2
     say({"ready": True, "version": version, "cloud_access": gate.cloud_access})
     for line in sys.stdin:
