@@ -6,7 +6,10 @@
 - **A gate between a language model and one patient's record** (Python, experimental: `omop_etl.agent_client`, not exported). The model has three tools: the record up to a day, the changes
   between two days, and the meaning of a concept. It cannot name a patient, write a query or see a date, a record after discharge or the outcome. Requests are limited and logged, and an answer that
   is unusable or cites a record it was not shown is missing. The gate contains no language model and was run on made-up patients only.
-- **Proofs in Lean 4** (`formal/`, no Mathlib) for small models of the snapshot rules, the gate and the rules of a daily outreach list. They are about these models, not about the Python or SQL. Not
+- **The distance between two patients**, or one patient at two times (Python, experimental: `omop_etl.patient_distance`, not exported). A patient at a date is a vector: per concept whether it was
+  recorded, how long ago, and its latest number per unit, then age and sex. `patient_delta` names what differs, as `snapshot_delta` does for one patient; `record_distances` adds the differences up;
+  `risk_distances` does the same for the risks that models give. `scripts/validation/patient_distance/live_check.py` tests it on a study run's stays before the cutoff and shares totals only.
+- **Proofs in Lean 4** (`formal/`, no Mathlib) for small models of the snapshot rules, the gate, the distance and the rules of a daily outreach list. They are about these models, not about the Python or SQL. Not
   part of the R or Python package, and not run in CI.
 
 # omopduckdb 0.54.0

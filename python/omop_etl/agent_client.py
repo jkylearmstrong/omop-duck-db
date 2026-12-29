@@ -32,7 +32,7 @@ import math
 from typing import Any, Callable, Mapping
 
 from omop_etl._duckdb_compat import fetchone
-from omop_etl.snapshot_delta import SNAPSHOT_DOMAINS, _day, _events_sql, snapshot_delta
+from omop_etl.snapshot_delta import SNAPSHOT_DOMAINS, _day, _events_sql, _one_site, snapshot_delta
 
 __all__ = ["TOOLS", "AgentClient"]
 
@@ -62,10 +62,7 @@ class AgentClient:
             raise ValueError("max_requests must be a whole number of at least 1.")
         if not isinstance(site, str) or not site:
             raise ValueError("site must be the site's label.")
-        for table, column in con.execute(f"""SELECT table_name, column_name FROM information_schema.columns WHERE column_name IN ('site', 'site_id',
-                'site_source', 'site_anon') AND table_name IN ({', '.join(f"'{d[0]}'" for d in SNAPSHOT_DOMAINS.values())})""").fetchall():
-            if fetchone(con.execute(f"SELECT count(DISTINCT {column}) FROM {table}"))[0] > 1:
-                raise ValueError(f"{table} holds several sites, and person numbers repeat across sites: open one site's database.")
+        _one_site(con)
         self._site = site
         self._con, self._person, self._last_day = con, int(person_id), (last - self._admission).days
         self._stay_ref, self._max, self._on_log = stay_ref, max_requests, on_log
