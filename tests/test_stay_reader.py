@@ -132,6 +132,7 @@ def test_batches_hold_every_stay_once_within_the_budget():
 
 def test_names_of_the_results():
     assert [gate1.name_result(*x) for x in ((0.001, 0.01), (-0.02, -0.001), (-0.009, 0.004), (-0.02, 0.004))] == ["BETTER", "WORSE", "TIE", "UNCLEAR"]
+    assert [gate1.passes(*x) for x in ((0.003, 0.0001), (0.004, -0.001), (0.004, 0.0), (0.002, 0.001))] == [True, False, False, False]
 
 
 def _fake_scores(tmp, good):

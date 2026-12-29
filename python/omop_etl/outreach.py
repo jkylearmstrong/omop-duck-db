@@ -12,6 +12,9 @@ A record of contacts and a daily list for the team that makes them. It contacts 
   :meth:`OutreachRecord.take_back`, and both stay visible.
 * **One list per day.** Asking again for the same day gives the same list, without the stays that were closed and the people who opted out or died
   since it was made. Days without a run are counted and reported; the next run catches up.
+* **A promised call is kept.** When a next date was agreed, a newer stay of the person does not end it: on the day it is due, that call is listed in
+  place of the newer stay. It is settled when somebody reaches the person, also about another stay, or by a close. The other rules still hold: the days
+  after discharge (``window_days``) and the capacity.
 * **One record per site.** Every site numbers its patients and stays itself, so the same number at two sites is two people. Discharges with a
   ``site_source`` column that names more than one site are refused; keep one folder per site.
 * **It is patient data.** The folder must be private and outside any git repository. :meth:`OutreachRecord.totals` gives numbers only, and those from
@@ -151,7 +154,7 @@ class OutreachRecord:
         """Adds new ``discharges`` (columns ``stay``, ``person``, ``discharge_date``, ``risk``) and returns the list of ``day`` (default today).
 
         ``model_id`` is the model that gave the risks and must be the registry's champion; its bundle gives the tiers. A stay that is known already
-        keeps its first risk. A person's newer stay replaces the older one. The list holds agreed follow-ups first, then the other open stays, at
+        keeps its first risk. A person's newer stay replaces the older one, except on a day when a call agreed for the older one is due. The list holds agreed follow-ups first, then the other open stays, at
         most ``capacity``; what does not fit waits and is considered again in the next run."""
         from omop_etl import __version__
         from omop_etl.registry import champion, load_registered, load_registry
@@ -238,6 +241,19 @@ class OutreachRecord:
         return ({e["stay"] for e in events if e["kind"] == "close"},
                 {person[e["stay"]] for e in events if e["result"] == "opted_out" or (e["kind"] == "close" and e["result"] == "died")})
 
+    @staticmethod
+    def _promises(events: list[sqlite3.Row], person: Mapping[str, str]) -> dict[str, str]:
+        """Per person, the stay with their open promise: the last agreed next date, until somebody reaches them without agreeing a new one."""
+        open_: dict[str, str] = {}
+        for e in events:
+            if e["kind"] != "contact":
+                continue
+            if e["next_date"]:
+                open_[person[e["stay"]]] = e["stay"]
+            elif e["result"] in _ENDS:
+                open_.pop(person[e["stay"]], None)
+        return open_
+
     def _due(self, con: sqlite3.Connection, d: date, r: Mapping[str, Any]) -> list[dict[str, Any]]:
         stays = [dict(s) for s in con.execute("SELECT * FROM stays ORDER BY discharge_date, added_on, stay").fetchall()]
         newest = {s["person"]: s["stay"] for s in stays}
@@ -247,12 +263,12 @@ class OutreachRecord:
         for e in events:
             by_stay.setdefault(e["stay"], []).append(e)
         closed, out_for_good = self._ended(events, person)
-        due = []
+        promises = self._promises(events, person)
+        ready = []
         for s in stays:
             seen = by_stay.get(s["stay"], [])
             left = date.fromisoformat(s["discharge_date"])
-            if (s["tier"] not in r["tiers"] or newest[s["person"]] != s["stay"] or s["person"] in out_for_good or (d - left).days > r["window_days"]
-                    or s["stay"] in closed):
+            if s["tier"] not in r["tiers"] or s["person"] in out_for_good or (d - left).days > r["window_days"] or s["stay"] in closed:
                 continue
             tries = [e for e in seen if e["kind"] == "contact"]
             reason = "new"
@@ -267,7 +283,9 @@ class OutreachRecord:
                 else:
                     reason = "try_again"
             chance = hashlib.sha256(f"{r['seed']}|{s['stay']}".encode()).hexdigest()  # the same place in the queue every day
-            due.append({**s, "reason": reason, "tries": len(tries), "order": (reason != "follow_up", chance if r["first"] == "random" else -s["risk"], s["stay"])})
+            ready.append({**s, "reason": reason, "tries": len(tries), "order": (reason != "follow_up", chance if r["first"] == "random" else -s["risk"], s["stay"])})
+        kept = {s["person"] for s in ready if promises.get(s["person"]) == s["stay"]}  # their promised call is due today
+        due = [s for s in ready if s["stay"] == (promises if s["person"] in kept else newest)[s["person"]]]
         return sorted(due, key=lambda s: s["order"])
 
     # -- reading

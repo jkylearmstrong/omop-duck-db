@@ -2,6 +2,7 @@
 
 In tests on made-up patients, language models kept sending patients with two conditions to consult, also when the prompt said "three or more".
 Counting needs no model. The limit is a rule of this test, not a clinical standard.
+``formal/RoutingRule.lean`` proves the rule's properties for a model of it, not for this code.
 
 ``route`` takes the conditions themselves. With real data, give it distinct conditions from the coded tables, never a count read from free text.
 ``read_record`` reads the made-up record text only.

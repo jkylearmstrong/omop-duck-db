@@ -2,7 +2,9 @@
 
 - Python, experimental: `omop-duckdb outreach` keeps a record of who was contacted after discharge, when, how and with what result, and makes the
   daily list for the team that makes the contacts. Only the registry's champion can put a stay on the list, nothing is overwritten, and a person who
-  opted out is not listed again. It contacts nobody itself and holds patient data, so its folder must be private.
+  opted out is not listed again. A call that was promised for a later day is kept when the person has a newer stay in the meantime. It contacts nobody itself and holds patient data, so its
+  folder must be private.
+- Stay reader (`scripts/validation/stay_reader`): gate 1 now also needs a 95% interval above 0, not only a gain of 0.003 AUROC. Changed before any run.
 - **Nameless-patient tests: the route can be decided by code** (`scripts/validation/nameless_patient`, not part of the packages). `run_routing.py --route-by code` counts the conditions itself
   (three or more: consult) and asks the model only to fill in the question form. The default stays `--route-by model`, which tests whether a model can follow the rule. The limit of three is a
   rule of this test, not a clinical standard.
@@ -15,8 +17,8 @@
 - **The distance between two patients**, or one patient at two times (Python, experimental: `omop_etl.patient_distance`, not exported). A patient at a date is a vector: per concept whether it was
   recorded, how long ago, and its latest number per unit, then age and sex. `patient_delta` names what differs, as `snapshot_delta` does for one patient; `record_distances` adds the differences up;
   `risk_distances` does the same for the risks that models give. `scripts/validation/patient_distance/live_check.py` tests it on a study run's stays before the cutoff and shares totals only.
-- **Proofs in Lean 4** (`formal/`, no Mathlib) for small models of the snapshot rules, the gate, the distance and the rules of a daily outreach list. They are about these models, not about the Python or SQL. Not
-  part of the R or Python package, and not run in CI.
+- **Proofs in Lean 4** (`formal/`, no Mathlib) for small models of the snapshot rules, the gate, the distance, the rules of a daily outreach list, and the route of a nameless patient with what can
+  leave the site. They are about these models, not about the Python or SQL. Not part of the R or Python package. CI checks them.
 
 # omopduckdb 0.54.0
 

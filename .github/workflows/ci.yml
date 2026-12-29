@@ -173,6 +173,37 @@ jobs:
           pytest tests/test_model_saver.py tests/test_saved_run.py tests/test_saved_gbm_grud.py tests/test_model_server.py tests/test_model_labels.py
           tests/test_model_records.py tests/test_registry_research_and_lock.py tests/test_bundle_safe_loading.py -v -rs
 
+      # A tiny random language model, no download. peft is the version of scripts/validation/stay_reader/Dockerfile.
+      - name: Stay reader and tuning test with their model libraries
+        run: |
+          pip install "transformers>=5,<6" "peft==0.22.0"
+          pytest tests/test_stay_reader.py tests/test_patient_tuning.py -v -rs
+
+  lean-proofs:
+    timeout-minutes: 15
+    # Checks formal/*.lean with stock Lean 4. The proofs are about small models of the rules, not about the Python code. Lean is silent when every proof
+    # holds; a gap ("sorry") is only a warning there, so any output fails the job.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Lean
+        env:
+          LEAN_SHA256: dd354d8f12414de3ca9c53290c70c38f4272bd6d6c9b659da24fd3438873bea1 # of the version in formal/lean-toolchain
+        run: |
+          version=$(sed 's/.*:v//' formal/lean-toolchain)
+          curl -sSfL --retry 3 -o /tmp/lean.tar.zst "https://github.com/leanprover/lean4/releases/download/v$version/lean-$version-linux.tar.zst"
+          echo "$LEAN_SHA256  /tmp/lean.tar.zst" | sha256sum -c
+          mkdir /tmp/lean && tar --zstd -xf /tmp/lean.tar.zst -C /tmp/lean --strip-components=1
+
+      - name: Check the proofs
+        run: |
+          bad=0
+          for f in formal/*.lean; do
+            out=$(/tmp/lean/bin/lean "$f" 2>&1) && [ -z "$out" ] && echo "ok $f" || { echo "NOT PROVED $f"; echo "$out"; bad=1; }
+          done
+          exit $bad
+
   schema-keys-numeric:
     timeout-minutes: 20
     # build_schema() builds tables only by default. This job exercises the opt-in path, keys = TRUE / keys=True, in
