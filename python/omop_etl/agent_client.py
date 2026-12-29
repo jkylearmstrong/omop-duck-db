@@ -22,7 +22,8 @@ Rules (``formal/AgentClient.lean`` proves the main ones for a model of this gate
 
 Limits: a record counts by its date, not by the day it was entered, so a diagnosis coded after discharge and dated at admission is shown. Nothing
 behind the gate can notice that, because the database does not hold the day of entry; the Lean file states this limit too. The gate does not judge
-whether an answer is right. The log holds patient data: keep it private. This file sends nothing and has no language model in it.
+whether an answer is right. The log holds patient data: keep it private. This file sends nothing and has no language model in it;
+:mod:`omop_etl.agent_loop` runs the conversation.
 """
 
 from __future__ import annotations
@@ -69,6 +70,15 @@ class AgentClient:
         self._refs: dict[tuple, str] = {}
         self._answered = False
         self.log: list[dict[str, Any]] = []
+
+    @property
+    def last_day(self) -> int:
+        """The day of discharge, counted from admission."""
+        return self._last_day
+
+    @property
+    def max_requests(self) -> int:
+        return self._max
 
     def request(self, tool: Any, arguments: Any = None) -> dict[str, Any]:
         """``{"status": "ok", ...}`` or ``{"status": "refused", "reason": ...}``. An error of the database is raised to the caller, after it was logged."""

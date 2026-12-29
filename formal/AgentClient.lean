@@ -197,6 +197,31 @@ theorem recorded_risk_is_backed (t : Transcript) (a : Option Claim) (r : Nat) (h
       exact ⟨c, rfl, rfl, hc.1, hc.2⟩
     · cases h
 
+/-! ## A program between the model and the gate
+
+The model's text can pass through another program before it reaches the gate: one that picks the model, repeats a call, or fails. `relay` is **any**
+function of what was seen and what the model said. The model together with the relay is again a `Model`, so nothing has to be assumed about the relay
+either. This covers what goes *into* that program and comes back to the gate. **Not covered:** what the program does with the text besides, such as
+sending it to another machine. -/
+
+def behind (relay : Transcript → Option Request → Option Request) (m : Model) : Model := fun t => relay t (m t)
+
+/-- Forbidden data stays unnoticed behind any relay, down to the recorded risk: `final` is what the relay hands over as the answer. -/
+theorem relay_learns_nothing_forbidden (relay : Transcript → Option Request → Option Request) (final : Transcript → Option Claim) (fx : Fixed) (s : Stay)
+    (before extra after : List Record) (o₁ o₂ : Patient → Bool) (m : Model) (h : ∀ r ∈ extra, r.patient ≠ s.patient ∨ s.discharge < r.day) (n : Nat) :
+    let t₁ := run fx s ⟨before ++ extra ++ after, o₁⟩ (behind relay m) n []
+    let t₂ := run fx s ⟨before ++ after, o₂⟩ (behind relay m) n []
+    recorded t₁ (final t₁) = recorded t₂ (final t₂) := by
+  simp only [forbidden_data_changes_nothing fx s before extra after o₁ o₂ (behind relay m) h n []]
+
+/-- When nothing comes back for the answer, the risk is missing, whatever was seen. -/
+theorem failed_relay_is_missing (t : Transcript) : recorded t none = none := rfl
+
+/-- The limit holds behind any relay, also one that asks more often than the model did. -/
+theorem relay_keeps_the_limit (relay : Transcript → Option Request → Option Request) (fx : Fixed) (s : Stay) (db : Database) (m : Model) (limit : Nat) :
+    (run fx s db (behind relay m) limit []).length ≤ limit := by
+  simpa using at_most_limit_requests fx s db (behind relay m) limit []
+
 /-! ## What the data hides
 
 The theorems above say what the gate keeps out. These say what it cannot put in. What happened (a *world*) reaches the model only through what was
