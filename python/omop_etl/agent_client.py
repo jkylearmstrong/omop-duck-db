@@ -3,7 +3,7 @@
 The site's program opens an :class:`AgentClient` for one stay and passes the model's requests to :meth:`AgentClient.request`. The model may ask for
 anything; it gets only this patient's records dated up to discharge, and the names of concepts::
 
-    client = AgentClient(con, person_id=1, admission="2021-03-01", discharge="2021-03-05", stay_ref="stay 17", max_requests=limit,
+    client = AgentClient(con, site="Site A", person_id=1, admission="2021-03-01", discharge="2021-03-05", stay_ref="stay 17", max_requests=limit,
                          on_log=write_to_private_file)
     client.request("record_on", {"day": 0})                       # records dated up to the day of admission
     client.request("changes", {"from_day": 0, "to_day": 4})       # what changed between two days
@@ -12,6 +12,7 @@ anything; it gets only this patient's records dated up to discharge, and the nam
 
 Rules (``formal/AgentClient.lean`` proves the main ones for a model of this gate, not for this code):
 
+* A patient is a site and a person number, because numbers repeat across sites: ``con`` holds one site's database, and a pooled one is refused.
 * No request can name a patient, a table or a query. Anything that is not one of :data:`TOOLS` is refused.
 * A refusal depends on the request, the stay's length and the requests so far, never on what the database holds.
 * Days count from admission (0). No date, no person, visit, record or provider number and no source text is returned.
@@ -19,8 +20,9 @@ Rules (``formal/AgentClient.lean`` proves the main ones for a model of this gate
 * Every request, refused ones too, is one entry in ``log``. With ``on_log``, the entry is handed over first: if that fails, the model gets nothing.
 * An answer that is unusable, or cites a record that was not shown, has a missing risk. It is never replaced by another model's.
 
-Limits: a record counts by its date, not by the day it was entered, so a diagnosis coded after discharge and dated at admission is shown. The gate
-does not judge whether an answer is right. The log holds patient data: keep it private. This file sends nothing and has no language model in it.
+Limits: a record counts by its date, not by the day it was entered, so a diagnosis coded after discharge and dated at admission is shown. Nothing
+behind the gate can notice that, because the database does not hold the day of entry; the Lean file states this limit too. The gate does not judge
+whether an answer is right. The log holds patient data: keep it private. This file sends nothing and has no language model in it.
 """
 
 from __future__ import annotations
@@ -48,15 +50,23 @@ def _clean(value: Any) -> Any:
 
 
 class AgentClient:
-    """One stay's gate. ``stay_ref`` is the site's own name for the stay; it is written to the log and never returned to the model."""
+    """One stay's gate. ``site`` is the site's anonymous label and ``stay_ref`` its own name for the stay; both are written to the log
+    and never returned to the model."""
 
-    def __init__(self, con: Any, *, person_id: int, admission: Any, discharge: Any, stay_ref: str, max_requests: int,
+    def __init__(self, con: Any, *, site: str, person_id: int, admission: Any, discharge: Any, stay_ref: str, max_requests: int,
                  on_log: Callable[[dict[str, Any]], None] | None = None):
         self._admission, last = _day(admission, "admission"), _day(discharge, "discharge")
         if last < self._admission:
             raise ValueError("discharge must not be before admission.")
         if not _whole(max_requests) or max_requests < 1:
             raise ValueError("max_requests must be a whole number of at least 1.")
+        if not isinstance(site, str) or not site:
+            raise ValueError("site must be the site's label.")
+        for table, column in con.execute(f"""SELECT table_name, column_name FROM information_schema.columns WHERE column_name IN ('site', 'site_id',
+                'site_source', 'site_anon') AND table_name IN ({', '.join(f"'{d[0]}'" for d in SNAPSHOT_DOMAINS.values())})""").fetchall():
+            if fetchone(con.execute(f"SELECT count(DISTINCT {column}) FROM {table}"))[0] > 1:
+                raise ValueError(f"{table} holds several sites, and person numbers repeat across sites: open one site's database.")
+        self._site = site
         self._con, self._person, self._last_day = con, int(person_id), (last - self._admission).days
         self._stay_ref, self._max, self._on_log = stay_ref, max_requests, on_log
         self._refs: dict[tuple, str] = {}
@@ -86,7 +96,7 @@ class AgentClient:
         return self._logged("answer", {"claim": claim}, ok or {"status": "missing", "risk": None, "evidence": [], "reason": reason})
 
     def _logged(self, kind: str, asked: Mapping[str, Any], result: dict[str, Any]) -> dict[str, Any]:
-        entry = {"number": len(self.log) + 1, "stay": self._stay_ref, "last_day": self._last_day, "kind": kind, **asked, "result": result}
+        entry = {"number": len(self.log) + 1, "site": self._site, "stay": self._stay_ref, "last_day": self._last_day, "kind": kind, **asked, "result": result}
         self.log.append(entry)
         if self._on_log is not None:
             self._on_log(entry)

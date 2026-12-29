@@ -9,9 +9,16 @@ say that a listed patient needs a call. Where the rules left something open, the
 
 namespace OmopOutreach
 
+/-- A patient is a site **and** a person number: the same number at two sites is two people. -/
+structure Patient where
+  site   : Nat
+  number : Nat
+  deriving DecidableEq, Repr
+
+/-- `id` is one number per stay over all sites, not a visit number of one site. -/
 structure Stay where
   id        : Nat
-  person    : Nat
+  person    : Patient
   discharge : Int
   deriving DecidableEq, Repr
 
@@ -21,8 +28,8 @@ inductive Result where
 
 inductive Event where
   | contact (stay : Nat) (day : Int) (result : Result) (next : Option Int)
-  | optOut (person : Nat)
-  | died (person : Nat)
+  | optOut (person : Patient)
+  | died (person : Patient)
   /-- staff ended this stay's outreach, for example after a readmission; later stays of the person are not affected -/
   | close (stay : Nat)
   /-- takes back the entry with this number (its position in the log) -/
@@ -40,7 +47,7 @@ def counts (log : Log) (i : Nat) : Bool := !log.contains (.takeBack i)
 def counting (log : Log) : List Event := (log.zipIdx.filter (fun e => counts log e.2)).map (·.1)
 
 /-- The person opted out or died, by an entry that counts. -/
-def blocked (log : Log) (person : Nat) : Bool := (counting log).any (fun e => e == .optOut person || e == .died person)
+def blocked (log : Log) (person : Patient) : Bool := (counting log).any (fun e => e == .optOut person || e == .died person)
 
 /-- Staff closed the stay, by an entry that counts. -/
 def closed (log : Log) (stay : Nat) : Bool := (counting log).any (fun e => e == .close stay)
@@ -146,7 +153,7 @@ theorem same_input_same_list (x y : Input) (l₁ l₂ : Log) (d₁ d₂ : Int) (
 
 /-! ## Opt-out and death -/
 
-theorem entry_blocks (log : Log) (i person : Nat) (e : Event) (he : e = .optOut person ∨ e = .died person) (hi : log[i]? = some e)
+theorem entry_blocks (log : Log) (i : Nat) (person : Patient) (e : Event) (he : e = .optOut person ∨ e = .died person) (hi : log[i]? = some e)
     (hc : Event.takeBack i ∉ log) : blocked log person = true := by
   simp only [blocked, counting, List.any_eq_true, List.mem_map, List.mem_filter]
   refine ⟨e, ⟨(e, i), ⟨List.mem_zipIdx_iff_getElem?.mpr hi, ?_⟩, rfl⟩, ?_⟩
@@ -155,7 +162,7 @@ theorem entry_blocks (log : Log) (i person : Nat) (e : Event) (he : e = .optOut 
 
 /-- After an opt-out or a death that is not taken back, no stay of the person is listed: whatever is added to the log later, on any day, with any
 stays (later ones too), scores and capacity. -/
-theorem blocked_person_is_never_listed (log more : Log) (i person : Nat) (e : Event) (he : e = .optOut person ∨ e = .died person)
+theorem blocked_person_is_never_listed (log more : Log) (i : Nat) (person : Patient) (e : Event) (he : e = .optOut person ∨ e = .died person)
     (hi : log[i]? = some e) (hc : Event.takeBack i ∉ log ++ more) (x : Input) (day : Int) (s : Stay) (hs : s.person = person) :
     s ∉ list x (log ++ more) day := by
   intro h

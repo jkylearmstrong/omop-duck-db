@@ -63,7 +63,7 @@ def plain():
 
 
 def client(con, **kw):
-    return AgentClient(con, **{"person_id": PERSON, "admission": ADMISSION, "discharge": DISCHARGE, "stay_ref": "stay 17", "max_requests": 20, **kw})
+    return AgentClient(con, **{"site": "Site A", "person_id": PERSON, "admission": ADMISSION, "discharge": DISCHARGE, "stay_ref": "stay 17", "max_requests": 20, **kw})
 
 
 def careless_model(seed):
@@ -169,10 +169,21 @@ def test_no_reply_without_a_log_entry_and_failures_are_logged(plain):
     assert entries[0]["result"] == {"status": "failed", "reason": "CatalogException"}
 
 
-@pytest.mark.parametrize("bad", [dict(discharge="2021-02-01"), dict(max_requests=0), dict(admission=None)])
+@pytest.mark.parametrize("bad", [dict(discharge="2021-02-01"), dict(max_requests=0), dict(admission=None), dict(site="")])
 def test_a_stay_that_makes_no_sense(plain, bad):
     with pytest.raises(ValueError):
         client(plain, **bad)
+
+
+def test_a_pooled_database_is_refused():
+    con = database()
+    con.execute("ALTER TABLE measurement ADD COLUMN site_id VARCHAR DEFAULT 'Site A'")
+    assert client(con).request("record_on", {"day": 4})["records"]
+    record(con, "measurement", 999, PERSON, 1, ADMISSION)            # the same number at another site is another person
+    con.execute("UPDATE measurement SET site_id = 'Site B' WHERE measurement_id = 999")
+    with pytest.raises(ValueError, match="several sites"):
+        client(con)
+    con.close()
 
 
 def test_outside_the_stable_api():

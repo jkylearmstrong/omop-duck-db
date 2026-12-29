@@ -5,14 +5,21 @@ Checked with stock Lean 4 (the version in `lean-toolchain`), without Mathlib: `l
 
 A model of the rules in `python/omop_etl/agent_client.py`. The language model is **any function** from what it has seen so far to its next request,
 so nothing is assumed about how it behaves. The proofs are about this model of the gate, **not about the Python code or its SQL**
-(`tests/test_agent_client.py` tests those on made-up patients), and they say nothing about whether an answer is right. A record counts by its
-date: a diagnosis coded after discharge but dated before it is visible here, as it is in the database.
+(`tests/test_agent_client.py` tests those on made-up patients), and they say nothing about whether an answer is right.
+
+The last part, *What the data hides*, is about the other side: errors that no model behind this gate can notice, however often it asks.
 -/
 
 namespace OmopAgentClient
 
+/-- A patient is a site **and** a person number: the same number at two sites is two people. -/
+structure Patient where
+  site   : Nat
+  person : Nat
+  deriving DecidableEq, Repr
+
 structure Record where
-  person  : Nat
+  patient : Patient
   concept : Nat
   day     : Int
   value   : Option Int
@@ -20,14 +27,14 @@ structure Record where
 
 /-- The stay is fixed by the site's program. Requests cannot name a patient. -/
 structure Stay where
-  person    : Nat
+  patient   : Patient
   admission : Int
   discharge : Int
 
 /-- A site's data: the records, and the outcome of every patient. -/
 structure Database where
   records : List Record
-  outcome : Nat → Bool
+  outcome : Patient → Bool
 
 /-- What the model may ask. `other` stands for everything that is not a tool. Days count from admission. -/
 inductive Request where
@@ -50,7 +57,7 @@ inductive Reply where
 
 /-- The records that the rules allow for a stay. -/
 def allowed (s : Stay) (rs : List Record) : List Record :=
-  rs.filter (fun r => decide (r.person = s.person ∧ r.day ≤ s.discharge))
+  rs.filter (fun r => decide (r.patient = s.patient ∧ r.day ≤ s.discharge))
 
 def view (s : Stay) (day : Int) (rs : List Record) : List Shown :=
   ((allowed s rs).filter (fun r => decide (r.day - s.admission ≤ day))).map (fun r => ⟨r.concept, r.day - s.admission, r.value⟩)
@@ -99,16 +106,19 @@ theorem conversation_depends_on_allowed (fx : Fixed) (s : Stay) (db₁ db₂ : D
     | some q => simp only [reply_depends_on_allowed fx s db₁ db₂ h q, ih]
 
 /-- The same in plain terms: add any records of other patients or dated after discharge, anywhere, and change every outcome. No model can notice. -/
-theorem forbidden_data_changes_nothing (fx : Fixed) (s : Stay) (before extra after : List Record) (o₁ o₂ : Nat → Bool) (m : Model)
-    (h : ∀ r ∈ extra, r.person ≠ s.person ∨ s.discharge < r.day) (n : Nat) (t : Transcript) :
+theorem forbidden_data_changes_nothing (fx : Fixed) (s : Stay) (before extra after : List Record) (o₁ o₂ : Patient → Bool) (m : Model)
+    (h : ∀ r ∈ extra, r.patient ≠ s.patient ∨ s.discharge < r.day) (n : Nat) (t : Transcript) :
     run fx s ⟨before ++ extra ++ after, o₁⟩ m n t = run fx s ⟨before ++ after, o₂⟩ m n t := by
   apply conversation_depends_on_allowed
-  have hnone : extra.filter (fun r => decide (r.person = s.person ∧ r.day ≤ s.discharge)) = [] := by
+  have hnone : extra.filter (fun r => decide (r.patient = s.patient ∧ r.day ≤ s.discharge)) = [] := by
     rw [List.filter_eq_nil_iff]
     intro r hr
     have := h r hr
     simp only [decide_eq_true_eq]
-    omega
+    rintro ⟨h₁, h₂⟩
+    rcases this with h | h
+    · exact h h₁
+    · omega
   simp only [allowed, List.filter_append, hnone, List.append_nil]
 
 /-! ## Refusals, the limit and the log -/
@@ -186,5 +196,60 @@ theorem recorded_risk_is_backed (t : Transcript) (a : Option Claim) (r : Nat) (h
       cases h
       exact ⟨c, rfl, rfl, hc.1, hc.2⟩
     · cases h
+
+/-! ## What the data hides
+
+The theorems above say what the gate keeps out. These say what it cannot put in. What happened (a *world*) reaches the model only through what was
+recorded. If two worlds leave the same records, nothing the model does can tell them apart, and that puts a floor under its errors. The floor
+comes from the data; a better model, or a higher limit of requests, does not lower it. These theorems do not say how high the floor is in a
+real database: that has to be estimated from data. -/
+
+/-- **The limit of detection.** `recordedAs` is any way of turning what happened into a database. Two worlds whose allowed records are the same give
+the same conversation and the same final answer, for every model, every limit and every way of answering. -/
+theorem same_records_same_answer {World Answer : Type} (recordedAs : World → Database) (fx : Fixed) (s : Stay) (m : Model)
+    (final : Transcript → Answer) (limit : Nat) (w₁ w₂ : World) (h : allowed s (recordedAs w₁).records = allowed s (recordedAs w₂).records) :
+    final (run fx s (recordedAs w₁) m limit []) = final (run fx s (recordedAs w₂) m limit []) := by
+  rw [conversation_depends_on_allowed fx s _ _ m h]
+
+/-- **The floor under the error, two worlds.** One answer `a` for two worlds with the true values `v₁` and `v₂`: the two errors add up to at least the
+distance between the values. So in one of the worlds the error is at least half of it. -/
+theorem error_floor (a v₁ v₂ : Int) : (v₁ - v₂).natAbs ≤ (a - v₁).natAbs + (a - v₂).natAbs := by omega
+
+/-- **The floor under the error, many stays.** Stays that look the same get the same yes or no. Among them, at least the smaller of the two outcome groups
+is wrong. -/
+theorem wrong_at_least (outcomes : List Bool) (answer : Bool) :
+    min (outcomes.count true) (outcomes.count false) ≤ (outcomes.filter (fun y => y != answer)).length := by
+  have h : (outcomes.filter (fun y => y != answer)).length = outcomes.count (!answer) := by
+    rw [List.count_eq_length_filter]
+    congr 1
+    apply List.filter_congr
+    intro y _
+    cases y <;> cases answer <;> rfl
+  rw [h]
+  cases answer <;> simp <;> omega
+
+/-! ### Two such errors in OMOP data -/
+
+/-- A diagnosis as it happened: with the day it was entered, which the OMOP tables do not hold. -/
+structure Entry where
+  record  : Record
+  entered : Int
+
+/-- What the database keeps of the entries. -/
+def stored (es : List Entry) : List Record := es.map (·.record)
+
+/-- **Late coding cannot be seen.** Change the days of entry in any way: the database is the same, so by `same_records_same_answer` no model can tell a
+diagnosis known during the stay from one that was coded weeks after discharge. -/
+theorem entry_day_is_lost (es : List Entry) (change : Entry → Int) : stored (es.map (fun e => { e with entered := change e })) = stored es := by
+  simp [stored, Function.comp_def]
+
+/-- What a gate that knew patients by the number alone would show. -/
+def allowedByNumber (s : Stay) (rs : List Record) : List Record :=
+  rs.filter (fun r => decide (r.patient.person = s.patient.person ∧ r.day ≤ s.discharge))
+
+/-- **The number alone mixes people up.** Person 7 of site 1 has no record; person 7 of site 2 has one. By the number alone it is shown for the stay at
+site 1; with site and number it is not. -/
+theorem number_alone_mixes_patients : ∃ (s : Stay) (rs : List Record), (∀ r ∈ rs, r.patient ≠ s.patient) ∧ allowed s rs = [] ∧ allowedByNumber s rs = rs ∧ rs ≠ [] :=
+  ⟨⟨⟨1, 7⟩, 0, 4⟩, [⟨⟨2, 7⟩, 100, 2, none⟩], by decide, by decide, by decide, by decide⟩
 
 end OmopAgentClient
