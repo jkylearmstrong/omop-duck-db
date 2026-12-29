@@ -3,6 +3,11 @@
 - Python, experimental: `omop-duckdb outreach` keeps a record of who was contacted after discharge, when, how and with what result, and makes the
   daily list for the team that makes the contacts. Only the registry's champion can put a stay on the list, nothing is overwritten, and a person who
   opted out is not listed again. It contacts nobody itself and holds patient data, so its folder must be private.
+- **What changed in one patient's record between two dates** (Python, experimental: `omop_etl.snapshot_delta`, not exported). `snapshot_delta(con, person_id, t0, t1)` compares two snapshots
+  concept by concept: gained, dropped, newly observed or missing number, changed unit, changed number. A snapshot reads only records dated on or before its day. A concept can only be dropped with
+  `lookback_days`, because a whole history never shrinks. Event dates are not entry dates: a diagnosis coded after discharge but dated at admission counts from admission on.
+- `formal/SnapshotDelta.lean` proves a few properties of a small model of these rules in Lean 4 (no Mathlib). The proofs are about the model, not about the SQL. Not part of the R or Python package,
+  and not run in CI.
 
 # omopduckdb 0.54.0
 
