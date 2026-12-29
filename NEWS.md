@@ -3,6 +3,9 @@
 - Python, experimental: `omop-duckdb outreach` keeps a record of who was contacted after discharge, when, how and with what result, and makes the
   daily list for the team that makes the contacts. Only the registry's champion can put a stay on the list, nothing is overwritten, and a person who
   opted out is not listed again. It contacts nobody itself and holds patient data, so its folder must be private.
+- **Nameless-patient tests: the route can be decided by code** (`scripts/validation/nameless_patient`, not part of the packages). `run_routing.py --route-by code` counts the conditions itself
+  (three or more: consult) and asks the model only to fill in the question form. The default stays `--route-by model`, which tests whether a model can follow the rule. The limit of three is a
+  rule of this test, not a clinical standard.
 - **What changed in one patient's record between two dates** (Python, experimental: `omop_etl.snapshot_delta`, not exported). `snapshot_delta(con, person_id, t0, t1)` compares two snapshots
   concept by concept: gained, dropped, newly observed or missing number, changed unit, changed number. A snapshot reads only records dated on or before its day. A concept can only be dropped with
   `lookback_days`, because a whole history never shrinks. Event dates are not entry dates: a diagnosis coded after discharge but dated at admission counts from admission on.
