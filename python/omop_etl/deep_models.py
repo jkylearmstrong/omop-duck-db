@@ -18,6 +18,7 @@ folds, the leave-one-site-out evaluation and the tables here.
 from __future__ import annotations
 
 import time
+from contextlib import contextmanager
 from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
@@ -100,6 +101,18 @@ def _teacher_probs(dense: np.ndarray, rows: np.ndarray | None, arrays: Sequence[
     lr = LogisticRegression(C=c, max_iter=300, random_state=random_state)
     lr.fit(Z[fit_rows], y[fit_rows])
     return lr.predict_proba(Z)[:, 1].astype("float32")
+
+
+@contextmanager
+def full_precision(torch: Any) -> Any:
+    """Matrix products in full single precision inside the block. NVIDIA's PyTorch containers switch on TF32, which rounds their inputs to about 3
+    digits. That is fine for fitting, but it moves risks by up to about 3e-4, so a network is scored without it: the same on every machine."""
+    old = torch.get_float32_matmul_precision()
+    torch.set_float32_matmul_precision("highest")
+    try:
+        yield
+    finally:
+        torch.set_float32_matmul_precision(old)
 
 
 def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float = 0.2, epochs: int = 40, batch_size: int = 256, lr: float = 2e-3,
@@ -513,7 +526,7 @@ def make_mlp_fit_predict(*, hidden: Sequence[int] = (256, 128), dropout: float =
             captured = None
         out = []
         t_score = time.time()
-        with torch.no_grad():
+        with torch.no_grad(), full_precision(torch):
             for i in range(0, len(xte), 8192):
                 out.append(_prob(_logits(net, torch.from_numpy(xte[i:i + 8192]).to(dev))).cpu().numpy())
         if dev.type == "cuda":

@@ -391,7 +391,7 @@ def fit_predict_chronosite(
         raise ValueError("capture needs sites_test, all of them training sites, and no few-shot adaptation.")
     torch = _torch()
     torch.manual_seed(int(random_state))
-    from omop_etl.deep_models import _resolve_device, _validation_split
+    from omop_etl.deep_models import _resolve_device, _validation_split, full_precision
 
     dev = _resolve_device(device)
     s_tr = np.asarray(sites_train)
@@ -533,7 +533,7 @@ def fit_predict_chronosite(
     known_test_sites = s_te is not None and all(s in site_to_idx for s in s_te)
     cal_info: dict[str, Any] = {"method": "none", "slope": 1.0, "intercept": 0.0}
     if len(va) and recalibrate is not False:
-        with torch.no_grad():
+        with torch.no_grad(), full_precision(torch):
             pv_cal, _, _ = _batched_forward(
                 x_all[va],
                 m_all[va],
@@ -580,7 +580,7 @@ def fit_predict_chronosite(
             opt_ad.step()
 
     net.eval()
-    with torch.no_grad():
+    with torch.no_grad(), full_precision(torch):
         x_te_t = torch.from_numpy(x_te_s).to(dev)
         m_te_t = torch.from_numpy(m_rel_te).to(dev)
         tok_te_t = torch.from_numpy(tok_te_np).to(dev) if use_tokens else None
