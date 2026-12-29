@@ -180,6 +180,12 @@ theorem brier_split (S r : Int) (outcomes : List Bool) :
   rw [squaredErrors_eq]
   grind
 
+theorem sq_nonneg (x : Int) : 0 ≤ x ^ 2 := by
+  rw [Int.pow_succ, Int.pow_one]
+  rcases Int.le_total 0 x with h | h
+  · exact Int.mul_nonneg h h
+  · exact Int.mul_nonneg_of_nonpos_of_nonpos h h
+
 /-- No risk gets a group of look-alike stays below the first part. -/
 theorem brier_floor (S r : Int) (outcomes : List Bool) :
     let k : Int := outcomes.count true
@@ -196,6 +202,71 @@ theorem brier_floor (S r : Int) (outcomes : List Bool) :
   have h2 : n * squaredErrors S r outcomes = S ^ 2 * (k * (n - k)) + (n * r - S * k) ^ 2 := h
   rw [h2]
   exact Int.le_add_of_nonneg_right this
+
+/-! ### The integrated Brier score
+
+The same question for every day `t`: readmitted by day `t` or not. The score adds up the days. This is about stays followed to the last day; with weights
+for patients who leave the data early, the split holds only on average, and that is not proved here. -/
+
+/-- How a stay's follow-up ends: a readmission on a day, a death before any readmission, or neither. -/
+inductive Ending where
+  | readmitted (day : Nat)
+  | died (day : Nat)
+  | neither
+
+/-- The outcome of day `t`. A patient who died first is not readmitted, on that day and later. -/
+def backBy (t : Nat) : Ending → Bool
+  | .readmitted day => decide (day ≤ t)
+  | .died _ => false
+  | .neither => false
+
+/-- Once readmitted by a day, readmitted by every later day. -/
+theorem backBy_stays {t u : Nat} (h : t ≤ u) (e : Ending) (ht : backBy t e = true) : backBy u e = true := by
+  cases e <;> simp [backBy] at ht ⊢
+  omega
+
+/-- What stays with the same vector add on day `t` when the model gives them the risk `r t / S`. -/
+def dayErrors (S : Int) (r : Nat → Int) (stays : List Ending) (t : Nat) : Int := squaredErrors S (r t) (stays.map (backBy t))
+
+/-- The part from the data: `S² k (n - k)` with `k` of `n` readmitted by day `t`. -/
+def dayFloor (S : Int) (stays : List Ending) (t : Nat) : Int :=
+  S ^ 2 * (((stays.map (backBy t)).count true : Int) * (((stays.map (backBy t)).count true + (stays.map (backBy t)).count false : Int) - (stays.map (backBy t)).count true))
+
+/-- The part from the model on day `t`: 0 exactly for the true share of that day. -/
+def dayModel (S : Int) (r : Nat → Int) (stays : List Ending) (t : Nat) : Int :=
+  (((stays.map (backBy t)).count true + (stays.map (backBy t)).count false : Int) * r t - S * (stays.map (backBy t)).count true) ^ 2
+
+theorem count_both (l : List Bool) : l.count true + l.count false = l.length := by
+  induction l with
+  | nil => rfl
+  | cons b l ih => cases b <;> simp <;> omega
+
+/-- **The split holds for the integrated score:** over any days, it is a floor from the data plus the model's own part. -/
+theorem integrated_split (S : Int) (r : Nat → Int) (stays : List Ending) (days : List Nat) :
+    stays.length * (days.map (dayErrors S r stays)).sum = (days.map (dayFloor S stays)).sum + (days.map (dayModel S r stays)).sum := by
+  induction days with
+  | nil => simp
+  | cons t ts ih =>
+    have h := brier_split S (r t) (stays.map (backBy t))
+    have hn := count_both (stays.map (backBy t))
+    simp only [List.length_map] at hn
+    have hn' : ((stays.map (backBy t)).count true : Int) + (stays.map (backBy t)).count false = stays.length := by exact_mod_cast hn
+    simp only at h
+    rw [hn'] at h
+    simp only [List.map_cons, List.sum_cons, dayErrors, dayFloor, dayModel, hn'] at ih ⊢
+    grind
+
+/-- So no curve gets look-alike stays below the floor added over the days. -/
+theorem integrated_floor (S : Int) (r : Nat → Int) (stays : List Ending) (days : List Nat) :
+    (days.map (dayFloor S stays)).sum ≤ stays.length * (days.map (dayErrors S r stays)).sum := by
+  rw [integrated_split]
+  have : 0 ≤ (days.map (dayModel S r stays)).sum := by
+    induction days with
+    | nil => simp
+    | cons t ts ih =>
+      simp only [List.map_cons, List.sum_cons]
+      exact Int.add_nonneg (sq_nonneg _) ih
+  omega
 
 /-! ### A blend of two models
 
@@ -218,12 +289,6 @@ theorem blend_split (u w : Int) (stays : List Judged) :
   induction stays with
   | nil => simp [total]
   | cons s ss ih => simp only [total, List.map_cons, List.sum_cons] at ih ⊢; grind
-
-theorem sq_nonneg (x : Int) : 0 ≤ x ^ 2 := by
-  rw [Int.pow_succ, Int.pow_one]
-  rcases Int.le_total 0 x with h | h
-  · exact Int.mul_nonneg h h
-  · exact Int.mul_nonneg_of_nonpos_of_nonpos h h
 
 theorem total_nonneg (error : Judged → Int) (stays : List Judged) : 0 ≤ total error stays := by
   induction stays with
