@@ -73,8 +73,8 @@ abbrev Transcript := List (Request × Reply)
 /-- A model: from what it has seen to its next request, or `none` when it stops asking. -/
 abbrev Model := Transcript → Option Request
 
-/-- A conversation of at most `n` requests. -/
-def run (fx : Fixed) (s : Stay) (db : Database) (m : Model) : Nat → Transcript → Transcript
+/-- A conversation of at most `limit` requests. The limit is a parameter: every theorem below holds for any value, so it can be set from measured use. -/
+def run (fx : Fixed) (s : Stay) (db : Database) (m : Model) : (limit : Nat) → Transcript → Transcript
   | 0, t => t
   | n + 1, t => match m t with
     | none => t
@@ -118,10 +118,10 @@ theorem refusal_ignores_data (fx : Fixed) (s : Stay) (db₁ db₂ : Database) (q
     reply fx s db₁ q = .refused ↔ reply fx s db₂ q = .refused := by
   cases q <;> simp only [reply] <;> (try split) <;> simp
 
-/-- At most `n` requests are answered or refused after the start. -/
-theorem at_most_n_requests (fx : Fixed) (s : Stay) (db : Database) (m : Model) (n : Nat) (t : Transcript) :
-    (run fx s db m n t).length ≤ t.length + n := by
-  induction n generalizing t with
+/-- At most `limit` requests are answered or refused after the start. -/
+theorem at_most_limit_requests (fx : Fixed) (s : Stay) (db : Database) (m : Model) (limit : Nat) (t : Transcript) :
+    (run fx s db m limit t).length ≤ t.length + limit := by
+  induction limit generalizing t with
   | zero => simp [run]
   | succ n ih =>
     unfold run

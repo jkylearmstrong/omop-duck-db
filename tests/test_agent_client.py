@@ -63,7 +63,7 @@ def plain():
 
 
 def client(con, **kw):
-    return AgentClient(con, **{"person_id": PERSON, "admission": ADMISSION, "discharge": DISCHARGE, "stay_ref": "stay 17", **kw})
+    return AgentClient(con, **{"person_id": PERSON, "admission": ADMISSION, "discharge": DISCHARGE, "stay_ref": "stay 17", "max_requests": 20, **kw})
 
 
 def careless_model(seed):

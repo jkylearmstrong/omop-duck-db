@@ -3,7 +3,8 @@
 The site's program opens an :class:`AgentClient` for one stay and passes the model's requests to :meth:`AgentClient.request`. The model may ask for
 anything; it gets only this patient's records dated up to discharge, and the names of concepts::
 
-    client = AgentClient(con, person_id=1, admission="2021-03-01", discharge="2021-03-05", stay_ref="stay 17", on_log=write_to_private_file)
+    client = AgentClient(con, person_id=1, admission="2021-03-01", discharge="2021-03-05", stay_ref="stay 17", max_requests=limit,
+                         on_log=write_to_private_file)
     client.request("record_on", {"day": 0})                       # records dated up to the day of admission
     client.request("changes", {"from_day": 0, "to_day": 4})       # what changed between two days
     client.request("concept_meaning", {"concept_id": 201820})
@@ -14,7 +15,7 @@ Rules (``formal/AgentClient.lean`` proves the main ones for a model of this gate
 * No request can name a patient, a table or a query. Anything that is not one of :data:`TOOLS` is refused.
 * A refusal depends on the request, the stay's length and the requests so far, never on what the database holds.
 * Days count from admission (0). No date, no person, visit, record or provider number and no source text is returned.
-* At most ``max_requests`` requests are considered; refused ones count.
+* At most ``max_requests`` requests are considered; refused ones count. There is no default: the limit is to be set from measured use.
 * Every request, refused ones too, is one entry in ``log``. With ``on_log``, the entry is handed over first: if that fails, the model gets nothing.
 * An answer that is unusable, or cites a record that was not shown, has a missing risk. It is never replaced by another model's.
 
@@ -49,7 +50,7 @@ def _clean(value: Any) -> Any:
 class AgentClient:
     """One stay's gate. ``stay_ref`` is the site's own name for the stay; it is written to the log and never returned to the model."""
 
-    def __init__(self, con: Any, *, person_id: int, admission: Any, discharge: Any, stay_ref: str, max_requests: int = 20,
+    def __init__(self, con: Any, *, person_id: int, admission: Any, discharge: Any, stay_ref: str, max_requests: int,
                  on_log: Callable[[dict[str, Any]], None] | None = None):
         self._admission, last = _day(admission, "admission"), _day(discharge, "discharge")
         if last < self._admission:
