@@ -1,35 +1,10 @@
-# omopduckdb (development version)
-
-- Python, experimental: `omop-duckdb outreach` keeps a record of who was contacted after discharge, when, how and with what result, and makes the
-  daily list for the team that makes the contacts. Only the registry's champion can put a stay on the list, nothing is overwritten, and a person who
-  opted out is not listed again. A call that was promised for a later day is kept when the person has a newer stay in the meantime. It contacts nobody itself and holds patient data, so its
-  folder must be private.
-- Stay reader (`scripts/validation/stay_reader`): gate 1 now also needs a 95% interval above 0, not only a gain of 0.003 AUROC. Changed before any run.
-- **Nameless-patient tests: the route can be decided by code** (`scripts/validation/nameless_patient`, not part of the packages). `run_routing.py --route-by code` counts the conditions itself
-  (three or more: consult) and asks the model only to fill in the question form. The default stays `--route-by model`, which tests whether a model can follow the rule. The limit of three is a
-  rule of this test, not a clinical standard.
-- **What changed in one patient's record between two dates** (Python, experimental: `omop_etl.snapshot_delta`, not exported). `snapshot_delta(con, person_id, t0, t1)` compares two snapshots
-  concept by concept: gained, dropped, newly observed or missing number, changed unit, changed number. A snapshot reads only records dated on or before its day. A concept can only be dropped with
-  `lookback_days`, because a whole history never shrinks. Event dates are not entry dates: a diagnosis coded after discharge but dated at admission counts from admission on.
-- **A gate between a language model and one patient's record** (Python, experimental: `omop_etl.agent_client`, not exported). The model has three tools: the record up to a day, the changes
-  between two days, and the meaning of a concept. It cannot name a patient, write a query or see a date, a record after discharge or the outcome. Requests are limited and logged, and an answer that
-  is unusable or cites a record it was not shown is missing. The gate contains no language model and was run on made-up patients only.
-- **The distance between two patients**, or one patient at two times (Python, experimental: `omop_etl.patient_distance`, not exported). A patient at a date is a vector: per concept whether it was
-  recorded, how long ago, and its latest number per unit, then age and sex. `patient_delta` names what differs, as `snapshot_delta` does for one patient; `record_distances` adds the differences up;
-  `risk_distances` does the same for the risks that models give. `scripts/validation/patient_distance/live_check.py` tests it on a study run's stays before the cutoff and shares totals only.
-  `overlap_distances` is a simpler distance between records (Jaccard: the share of concepts only one of the two has), and `neighbour_calibration` compares a model's risks with the outcomes of
-  the most similar patients, beside the gap that chance alone gives a perfect model. The Lean file now also proves that the overlap is a distance and what a blend of two models does to the Brier score.
-- **Integrated Brier score** (Python, experimental: `omop_etl.integrated_brier`, not exported): is a model right about whether and when patients come back? The Brier score of "readmitted by day t",
-  averaged over days 1 to 30. A patient who dies first counts as not readmitted; patients who leave the data early count up to their last day, and the others are weighted up for them.
-- **Proofs in Lean 4** (`formal/`, no Mathlib) for small models of the snapshot rules, the gate, the distance, the rules of a daily outreach list, and the route of a nameless patient with what can
-  leave the site. They are about these models, not about the Python or SQL. Not part of the R or Python package. CI checks them.
-
 # omopduckdb 0.54.0
 
 Every model of a study run can now be saved, registered with labels and scored by a local model server, which can keep a private record of each response. This part is Python and
 experimental, outside the 1.0.0 API. Cohort, features, study models, manuscript template and database build are unchanged. `FEATURE_RULES_VERSION` stays 0.53.0, so features saved by
 0.53.0 or 0.53.1 can be reused and no database needs a rebuild. Read before an upgrade: a model registry changed by this version has schema 2, and older releases should not change it;
-the `deep` extra now needs `torch<2.16`; and a network file that is not TorchScript or ONNX is refused.
+the `deep` extra now needs `torch<2.16`; and a network file that is not TorchScript or ONNX is refused. New experimental Python helpers compare one patient's record
+between two dates, measure the distance between patients, keep a private record of outreach, and compute an integrated Brier score. None of them is used by the study run.
 
 ## Diabetes rule in this release
 
@@ -113,6 +88,29 @@ The study run leaves out patients whose only sign is metformin with prediabetes 
 - **Missing-data rule of the model server.** A model that fails, lacks an input or may not score has `risk: null`, its status and the reason, in every request. It is never given the champion's risk, so a
   shadow comparison counts it as missing. There is no fallback setting.
 - **The check for site names reads `.jsonl` files** (`check_run_privacy()` and `scripts/check_run_privacy.py`). Before, they were listed as not scanned.
+- Python, experimental: `omop-duckdb outreach` keeps a record of who was contacted after discharge, when, how and with what result, and makes the
+  daily list for the team that makes the contacts. Only the registry's champion can put a stay on the list, nothing is overwritten, and a person who
+  opted out is not listed again. A call that was promised for a later day is kept when the person has a newer stay in the meantime. It contacts nobody itself and holds patient data, so its
+  folder must be private.
+- Stay reader (`scripts/validation/stay_reader`): gate 1 now also needs a 95% interval above 0, not only a gain of 0.003 AUROC. Changed before any run.
+- **Nameless-patient tests: the route can be decided by code** (`scripts/validation/nameless_patient`, not part of the packages). `run_routing.py --route-by code` counts the conditions itself
+  (three or more: consult) and asks the model only to fill in the question form. The default stays `--route-by model`, which tests whether a model can follow the rule. The limit of three is a
+  rule of this test, not a clinical standard.
+- **What changed in one patient's record between two dates** (Python, experimental: `omop_etl.snapshot_delta`, not exported). `snapshot_delta(con, person_id, t0, t1)` compares two snapshots
+  concept by concept: gained, dropped, newly observed or missing number, changed unit, changed number. A snapshot reads only records dated on or before its day. A concept can only be dropped with
+  `lookback_days`, because a whole history never shrinks. Event dates are not entry dates: a diagnosis coded after discharge but dated at admission counts from admission on.
+- **A gate between a language model and one patient's record** (Python, experimental: `omop_etl.agent_client`, not exported). The model has three tools: the record up to a day, the changes
+  between two days, and the meaning of a concept. It cannot name a patient, write a query or see a date, a record after discharge or the outcome. Requests are limited and logged, and an answer that
+  is unusable or cites a record it was not shown is missing. The gate contains no language model and was run on made-up patients only.
+- **The distance between two patients**, or one patient at two times (Python, experimental: `omop_etl.patient_distance`, not exported). A patient at a date is a vector: per concept whether it was
+  recorded, how long ago, and its latest number per unit, then age and sex. `patient_delta` names what differs, as `snapshot_delta` does for one patient; `record_distances` adds the differences up;
+  `risk_distances` does the same for the risks that models give. `scripts/validation/patient_distance/live_check.py` tests it on a study run's stays before the cutoff and shares totals only.
+  `overlap_distances` is a simpler distance between records (Jaccard: the share of concepts only one of the two has), and `neighbour_calibration` compares a model's risks with the outcomes of
+  the most similar patients, beside the gap that chance alone gives a perfect model. The Lean file now also proves that the overlap is a distance and what a blend of two models does to the Brier score.
+- **Integrated Brier score** (Python, experimental: `omop_etl.integrated_brier`, not exported): is a model right about whether and when patients come back? The Brier score of "readmitted by day t",
+  averaged over days 1 to 30. A patient who dies first counts as not readmitted; patients who leave the data early count up to their last day, and the others are weighted up for them.
+- **Proofs in Lean 4** (`formal/`, no Mathlib) for small models of the snapshot rules, the gate, the distance, the rules of a daily outreach list, and the route of a nameless patient with what can
+  leave the site. They are about these models, not about the Python or SQL. Not part of the R or Python package. CI checks them.
 
 # omopduckdb 0.53.1
 
